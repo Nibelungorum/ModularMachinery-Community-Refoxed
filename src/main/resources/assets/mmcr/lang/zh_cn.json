@@ -293,6 +293,8 @@
   "mmcr.configuration.server.auto_io.success_delay_step_ticks": "成功传输延迟步长",
   "mmcr.configuration.server.auto_io.success_delay_step_ticks.tooltip": "每次自动 IO 传输成功后减少的延迟 tick 数",
   "mmcr.configuration.server.assembly": "装配操作",
+  "mmcr.configuration.server.assembly.allow_partial_build": "允许缺料时部分搭建",
+  "mmcr.configuration.server.assembly.allow_partial_build.tooltip": "材料不足时，跳过缺料的位置，继续搭建其余可供料的位置。",
   "mmcr.configuration.server.assembly.max_blocks_per_operation": "单次操作最大方块数",
   "mmcr.configuration.server.assembly.max_blocks_per_operation.tooltip": "单次搭建或拆除操作允许处理的最大方块数",
   "mmcr.configuration.server.export": "结构导出",

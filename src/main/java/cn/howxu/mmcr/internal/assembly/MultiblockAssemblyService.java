@@ -75,7 +75,7 @@ public final class MultiblockAssemblyService {
         }
     }
 
-    /** Simulated placements, or the reason the whole build must be rejected.
+    /** Placements covered by the available materials and the first shortage, if any.
      * @author howxu <dev@howxu.cn> */
     record MaterialCheck(List<Placement> placements, ComponentKey missing) {}
 
@@ -278,9 +278,11 @@ public final class MultiblockAssemblyService {
         }
         if (!freeBuild) {
             MaterialCheck check = checkMaterials(placements, source);
-            if (check.missing() != null) return new Result(InteractionResult.FAIL, 0, check.missing());
+            if (check.missing() != null && (check.placements().isEmpty() || !ServerConfig.ASSEMBLY_ALLOW_PARTIAL_BUILD.get())) {
+                return new Result(InteractionResult.FAIL, 0, check.missing());
+            }
             if (!source.extractAll(aggregateRequirements(check.placements()))) {
-                ComponentKey missing = checkMaterials(placements, source).missing();
+                ComponentKey missing = checkMaterials(check.placements(), source).missing();
                 return new Result(InteractionResult.FAIL, 0, missing != null ? missing : new ComponentKey(MISSING_BLOCKS));
             }
             placements = check.placements();
@@ -442,7 +444,8 @@ public final class MultiblockAssemblyService {
     }
 
     public static List<Placement> extractAvailablePlacements(List<Placement> placements, StructureItemSource source) {
-        return checkMaterials(placements, source).placements();
+        MaterialCheck check = checkMaterials(placements, source);
+        return check.missing() == null ? check.placements() : List.of();
     }
 
     static MaterialCheck checkMaterials(List<Placement> placements, StructureItemSource source) {
@@ -451,6 +454,7 @@ public final class MultiblockAssemblyService {
         List<Placement> selected = new ArrayList<>();
         BlockState firstMissing = null;
         int missingCount = 0;
+        boolean unsupported = false;
         placementLoop: for (Placement placement : placements) {
             List<BlockState> candidates = candidateStates(placement.predicate());
             candidates.sort(MATERIAL_PRIORITY);
@@ -466,10 +470,14 @@ public final class MultiblockAssemblyService {
                     continue placementLoop;
                 }
             }
-            if (preferred == null) return new MaterialCheck(List.of(), new ComponentKey(MISSING_BLOCKS));
+            if (preferred == null) {
+                unsupported = true;
+                continue;
+            }
             if (firstMissing == null) firstMissing = preferred;
             if (preferred.is(firstMissing.getBlock())) missingCount += isFluidSource(preferred) ? 1 : count;
         }
+        if (unsupported) return new MaterialCheck(selected, new ComponentKey(MISSING_BLOCKS));
         if (firstMissing == null) return new MaterialCheck(selected, null);
         if (!isFluidSource(firstMissing)) {
             ItemStack requirement = requirementFor(firstMissing);
@@ -477,7 +485,7 @@ public final class MultiblockAssemblyService {
                 if (ItemStack.isSameItemSameComponents(stack, requirement)) missingCount -= stack.getCount();
             }
         }
-        return new MaterialCheck(List.of(), new ComponentKey(MISSING_DETAIL, firstMissing.getBlock().getName(), missingCount));
+        return new MaterialCheck(selected, new ComponentKey(MISSING_DETAIL, firstMissing.getBlock().getName(), missingCount));
     }
 
     public static boolean canReplace(BlockState state) {

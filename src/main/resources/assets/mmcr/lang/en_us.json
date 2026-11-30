@@ -293,6 +293,8 @@
   "mmcr.configuration.server.auto_io.success_delay_step_ticks": "Successful Transfer Delay Step",
   "mmcr.configuration.server.auto_io.success_delay_step_ticks.tooltip": "Delay reduction per successful automatic IO transfer",
   "mmcr.configuration.server.assembly": "Assembly Operations",
+  "mmcr.configuration.server.assembly.allow_partial_build": "Allow Partial Builds",
+  "mmcr.configuration.server.assembly.allow_partial_build.tooltip": "When materials are missing, skip those positions and build the rest.",
   "mmcr.configuration.server.assembly.max_blocks_per_operation": "Maximum Blocks per Operation",
   "mmcr.configuration.server.assembly.max_blocks_per_operation.tooltip": "Maximum blocks handled by one build or demolish operation",
   "mmcr.configuration.server.export": "Structure Export",

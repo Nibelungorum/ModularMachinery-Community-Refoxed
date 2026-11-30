@@ -606,6 +606,36 @@ public class TerminalAssemblyGameTest {
         helper.succeed();
     }
 
+    public void survivalBuildUsesAvailableMaterialsWhenEnabled(GameTestHelper helper) {
+        BlockPos pos = new BlockPos(4, 1, 4);
+        helper.setBlock(pos, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState());
+        MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
+        controller.setMachine(MachineRegistry.getMachine(MMCR.id("test_cube")));
+        var template = template(controller);
+        var player = servicePlayer(helper);
+        var setting = ServerConfig.ASSEMBLY_ALLOW_PARTIAL_BUILD;
+        boolean previous = setting.get();
+        try {
+            setting.set(true);
+            var empty = MultiblockAssemblyService.build(player, controller, false);
+            helper.assertTrue(empty.interactionResult() == InteractionResult.FAIL && !controller.hasActiveBuildTask()
+                            && empty.message().key().equals("message.mmcr.terminal.build.missing.detail"),
+                    "An empty inventory still reports the shortage without starting a task");
+
+            player.getInventory().add(new ItemStack(ModBlocks.CASING.get(), 2));
+            var partial = MultiblockAssemblyService.build(player, controller, false);
+            helper.assertTrue(partial.interactionResult() == InteractionResult.SUCCESS && partial.changedBlocks() == 2,
+                    "Only the two available casings are scheduled");
+            helper.assertTrue(!new PlayerInventoryStructureItemSource(player).canExtractAll(List.of(new ItemStack(ModBlocks.CASING.get()))),
+                    "Both scheduled casings were reserved");
+        } finally {
+            setting.set(previous);
+        }
+        helper.succeedWhen(() -> helper.assertTrue(!controller.hasActiveBuildTask() && template.stream()
+                        .filter(p -> helper.getLevel().getBlockState(p.pos()).is(ModBlocks.CASING.get())).count() == 2,
+                "The task places exactly two casings and leaves the rest unbuilt"));
+    }
+
     public void buildCompletesAcrossTicksAndRejectsDuplicateSubmission(GameTestHelper helper) {
         BlockPos controllerPos = new BlockPos(4, 1, 4);
         helper.setBlock(controllerPos, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState());

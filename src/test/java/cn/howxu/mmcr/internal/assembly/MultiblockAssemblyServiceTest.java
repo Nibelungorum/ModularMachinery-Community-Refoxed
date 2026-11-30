@@ -125,11 +125,11 @@ class MultiblockAssemblyServiceTest {
                 new ItemStack(Items.STONE), predicate);
         var glass = new MultiblockAssemblyService.Placement(BlockPos.ZERO.above(), Blocks.GLASS.defaultBlockState(),
                 new ItemStack(Items.GLASS));
-        var source = PlayerInventoryStructureItemSource.forStacks(List.of(new ItemStack(Items.DIRT)));
+        var source = PlayerInventoryStructureItemSource.forStacks(List.of(new ItemStack(Items.DIRT), new ItemStack(Items.GLASS)));
 
         var check = MultiblockAssemblyService.checkMaterials(List.of(stone, stone, glass, stone), source);
 
-        assertTrue(check.placements().isEmpty());
+        assertEquals(List.of(Blocks.DIRT, Blocks.GLASS), check.placements().stream().map(p -> p.state().getBlock()).toList());
         assertEquals(List.of(Blocks.STONE.getName(), 2), List.of(check.missing().args()));
     }
 
