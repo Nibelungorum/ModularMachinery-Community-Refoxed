@@ -1,6 +1,8 @@
 package cn.howxu.mmcr.internal.registration;
 
 import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.internal.async.AsyncContinuation;
+import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
@@ -61,6 +63,8 @@ import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
 import net.neoforged.bus.api.Event;
@@ -92,6 +96,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -121,6 +127,50 @@ class ModEventRegistrationTest {
     @BeforeAll
     static void bootstrapMinecraft() throws Exception {
         TestBootstrap.bootstrap();
+    }
+
+    @Test
+    void workers_survive_level_unload_but_exit_on_server_stop_and_restart_for_the_next_save() throws Exception {
+        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
+        var serverField = ServerLevel.class.getDeclaredField("server");
+        serverField.setAccessible(true);
+        var handlers = ModEventRegistration.EventHandlers.production();
+        for (int session = 0; session < 2; session++) {
+            var server = (MinecraftServer) unsafe.allocateInstance(DedicatedServer.class);
+            var overworld = (ServerLevel) unsafe.allocateInstance(ServerLevel.class);
+            var nether = (ServerLevel) unsafe.allocateInstance(ServerLevel.class);
+            serverField.set(overworld, server);
+            serverField.set(nether, server);
+            var old = MachineAsyncCoordinator.get(overworld);
+            var other = MachineAsyncCoordinator.get(nether);
+            Thread first;
+            Thread second;
+            try {
+                first = runWorker(old);
+                MachineAsyncCoordinator.discard(overworld);
+                assertThat(first.isAlive()).isTrue();
+                second = runWorker(other);
+            } finally {
+                handlers.serverStopped().accept(new ServerStoppedEvent(server));
+            }
+            first.join(2000);
+            second.join(2000);
+            assertThat(first.isAlive() || second.isAlive()).isFalse();
+            assertThat(other.submit(new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 2L),
+                    ignored -> AsyncContinuation.Yield.complete())).isFalse();
+            assertThatThrownBy(() -> MachineAsyncCoordinator.get(nether)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    private static Thread runWorker(MachineAsyncCoordinator coordinator) throws Exception {
+        var worker = new CompletableFuture<Thread>();
+        assertThat(coordinator.submit(new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 1L), ignored -> {
+            worker.complete(Thread.currentThread());
+            return AsyncContinuation.Yield.complete();
+        })).isTrue();
+        return worker.get(5, TimeUnit.SECONDS);
     }
 
     @Test

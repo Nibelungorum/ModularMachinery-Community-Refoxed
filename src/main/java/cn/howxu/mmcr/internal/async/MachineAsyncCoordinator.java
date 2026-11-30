@@ -9,6 +9,7 @@ import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Acknowledgement;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.ExecutionIdentity;
 import it.unimi.dsi.fastutil.HashCommon;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import org.jspecify.annotations.Nullable;
 
@@ -44,15 +45,23 @@ import java.util.function.IntSupplier;
  */
 public final class MachineAsyncCoordinator {
     private static final Map<ServerLevel, MachineAsyncCoordinator> COORDINATORS = new WeakHashMap<>();
-    private static final int WORKER_COUNT = ServerConfig.asyncWorkerCount();
+    // A null value marks a stopped server until its weak key is collected.
+    private static final Map<MinecraftServer, ServerWorkers> SERVER_WORKERS = new WeakHashMap<>();
     private static final AtomicInteger WORKER_THREAD_ID = new AtomicInteger(1);
     private static final ThreadFactory WORKER_THREAD_FACTORY = runnable ->
             new Thread(runnable, "MMCR-AsyncWorker-" + WORKER_THREAD_ID.getAndIncrement());
-    private static final ThreadPoolExecutor WORKERS = new ThreadPoolExecutor(WORKER_COUNT, WORKER_COUNT,
-            0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(ServerConfig.asyncWorkerQueueCapacity()),
-            WORKER_THREAD_FACTORY, new ThreadPoolExecutor.AbortPolicy());
-    private static final WorkerAdmission WORKER_ADMISSION = new WorkerAdmission(WORKERS,
-            ServerConfig.asyncWorkerQueueCapacity());
+
+    /** Worker pool and admission budget shared within one server session. @author HowXu {@literal <dev@howxu.cn>} */
+    private record ServerWorkers(ThreadPoolExecutor pool, WorkerAdmission admission) {
+        static ServerWorkers create() {
+            int count = ServerConfig.asyncWorkerCount();
+            int capacity = ServerConfig.asyncWorkerQueueCapacity();
+            var pool = new ThreadPoolExecutor(count, count, 0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(capacity), WORKER_THREAD_FACTORY, new ThreadPoolExecutor.AbortPolicy());
+            return new ServerWorkers(pool, new WorkerAdmission(pool, capacity));
+        }
+    }
+
     private final WorkerAdmission workers;
     private final @Nullable Runnable beforePendingMainStep;
     private final @Nullable Runnable afterTerminationDrainForTesting;
@@ -329,8 +338,14 @@ public final class MachineAsyncCoordinator {
     }
 
     public static synchronized MachineAsyncCoordinator get(ServerLevel level) {
-        return COORDINATORS.computeIfAbsent(level, ignored -> new MachineAsyncCoordinator(
-                WORKER_ADMISSION, null, null, ServerConfig.asyncMainThreadStepsPerLevelTick(), false));
+        return COORDINATORS.computeIfAbsent(level, ignored -> {
+            MinecraftServer server = level.getServer();
+            if (!SERVER_WORKERS.containsKey(server)) SERVER_WORKERS.put(server, ServerWorkers.create());
+            ServerWorkers session = SERVER_WORKERS.get(server);
+            if (session == null) throw new IllegalStateException("Machine workers requested after server stop");
+            return new MachineAsyncCoordinator(session.admission(), null, null,
+                    ServerConfig.asyncMainThreadStepsPerLevelTick(), false);
+        });
     }
 
     public static MachineAsyncCoordinator forTesting(Executor executor) {
@@ -374,6 +389,7 @@ public final class MachineAsyncCoordinator {
 
     public SubmissionResult submitDetailed(TaskKey key, AsyncContinuation continuation,
                                            @Nullable MainThreadStepExecutor mainStepExecutor, TaskHooks hooks) {
+        if (closed) return SubmissionResult.REJECTED;
         Task task = new Task(key, hooks);
         if (tasks.putIfAbsent(key, task) != null) return SubmissionResult.DUPLICATE;
         TickBatch batch = batches.compute(key.gameTime(), (gameTime, current) -> {
@@ -391,6 +407,7 @@ public final class MachineAsyncCoordinator {
 
     public SubmissionResult submitMainThread(TaskKey key, MainThreadStep step,
                                              @Nullable MainThreadStepExecutor mainStepExecutor, TaskHooks hooks) {
+        if (closed) return SubmissionResult.REJECTED;
         Task task = new Task(key, hooks);
         if (tasks.putIfAbsent(key, task) != null) return SubmissionResult.DUPLICATE;
         TickBatch batch = batches.compute(key.gameTime(), (gameTime, current) -> {
@@ -502,6 +519,36 @@ public final class MachineAsyncCoordinator {
     public static synchronized void discard(ServerLevel level) {
         MachineAsyncCoordinator coordinator = COORDINATORS.remove(level);
         if (coordinator != null) coordinator.cancelAll();
+    }
+
+    public static void stopServer(MinecraftServer server) {
+        ServerWorkers session;
+        List<MachineAsyncCoordinator> remaining = new ArrayList<>();
+        synchronized (MachineAsyncCoordinator.class) {
+            session = SERVER_WORKERS.put(server, null);
+            COORDINATORS.entrySet().removeIf(entry -> {
+                if (entry.getKey().getServer() != server) return false;
+                remaining.add(entry.getValue());
+                return true;
+            });
+        }
+        try {
+            remaining.forEach(MachineAsyncCoordinator::cancelAll);
+        } finally {
+            if (session != null) {
+                var pool = session.pool();
+                pool.shutdown();
+                try {
+                    if (!pool.awaitTermination(2, TimeUnit.SECONDS)) {
+                        MMCR.LOG.warn("Machine workers did not stop within 2 seconds; interrupting remaining tasks");
+                        pool.shutdownNow();
+                    }
+                } catch (InterruptedException interrupted) {
+                    pool.shutdownNow();
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
     }
 
     public boolean hasPendingMainStepForTesting() {

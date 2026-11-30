@@ -19,6 +19,7 @@ import cn.howxu.mmcr.internal.command.ExportCommand;
 import cn.howxu.mmcr.internal.command.ReloadCommand;
 import cn.howxu.mmcr.internal.event.ModCapabilities;
 import cn.howxu.mmcr.internal.event.ControllerSyncEvents;
+import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.internal.event.StructureDirtyEvents;
 import cn.howxu.mmcr.internal.network.PktAutoIOConfigPayload;
@@ -316,6 +317,7 @@ public final class ModEventRegistration {
                     },
                     RuntimeContentServerBridge::onServerAboutToStart,
                     event -> {
+                        MachineAsyncCoordinator.stopServer(event.getServer());
                         ControllerSyncEvents.clear();
                         NetworkServerState.discard(event.getServer());
                         RuntimeContentServerBridge.onServerStopped(event);
