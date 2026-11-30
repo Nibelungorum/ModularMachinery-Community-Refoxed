@@ -56,6 +56,7 @@ public final class ServerConfig {
     public static final ModConfigSpec.IntValue AUTO_IO_MIN_DELAY_TICKS;
     public static final ModConfigSpec.IntValue AUTO_IO_MAX_DELAY_TICKS;
     public static final ModConfigSpec.IntValue AUTO_IO_SUCCESS_DELAY_STEP_TICKS;
+    public static final ModConfigSpec.BooleanValue ASSEMBLY_ALLOW_PARTIAL_BUILD;
     public static final ModConfigSpec.IntValue ASSEMBLY_MAX_BLOCKS_PER_OPERATION;
     public static final ModConfigSpec.IntValue EXPORT_MAX_VOLUME;
     public static final ModConfigSpec.EnumValue<MachineWorkMode> MACHINE_WORK_MODE;
@@ -212,6 +213,10 @@ public final class ServerConfig {
         builder.pop();
 
         builder.translation("mmcr.configuration.server.assembly").push("assembly");
+        ASSEMBLY_ALLOW_PARTIAL_BUILD = builder
+                .translation("mmcr.configuration.server.assembly.allow_partial_build")
+                .comment("Build the positions that can be supplied when materials are missing")
+                .define("allow_partial_build", false);
         ASSEMBLY_MAX_BLOCKS_PER_OPERATION = builder
                 .translation("mmcr.configuration.server.assembly.max_blocks_per_operation")
                 .comment("Maximum blocks handled by one build or demolish operation")

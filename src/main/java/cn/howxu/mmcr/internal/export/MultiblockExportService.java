@@ -2,6 +2,7 @@ package cn.howxu.mmcr.internal.export;
 
 import cn.howxu.mmcr.api.machine.BlockArrayCache;
 import cn.howxu.mmcr.api.machine.BlockRotator;
+import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -67,7 +68,7 @@ public final class MultiblockExportService {
                 .append("public class ExportedStructure {").append(lineSeparator)
                 .append(lineSeparator)
                 .append("    public static void register(RegisterMachineStructuresEvent event) {").append(lineSeparator)
-                .append("        var id = Identifier.parse(\"").append(prepared.controllerId()).append("\");").append(lineSeparator)
+                .append("        var id = Identifier.parse(\"").append(prepared.machineId()).append("\");").append(lineSeparator)
                 .append("        var structure = Structures").append(lineSeparator)
                 .append("                .structure()").append(lineSeparator)
                 .append("                .fullStructure(s -> s").append(lineSeparator)
@@ -97,7 +98,7 @@ public final class MultiblockExportService {
         String lineSeparator = System.lineSeparator();
         StringBuilder out = new StringBuilder("MMCREvents.server(event => {").append(lineSeparator)
                 .append("    const api = event.getAPI()").append(lineSeparator)
-                .append("    const structure = event.createStructure(\"").append(prepared.controllerId()).append("\")").append(lineSeparator);
+                .append("    const structure = event.createStructure(\"").append(prepared.machineId()).append("\")").append(lineSeparator);
         appendLayers(out, prepared, null, "        ");
         for (Map.Entry<PredicateKey, Character> symbol : prepared.symbols().entrySet()) {
             if (symbol.getValue() == 'C') continue;
@@ -125,10 +126,14 @@ public final class MultiblockExportService {
                 .thenComparing(entry -> entry.predicate().blockId().toString())
                 .thenComparing(entry -> entry.predicate().state() == null ? "" : entry.predicate().state().toString()))
                 .toList());
-        if (rendered.stream().filter(RenderedEntry::controller).count() != 1) {
+        var controllers = entries.stream().filter(SnapshotEntry::controller).limit(2).toList();
+        if (controllers.size() != 1) {
             throw new IllegalArgumentException("Exactly one controller position is required for structure export");
         }
-        return new PreparedExport(rendered, assignSymbols(rendered));
+        SnapshotEntry selected = controllers.getFirst();
+        Identifier machineId = selected.state() != null && selected.state().getBlock() instanceof MachineControllerBlock controller
+                ? controller.machineId() : selected.blockId();
+        return new PreparedExport(rendered, assignSymbols(rendered), machineId);
     }
 
     private static BlockState normalizeState(Identifier blockId, BlockState state) {
@@ -324,11 +329,8 @@ public final class MultiblockExportService {
 
     private record RenderedEntry(BlockPos pos, PredicateKey predicate, boolean controller) {}
 
-    private record PreparedExport(List<RenderedEntry> rendered, LinkedHashMap<PredicateKey, Character> symbols) {
-        private Identifier controllerId() {
-            return rendered.stream().filter(RenderedEntry::controller).findFirst().orElseThrow().predicate().blockId();
-        }
-    }
+    private record PreparedExport(List<RenderedEntry> rendered, LinkedHashMap<PredicateKey, Character> symbols,
+                                  Identifier machineId) {}
 
     private static final class ExportThreadFactory implements ThreadFactory {
         @Override

@@ -37,17 +37,28 @@ class MultiblockExportServiceTest {
     }
 
     @Test
-    void both_formats_use_the_selected_controllers_full_block_id() {
-        var controllerId = Identifier.parse("custom:machines/crusher");
+    void both_formats_use_the_machine_id_for_a_real_controller() {
+        var state = TestBootstrap.newController().getBlockState();
+        var entries = List.of(new MultiblockExportService.SnapshotEntry(BlockPos.ZERO, state, false, true));
+
+        assertThat(MultiblockExportService.renderJava(entries, Direction.SOUTH))
+                .contains("var id = Identifier.parse(\"mmcr:test_cube\");");
+        assertThat(MultiblockExportService.renderKubeJS(entries, Direction.SOUTH))
+                .contains("event.createStructure(\"mmcr:test_cube\")");
+    }
+
+    @Test
+    void both_formats_preserve_the_block_id_without_a_machine_controller() {
+        var controllerId = Identifier.parse("custom:machines/crusher_controller");
         var entries = List.of(
                 new MultiblockExportService.SnapshotEntry(new BlockPos(1, 0, 0),
                         Identifier.parse("minecraft:stone"), false),
-                new MultiblockExportService.SnapshotEntry(BlockPos.ZERO, controllerId, false, true));
+                new MultiblockExportService.SnapshotEntry(BlockPos.ZERO, controllerId, Blocks.STONE.defaultBlockState(), false, true));
 
         assertThat(MultiblockExportService.renderJava(entries, Direction.SOUTH))
-                .contains("var id = Identifier.parse(\"custom:machines/crusher\");");
+                .contains("var id = Identifier.parse(\"custom:machines/crusher_controller\");");
         assertThat(MultiblockExportService.renderKubeJS(entries, Direction.SOUTH))
-                .contains("event.createStructure(\"custom:machines/crusher\")");
+                .contains("event.createStructure(\"custom:machines/crusher_controller\")");
     }
 
     @Test
