@@ -424,6 +424,7 @@
   "gui.mmcr.controller.parallel_slots": "并行仓数量: %s",
   "gui.mmcr.controller.parallel_total": "总并行数: %s",
   "gui.mmcr.controller.progress": "进度: %s",
+  "gui.mmcr.jei.view_recipes": "查看JEI配方",
   "gui.mmcr.controller.recipe_pool": "配方池: %s",
   "gui.mmcr.controller.recipe.energy_input": "能量输入: %s FE/t",
   "gui.mmcr.controller.recipe.energy_input_exact": "精确能量输入: %s FE/t",

@@ -6,6 +6,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.fluids.FluidStack;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.List;
 
 /**
@@ -16,9 +18,11 @@ import java.util.List;
  * @param icon optional native resource icon rendered before the text
  * @param tooltip tooltip shown for the line or its icon
  * @param leftIndent left inset for the complete line
+ * @param recipePoolId displayed pool, only for the recipe pool row
  * @author howxu <dev@howxu.cn>
  */
-public record ControllerTextLine(Component text, int color, Icon icon, List<Component> tooltip, int leftIndent) {
+public record ControllerTextLine(Component text, int color, Icon icon, List<Component> tooltip, int leftIndent,
+                                 @Nullable Identifier recipePoolId) {
     public static final int DEFAULT_COLOR = 0xFF403E53;
 
     public ControllerTextLine(Component text, int color) {
@@ -27,6 +31,15 @@ public record ControllerTextLine(Component text, int color, Icon icon, List<Comp
 
     public ControllerTextLine(Component text, int color, Icon icon, List<Component> tooltip) {
         this(text, color, icon, tooltip, 0);
+    }
+
+    public ControllerTextLine(Component text, int color, Icon icon, List<Component> tooltip, int leftIndent) {
+        this(text, color, icon, tooltip, leftIndent, null);
+    }
+
+    static ControllerTextLine recipePool(Identifier id) {
+        return new ControllerTextLine(Component.translatable("gui.mmcr.controller.recipe_pool",
+                RecipePoolDisplayName.component(id)), MachineControllerScreen.STATUS_LABEL_COLOR, null, List.of(), 0, id);
     }
 
     public ControllerTextLine {

@@ -419,6 +419,7 @@
   "gui.mmcr.controller.parallel_slots": "Parallel Slot Count: %s",
   "gui.mmcr.controller.parallel_total": "Total Parallel: %s",
   "gui.mmcr.controller.progress": "Progress: %s",
+  "gui.mmcr.jei.view_recipes": "View JEI Recipes",
   "gui.mmcr.controller.recipe_pool": "Recipe Pool: %s",
   "gui.mmcr.controller.recipe.energy_input": "Energy Input: %s FE/t",
   "gui.mmcr.controller.recipe.energy_input_exact": "Exact Energy Input: %s FE/t",

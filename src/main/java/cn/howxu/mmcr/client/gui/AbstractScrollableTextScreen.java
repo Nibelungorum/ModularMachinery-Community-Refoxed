@@ -7,12 +7,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Shared scrolling behavior for screens that render text in a GUI viewport.
@@ -30,6 +33,7 @@ public abstract class AbstractScrollableTextScreen<M extends AbstractContainerMe
     private int textScrollOffset;
     private boolean frameActive;
     private List<ControllerScreenTextComposer.VisualLine> frameLines;
+    private int frameFirstVisibleLine;
     private boolean sidebarButtonGesture;
 
     AbstractScrollableTextScreen(M menu, Inventory inventory,
@@ -39,6 +43,7 @@ public abstract class AbstractScrollableTextScreen<M extends AbstractContainerMe
 
     @Override
     protected void init() {
+        frameLines = null;
         sidebarButtonGesture = false;
         super.init();
     }
@@ -139,7 +144,6 @@ public abstract class AbstractScrollableTextScreen<M extends AbstractContainerMe
             super.extractRenderState(graphics, mouseX, mouseY, partialTicks);
         } finally {
             frameActive = false;
-            frameLines = null;
         }
     }
 
@@ -154,7 +158,27 @@ public abstract class AbstractScrollableTextScreen<M extends AbstractContainerMe
         }
         textScrollOffset = clampScrollOffset(textScrollOffset, lines.size(), visibleLineCount(
                 viewport.height(), viewport.scale(), viewport.lineSpacing(), font.lineHeight));
+        if (frameActive) frameFirstVisibleLine = textScrollOffset;
         return lines;
+    }
+
+    /** The displayed pool and its GUI-relative visible row bounds.
+     * @author HowXu {@literal <dev@howxu.cn>} */
+    public record RecipePoolArea(Identifier poolId, Rect2i bounds) {}
+
+    public final Optional<RecipePoolArea> recipePoolAreaAt(double guiX, double guiY) {
+        // Use the rendered, wrapped lines rather than rebuilding a potentially newer snapshot on hover.
+        if (frameLines == null || frameLines.isEmpty()) return Optional.empty();
+        TextViewport viewport = scrollableTextViewport();
+        if (!containsViewport(viewport, 0, 0, guiX, guiY)) return Optional.empty();
+        int row = textLineIndexAt(viewport, 0, 0, guiY);
+        int index = frameFirstVisibleLine + row;
+        if (row >= visibleTextLineCount() || index >= frameLines.size()) return Optional.empty();
+        Identifier pool = frameLines.get(index).source().recipePoolId();
+        if (pool == null) return Optional.empty();
+        int y = viewport.y() + row * viewport.lineSpacing();
+        return Optional.of(new RecipePoolArea(pool, new Rect2i(viewport.x(), y, viewport.width(),
+                Math.min(viewport.lineSpacing(), viewport.y() + viewport.height() - y))));
     }
 
     protected int scrollableTextLineCount() {

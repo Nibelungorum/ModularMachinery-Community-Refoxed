@@ -4,6 +4,7 @@ import java.lang.reflect.Field;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import org.junit.jupiter.api.Test;
 
@@ -83,6 +84,26 @@ class ScrollableTextScreenTest {
 
         assertThat(AbstractScrollableTextScreen.textLineIndexAt(
                 screen.scrollableTextViewport(), 0, screen.firstLine(), 0)).isEqualTo(1);
+    }
+
+    @Test
+    void recipe_pool_hit_follows_the_visible_row_and_excludes_viewport_edges() throws Exception {
+        TestScreen screen = TestScreen.create();
+        var id = Identifier.parse("mmcr:pool");
+        screen.setLines(List.of(line("status"), ControllerTextLine.recipePool(id), line("next")));
+
+        screen.extractRenderState(null, 0, 0, 0);
+        assertThat(screen.recipePoolAreaAt(0, 0)).isEmpty();
+        screen.scroll(-1);
+        screen.extractRenderState(null, 0, 0, 0);
+        assertThat(screen.recipePoolAreaAt(99, 0)).get()
+                .extracting(AbstractScrollableTextScreen.RecipePoolArea::poolId).isEqualTo(id);
+        assertThat(screen.recipePoolAreaAt(100, 0)).isEmpty();
+        assertThat(screen.recipePoolAreaAt(99, 1)).isEmpty();
+        screen.scroll(-1);
+        assertThat(screen.recipePoolAreaAt(0, 0)).isPresent(); // Still the last drawn row.
+        screen.extractRenderState(null, 0, 0, 0);
+        assertThat(screen.recipePoolAreaAt(0, 0)).isEmpty();
     }
 
     @Test
