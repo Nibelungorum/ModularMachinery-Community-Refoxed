@@ -195,6 +195,8 @@ class MachineControllerScreenTest {
                 MachineControllerScreen.parallelLine(6, 8), Component.translatable("gui.mmcr.controller.progress", "20%"),
                 Component.literal("global"), Component.literal("operation"));
         assertThat(normal).extracting(ControllerTextLine::text).doesNotContain(Component.literal("stale legacy"));
+        assertThat(normal).extracting(ControllerTextLine::recipePoolId).filteredOn(id -> id != null)
+                .containsExactly(MMCR.id("server_only_pool"));
         assertThat(normal.getLast().tooltip()).containsExactly(
                 Component.translatable("gui.mmcr.controller.recipe.energy_input_exact", "600"));
         current.set(uiSnapshot(ControllerUiSnapshot.Kind.TICK));

@@ -2,15 +2,41 @@ package cn.howxu.mmcr.compat.jei;
 
 import cn.howxu.mmcr.client.gui.AbstractScrollableTextScreen;
 import cn.howxu.mmcr.client.gui.StyledButton;
+import mezz.jei.api.gui.builder.ITooltipBuilder;
+import mezz.jei.api.gui.handlers.IGuiClickableArea;
 import mezz.jei.api.gui.handlers.IGuiContainerHandler;
+import mezz.jei.api.recipe.IFocusFactory;
+import mezz.jei.api.runtime.IRecipesGui;
 import net.minecraft.client.renderer.Rect2i;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** Keeps JEI clear of the visible controller and port sidebar buttons.
+/** Controller recipe links and sidebar exclusion areas for JEI.
  * @author HowXu {@literal <dev@howxu.cn>} */
 final class SidebarGuiHandler implements IGuiContainerHandler<AbstractScrollableTextScreen<?>> {
+    @Override
+    public List<IGuiClickableArea> getGuiClickableAreas(AbstractScrollableTextScreen<?> screen, double guiX, double guiY) {
+        var area = screen.recipePoolAreaAt(guiX, guiY).orElse(null);
+        if (area == null || !JeiRuntimeReloader.hasVisibleRecipePool(area.poolId())) return List.of();
+        return List.of(new PoolLink(area.poolId(), area.bounds()));
+    }
+
+    /** @author HowXu {@literal <dev@howxu.cn>} */
+    private record PoolLink(ResourceLocation poolId, Rect2i getArea) implements IGuiClickableArea {
+        @Override
+        public void getTooltip(ITooltipBuilder tooltip) {
+            tooltip.add(Component.translatable("gui.mmcr.jei.view_recipes"));
+        }
+
+        @Override
+        public void onClick(IFocusFactory focusFactory, IRecipesGui recipesGui) {
+            recipesGui.showTypes(List.of(JeiMachineRecipeTypes.forPool(poolId)));
+        }
+    }
+
     @Override
     public List<Rect2i> getGuiExtraAreas(AbstractScrollableTextScreen<?> screen) {
         int left = screen.getGuiLeft();

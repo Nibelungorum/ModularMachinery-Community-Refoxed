@@ -116,7 +116,8 @@ class FactoryControllerScreenTest {
 
         assertThat(detailLines.subList(1, detailLines.size())).containsExactly(
                 new ControllerTextLine(Component.translatable("gui.mmcr.controller.recipe_pool",
-                        Component.literal("mmcr:factory_detail_pool")), MachineControllerScreen.STATUS_LABEL_COLOR),
+                        Component.literal("mmcr:factory_detail_pool")), MachineControllerScreen.STATUS_LABEL_COLOR,
+                        null, List.of(), 0, MMCR.id("factory_detail_pool")),
                 new ControllerTextLine(MachineControllerScreen.levelLine(
                         detailLevel(0)), MachineControllerScreen.STATUS_LABEL_COLOR),
                 new ControllerTextLine(MachineControllerScreen.levelLine(

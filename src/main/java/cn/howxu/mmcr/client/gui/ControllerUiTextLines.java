@@ -50,8 +50,7 @@ final class ControllerUiTextLines {
         ResourceLocation pool = MachineControllerScreen.displayedRecipePoolId(
                 snapshot.currentRecipePoolId().orElse(null), snapshot.recipePoolIds());
         if (!tick && snapshot.formed() && pool != null) {
-            lines.add(label(Component.translatable("gui.mmcr.controller.recipe_pool",
-                    RecipePoolDisplayName.component(pool))));
+            lines.add(ControllerTextLine.recipePool(pool));
         }
         if (snapshot.formed() && snapshot.matchedStage() > 0 && snapshot.stageCount() > 1) {
             lines.add(label(MachineControllerScreen.matchedStageLine(snapshot.matchedStage())));

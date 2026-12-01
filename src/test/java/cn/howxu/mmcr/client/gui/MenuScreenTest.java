@@ -190,7 +190,8 @@ class MenuScreenTest {
                         .append(Component.literal(" "))
                         .append(Component.translatable("gui.mmcr.controller.running")), 0xFF55FF55),
                 new ControllerTextLine(Component.translatable("gui.mmcr.controller.recipe_pool",
-                        Component.literal("mmcr:test_cube")), MachineControllerScreen.STATUS_LABEL_COLOR),
+                        Component.literal("mmcr:test_cube")), MachineControllerScreen.STATUS_LABEL_COLOR,
+                        null, List.of(), 0, MMCR.id("test_cube")),
                 new ControllerTextLine(MachineControllerScreen.levelLine(level),
                         MachineControllerScreen.STATUS_LABEL_COLOR),
                 new ControllerTextLine(Component.translatable(
