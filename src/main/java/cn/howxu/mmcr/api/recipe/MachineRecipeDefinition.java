@@ -31,7 +31,7 @@ public record MachineRecipeDefinition(
         if (id == null || recipePoolId == null) throw new IllegalArgumentException("Recipe ids must not be null");
         if (tickTime < 1) throw new IllegalArgumentException("Recipe tick time must be >= 1");
         if (priority < 0) throw new IllegalArgumentException("Recipe priority must be non-negative");
-        if (maxThreads < 1) throw new IllegalArgumentException("Recipe max threads must be positive");
+        maxThreads = 1; // Java declarations cannot raise the per-recipe lane quota.
         requirements = MachineRequirement.copyList(requirements == null ? List.of() : requirements);
         customOutputs = List.copyOf(customOutputs == null ? List.of() : customOutputs);
         modifierIds = List.copyOf(modifierIds == null ? List.of() : modifierIds);

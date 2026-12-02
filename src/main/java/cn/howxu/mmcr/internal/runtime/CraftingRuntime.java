@@ -1920,6 +1920,11 @@ public final class CraftingRuntime {
         return status;
     }
 
+    /** Only statically facet-free runtimes without a pending recovery have a side-effect-free idle tick. */
+    boolean idleTickKnownEmpty() {
+        return capabilityTickFailure == null && components.tickFacetsKnownAbsent();
+    }
+
     public CapabilityTickResult tickIdle() {
         if (!components.hasTickFacets()) {
             return handleCapabilityTickResult(CapabilityTickResult.empty());

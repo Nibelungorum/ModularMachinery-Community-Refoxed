@@ -39,6 +39,7 @@ public final class MachineDefinitions {
             throw new IllegalStateException("Machine registration already registered: " + registration.id());
         }
         STATIC_REGISTRATIONS.put(registration.id(), registration);
+        MachineRegistry.invalidateRecipePoolMappings();
     }
 
     public static void replace(MachineRegistration registration) {
@@ -49,6 +50,7 @@ public final class MachineDefinitions {
             throw new IllegalStateException("Machine replacement not registered: " + registration.id());
         }
         STATIC_REGISTRATIONS.put(registration.id(), registration);
+        MachineRegistry.invalidateRecipePoolMappings();
     }
 
     public static void beginRegistryPhase() {
@@ -116,6 +118,7 @@ public final class MachineDefinitions {
     /** Test-only helper. Never call from production code. */
     public static void clearForTesting() {
         STATIC_REGISTRATIONS.clear();
+        MachineRegistry.invalidateRecipePoolMappings();
         BUILTIN_SUPPLIERS.clear();
         registryPhaseOpen = true;
         MachineStructureRegistry.clearForTesting();

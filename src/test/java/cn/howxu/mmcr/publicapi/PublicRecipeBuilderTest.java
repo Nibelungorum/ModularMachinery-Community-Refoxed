@@ -119,7 +119,7 @@ class PublicRecipeBuilderTest {
 
         assertThat(recipe.tickTime()).isEqualTo(20);
         assertThat(recipe.priority()).isEqualTo(3);
-        assertThat(recipe.maxThreads()).isEqualTo(4);
+        assertThat(recipe.maxThreads()).isOne();
         assertThat(recipe.requirements()).hasSize(6);
         assertThat(recipe.requirements()).allSatisfy(requirement -> assertThat(requirement).isNotNull());
         assertThat(recipe.requirements()).isUnmodifiable();

@@ -89,6 +89,9 @@ public final class RecipeCandidateIndex {
         return allCandidates.stream().filter(matching::contains).toList();
     }
 
+    /** An all-fallback index cannot narrow the search, regardless of current inventory contents. */
+    public boolean hasExactItemCandidates() { return !exactItemCandidates.isEmpty(); }
+
     public List<MachineRecipe> allCandidates() {
         return allCandidates;
     }

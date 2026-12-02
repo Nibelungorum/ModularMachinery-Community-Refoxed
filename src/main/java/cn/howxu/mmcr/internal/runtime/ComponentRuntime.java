@@ -38,6 +38,7 @@ import cn.howxu.mmcr.internal.storage.LongItemStorage;
 import cn.howxu.mmcr.internal.storage.LongEnergyHandler;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.api.port.InputIsolationHost;
+import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
 import cn.howxu.mmcr.util.IOType;
 import cn.howxu.mmcr.MMCR;
@@ -78,6 +79,9 @@ public final class ComponentRuntime {
                     FailurePhase.CAPABILITY_COMMIT, null, null,
                     Map.of("raw_reason_id", "operation_failed_without_status")));
     private List<ProcessingComponent> components = List.of();
+    private List<FactorySchedulerBlockEntity> factorySchedulers = List.of();
+    private List<ParallelControllerBlockEntity> parallelControllers = List.of();
+    private boolean simpleFactoryCapacity;
     private List<MachineCapability> capabilities = List.of();
     private List<MachineCapability> inputRoutingCandidates = List.of();
     private List<MachineCapability> tickFacetCandidates = List.of();
@@ -130,7 +134,11 @@ public final class ComponentRuntime {
         boolean capabilitiesChanged = !capabilityIdentity.equals(nextIdentity);
         Map<BlockPos, InputIsolationHost> nextInputPorts = new LinkedHashMap<>();
         Set<BlockPos> nextLegacySources = new LinkedHashSet<>();
+        List<FactorySchedulerBlockEntity> schedulers = new ArrayList<>();
+        List<ParallelControllerBlockEntity> parallel = new ArrayList<>();
         for (ProcessingComponent component : nextComponents) {
+            if (component.getContainer() instanceof FactorySchedulerBlockEntity scheduler) schedulers.add(scheduler);
+            if (component.getContainer() instanceof ParallelControllerBlockEntity port) parallel.add(port);
             BlockPos position = component.getPos().immutable();
             if (component.getContainer() instanceof InputIsolationHost port) {
                 if (port.supportsInputIsolation()) nextInputPorts.put(position, port);
@@ -164,6 +172,10 @@ public final class ComponentRuntime {
             nextAliases.computeIfAbsent(segment.capability, ignored -> new ArrayList<>()).add(index);
         }
         this.components = nextComponents;
+        factorySchedulers = List.copyOf(schedulers);
+        parallelControllers = List.copyOf(parallel);
+        simpleFactoryCapacity = schedulers.size() == 1 && schedulers.getFirst().getClass() == FactorySchedulerBlockEntity.class
+                && (parallel.isEmpty() || parallel.size() == 1 && parallel.getFirst().getClass() == ParallelControllerBlockEntity.class);
         if (componentsChanged) {
             stateVersion++;
             componentPresentationEpoch++;
@@ -199,6 +211,17 @@ public final class ComponentRuntime {
         }
         refreshInputRouting();
         return componentsChanged;
+    }
+
+    public boolean hasFactoryScheduler() { return !factorySchedulers.isEmpty(); }
+
+    public List<FactorySchedulerBlockEntity> factorySchedulers() { return factorySchedulers; }
+
+    /** Lossless pair of live port settings; custom or multi-port layouts must use the general calculation. */
+    long simpleFactoryCapacitySettings() {
+        if (!simpleFactoryCapacity) return -1L;
+        int parallel = parallelControllers.isEmpty() ? 0 : parallelControllers.getFirst().currentParallelism();
+        return (long) factorySchedulers.getFirst().threadCount() << 32 | Integer.toUnsignedLong(parallel);
     }
 
     public List<ProcessingComponent> components() {
@@ -666,10 +689,8 @@ public final class ComponentRuntime {
             return 1L;
         }
         long max = 0L;
-        for (ProcessingComponent component : components) {
-            if (component.getContainer() instanceof ParallelControllerBlockEntity parallel) {
-                max = saturatingAdd(max, parallel.currentParallelism());
-            }
+        for (ParallelControllerBlockEntity parallel : parallelControllers) {
+            max = saturatingAdd(max, parallel.currentParallelism());
         }
         long effective = boundedLong(MachineModifier.apply(flattenedModifiers, ModifierTarget.PARALLELISM,
                 Math.max(1L, max), false), 1L, Long.MAX_VALUE);

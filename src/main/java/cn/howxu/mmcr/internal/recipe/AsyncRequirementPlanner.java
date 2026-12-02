@@ -101,12 +101,17 @@ public final class AsyncRequirementPlanner {
         Machine machine = snapshot.structure().machine() == null
                 ? snapshot.structure().configuredMachine() : snapshot.structure().machine();
         if (machine == null) throw new IllegalStateException("Recipe search has no machine");
-        List<MachineRecipe> orderedCandidates = (candidates == null ? List.<MachineRecipe>of() : candidates).stream()
-                .filter(Objects::nonNull)
-                .sorted(Comparator.comparingInt(MachineRecipe::priority)
-                        .thenComparing(Comparator.comparingInt(MachineRecipe::inputRequirementCount).reversed())
-                        .thenComparing(MachineRecipe::id))
-                .toList();
+        List<MachineRecipe> orderedCandidates;
+        if (candidates == null || candidates.isEmpty()) orderedCandidates = List.of();
+        else if (candidates.size() == 1) {
+            MachineRecipe only = candidates.getFirst();
+            orderedCandidates = only == null ? List.of() : List.of(only);
+        } else {
+            orderedCandidates = candidates.stream().filter(Objects::nonNull)
+                    .sorted(Comparator.comparingInt(MachineRecipe::priority)
+                            .thenComparing(Comparator.comparingInt(MachineRecipe::inputRequirementCount).reversed())
+                            .thenComparing(MachineRecipe::id)).toList();
+        }
         EffectiveRecipeSet effectiveRecipes = effectiveRecipeCache.resolve(snapshot, catalogVersion,
                 orderedCandidates, modifiers);
         RecipeSearchSnapshot values = RecipeSearchCapture.capture(snapshot, catalogVersion, Math.max(1L, maxParallelism),
@@ -383,7 +388,7 @@ public final class AsyncRequirementPlanner {
         private final EffectiveRecipeSet effectiveRecipes;
         private final RecipeSearchSnapshot values;
         private final List<RecipeModifier> modifiers;
-        private final Map<ResourceLocation, FailureReason> reasons = new LinkedHashMap<>();
+        private static final Map<ResourceLocation, FailureReason> NATIVE_REASONS = nativeReasons();
         private final Map<RecipeSearchPlanner.Failure, ExecutionStatus> proofFailures = new LinkedHashMap<>();
         private boolean livePrefetchSearch;
 
@@ -400,6 +405,10 @@ public final class AsyncRequirementPlanner {
             this.effectiveRecipes = effectiveRecipes;
             this.values = values;
             this.modifiers = List.copyOf(modifiers);
+        }
+
+        private static Map<ResourceLocation, FailureReason> nativeReasons() {
+            Map<ResourceLocation, FailureReason> reasons = new HashMap<>();
             for (FailureReason reason : List.of(BuiltinFailureReasons.MISSING_INPUT, BuiltinFailureReasons.MISSING_OUTPUT,
                     BuiltinFailureReasons.MISSING_ENERGY, BuiltinFailureReasons.LEVEL_INSUFFICIENT,
                     BuiltinFailureReasons.STAGE_INSUFFICIENT, BuiltinFailureReasons.MODULE_CONNECTION,
@@ -419,6 +428,7 @@ public final class AsyncRequirementPlanner {
             }
             // Value-captured native rules use only the reasons above. Opaque extensions return
             // their original ExecutionStatus through proofFailures, not through this native table.
+            return Map.copyOf(reasons);
         }
 
         public ControllerRuntimeSnapshot snapshot() { return snapshot; }
@@ -461,7 +471,7 @@ public final class AsyncRequirementPlanner {
                         : failure.reasonId().equals(BuiltinFailureReasons.LEVEL_INSUFFICIENT.id())
                         ? FailurePhase.LEVEL_CHECK : FailurePhase.RECIPE_SEARCH;
                 if (status == null) {
-                    FailureOccurrence occurrence = FailureOccurrence.at(reasons.getOrDefault(failure.reasonId(),
+                    FailureOccurrence occurrence = FailureOccurrence.at(NATIVE_REASONS.getOrDefault(failure.reasonId(),
                             BuiltinFailureReasons.RECIPE_SEARCH), type, phase, candidate.id(),
                             failure.requirementIndex() < 0 ? null : failure.requirementIndex(), Map.of());
                     status = ExecutionStatus.blocked(type, type, occurrence);
@@ -541,8 +551,10 @@ public final class AsyncRequirementPlanner {
                         return new RecipeSearchProof.CandidateResult(request.sequence(),
                                 request.candidateIndex(), true, result.plan().parallelism(), result.plan().inputScope(), List.of());
                     }
+                    // Only an earlier failed candidate can conflict with a later match.
+                    boolean checkConflict = request.candidateIndex() + 1 < candidates.size();
                     boolean retainedPresent = true;
-                    if (scope.kind() != InputScope.Kind.LEGACY) {
+                    if (checkConflict && scope.kind() != InputScope.Kind.LEGACY) {
                         List<MachineRequirement> retained = candidate.runtimeRequirements(modifiers).stream()
                                 .filter(requirement -> requirement.io() == RecipeModifier.IOType.INPUT
                                         && (requirement instanceof ItemRequirement item && item.consumeChance() == 0F
@@ -552,7 +564,7 @@ public final class AsyncRequirementPlanner {
                                         && chemical.consumeChance() == 0F)).toList();
                         retainedPresent = retained.isEmpty() || context.planInputs(retained, 1L, Set.of(), Set.of()).successful();
                     }
-                    boolean inputWaiting = retainedPresent && !context.planInputs(candidate, request.maximumParallelism()).successful()
+                    boolean inputWaiting = checkConflict && retainedPresent && !context.planInputs(candidate, request.maximumParallelism()).successful()
                             && context.planOutputs(candidate, request.maximumParallelism()).successful();
                     ResourceLocation reason = result.failure() == null
                             ? staticFailure == null ? BuiltinFailureReasons.RECIPE_SEARCH.id() : staticFailure

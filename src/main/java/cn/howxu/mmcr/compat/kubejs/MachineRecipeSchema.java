@@ -76,7 +76,9 @@ public final class MachineRecipeSchema {
             new RecipeKey<>(ListRecipeComponent.create(JSON_ELEMENT, true, false, IntBounds.OPTIONAL, Optional.empty()), "requirements", ComponentRole.OTHER);
 
     public static final RecipeKey<Integer> MAX_THREADS =
-            new RecipeKey<>(NumberComponent.NON_NEGATIVE_INT.instance(), "max_threads", ComponentRole.OTHER).optional(1);
+            // Clamp script arguments, but retain the wire codec for existing datapack recipes.
+            new RecipeKey<>(NumberComponent.intRange(1, 1).withCodec(NumberComponent.NON_NEGATIVE_INT.instance().codec()),
+                    "max_threads", ComponentRole.OTHER).optional(1);
 
     public static final RecipeKey<Boolean> PARALLELIZED =
             new RecipeKey<>(BooleanComponent.BOOLEAN.instance(), "parallelized", ComponentRole.OTHER).optional(false);

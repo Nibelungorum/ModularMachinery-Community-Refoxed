@@ -103,12 +103,9 @@ public final class StructureRuntime {
     boolean shouldCheck(long gameTime) {
         if (dirty || !formed && nextCheckTick < 0L) return true;
         checkCounter++;
-        if (scan != null && gameTime >= nextCheckTick) return true;
-        if (formed && gameTime >= nextCheckTick) {
-            checkReason = CheckReason.SAFETY_CHECK;
-            return true;
-        }
-        return gameTime >= nextCheckTick;
+        if (gameTime < nextCheckTick) return false;
+        if (formed && scan == null) checkReason = CheckReason.SAFETY_CHECK;
+        return true;
     }
 
     public void onChunkStateChanged(ServerLevel level, BlockPos controllerPos) {
