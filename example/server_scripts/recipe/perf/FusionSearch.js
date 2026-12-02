@@ -20,7 +20,7 @@ ServerEvents.recipes(event => {
     }
 
     // On iron coils only this recipe runs. AE2 processing pattern: one of EACH material -> one echo shard.
-    // On a fresh copy for each run: /mmcr searchtrace X Y Z small | bulk | pattern (controller coordinates).
+    // Use a fresh copy of the same save for each workload.
     // small/bulk: load 64 / 100000 of EACH into mmcr:extended_item_input_bus_ultimate.
     // pattern: replace that input with mmcr:ae2_me_pattern_interface and actually order echo shards.
     // Keep power, output space, factory lanes and the parallel controller setting identical.
