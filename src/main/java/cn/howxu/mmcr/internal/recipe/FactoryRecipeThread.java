@@ -482,8 +482,7 @@ public final class FactoryRecipeThread extends RecipeThread {
             reportLastRecipeStartResult(StartResult.NO_MATCH);
             return StartResult.NO_MATCH;
         }
-        ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
-        return enqueueAsyncFinishRestart(candidate, availableParallelism, current.structure().version(), context,
+        return enqueueAsyncFinishRestart(candidate, availableParallelism, controller.currentStructureVersion(), context,
                 StartOrigin.LAST_RECIPE);
     }
 
@@ -671,7 +670,7 @@ public final class FactoryRecipeThread extends RecipeThread {
             reportLastRecipeStartResult(StartResult.NO_MATCH);
             return StartResult.NO_MATCH;
         }
-        return startRecipe(candidate, availableParallelism, controller.currentRuntimeSnapshot().structure().version(),
+        return startRecipe(candidate, availableParallelism, controller.currentStructureVersion(),
                 context, StartOrigin.LAST_RECIPE);
     }
 
@@ -679,7 +678,7 @@ public final class FactoryRecipeThread extends RecipeThread {
                                                      long catalogVersion) {
         if (lastRecipeRequiresPatternRequest || runtime.requiresPatternRequest()) return null;
         MachineRecipe candidate = resolveCurrentLastRecipe(candidatesFor(candidates, catalogVersion));
-        ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot current = controller.executionRuntimeSnapshot();
         return candidate != null && availableParallelism > 0L
                 && current.structure().formed() && current.structure().structureAreaLoaded()
                 && current.moduleConnectionStatus().canRunRecipe(candidate.requiredHostIds())

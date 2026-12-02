@@ -283,12 +283,12 @@ public final class FactoryRuntime {
                     controller.notifyResourceAvailability(ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY, null);
                     int laneIndex = laneIndices.getOrDefault(lane, -1);
                     boolean withinLaneLimit = laneIndex >= 0 && laneIndex < laneLimit;
-                    ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
                     // The directed restart takes its candidates explicitly. Rebuild the index for ambiguous lanes.
                     boolean directed = currentFinishCandidates != null && currentFinishCandidates.size() == 1
                             && currentFinishCandidates.getFirst() != null
                             && currentFinishCandidates.getFirst().id().equals(lane.lastRecipeId())
                             && currentFinishCandidates.getFirst().recipePoolId().equals(controller.currentRecipePoolId());
+                    ControllerRuntimeSnapshot current = directed ? controller.executionRuntimeSnapshot() : controller.currentRuntimeSnapshot();
                     var restartContext = directed ? new FactorySearchContext(current, List.of(),
                             controller.componentRuntime().capabilitySnapshot(), controller.componentRuntime().modifierList(),
                             currentCatalogVersion(), controller.resourceAvailabilityEpoch(), perThreadParallelLimit, currentGameTime())

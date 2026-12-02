@@ -62,6 +62,7 @@ import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.ExecutionIdentity;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.VersionStamp;
+import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
 import cn.howxu.mmcr.internal.recipe.RecipeProgramCompiler;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedHeatRequirement;
@@ -297,7 +298,7 @@ public final class CraftingRuntime {
 
     private @Nullable ProgramCompilation captureProgramCompilation(@Nullable MachinePerfCapture capture) {
         if (!active() || errorPaused() || !versionsCurrent()) return null;
-        ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot snapshot = controller.recipeExecutionSnapshot();
         installedBehavior = recipeBehavior(snapshot);
         if (installedBehavior == null) return null;
         // Reloaded executions keep their paid effective snapshot; restart admission uses the current source definition.
@@ -310,8 +311,8 @@ public final class CraftingRuntime {
         List<Integer> startIndexes = startInputIndexes(effectiveRequirements, prefetchFacets(List.of()));
         var starts = startIndexes.stream().map(effectiveRequirements::get).toList();
         AsyncRequirementPlanner.PreparedPlan preparedStart = capture == null
-                ? context.planAsync(starts, parallelism(), startIndexes)
-                : capture.planStart(context, starts, parallelism(), startIndexes);
+                ? ProgramStartCapture.prepare(context, starts, parallelism(), startIndexes, tickRequirements)
+                : capture.planStart(context, starts, parallelism(), startIndexes, tickRequirements);
         Stage start = new Stage(preparedStart.requirements(), preparedStart.initialMainThreadRequirements(),
                 effectiveRequirements.stream().map(ignored -> OutputPolicy.REQUIRE_FULL).toList());
         // Stage descriptions need resource identities, not independent reads of the same physical ports.
@@ -370,7 +371,7 @@ public final class CraftingRuntime {
                 program.start(), program.tick(), program.finish());
         restartModifierVersion = components.modifierVersion();
         restartStateVersion = components.stateVersion();
-        restartUpgradeRevision = controller.currentRuntimeSnapshot().upgradeContentRevision();
+        restartUpgradeRevision = components.upgradeContentRevision();
         installedProgram = new InstalledRecipeProgram(identity, program, this);
         pendingCompilationIdentity = null;
         return installedProgram;
@@ -1239,7 +1240,7 @@ public final class CraftingRuntime {
     }
 
     boolean preparedStartCurrent(PreparedStart prepared) {
-        ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot current = controller.executionRuntimeSnapshot();
         return prepared.runtime().structure().version() == current.structure().version()
                 && (prepared != pendingPatternStart || patternOwnerCurrent()
                 && pendingPatternLifecycle == controller.lifecycleEpoch()
@@ -1425,7 +1426,7 @@ public final class CraftingRuntime {
 
     private StartPreparation prepareStartAttempt(MachineRecipe recipe, long requestedParallelism,
                                                  long lifecycle, RecipeCommitLedger originalLedger) {
-        ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot runtime = controller.recipeExecutionSnapshot();
         if (!recipeBelongsToMachine(recipe)) {
             fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START,
                     Map.of("reason", "recipe_pool")));
@@ -1509,7 +1510,7 @@ public final class CraftingRuntime {
         List<PreparedPrefetch> prefetches = List.of();
         try {
             if (!reserveStartSlot()) return status;
-            ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+            ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
             if (!recipeBelongsToMachine(recipe)) {
                 return fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START,
                         Map.of("reason", "recipe_pool")));
@@ -1528,7 +1529,7 @@ public final class CraftingRuntime {
                 releaseStartSlot();
                 return status;
             }
-            runtime = controller.currentRuntimeSnapshot();
+            runtime = controller.recipeExecutionSnapshot();
             EffectiveRecipe effectiveRecipe = resolve(recipe, runtime);
             long effectiveParallelism = Math.max(1L, Math.min(requestedParallelism,
                     effectiveRecipe.parallelismLimit()));

@@ -373,7 +373,7 @@ public abstract class RecipeThread {
 
     private StartSnapshot captureStartSnapshot(long structureVersion, @Nullable FactorySearchContext context,
                                                StartOrigin origin) {
-        ControllerRuntimeSnapshot snapshot = context == null ? controller.currentRuntimeSnapshot() : context.snapshot();
+        ControllerRuntimeSnapshot snapshot = context == null ? controller.executionRuntimeSnapshot() : context.snapshot();
         return new StartSnapshot(snapshot,
                 snapshot.structure().version(), context == null ? currentCatalogVersion() : context.catalogVersion(),
                 controller.currentRecipePoolId(), searchContextKeyForStart(), origin, controller.lifecycleEpoch(),
@@ -381,7 +381,7 @@ public abstract class RecipeThread {
     }
 
     protected final boolean searchSnapshotCurrent(ControllerRuntimeSnapshot captured) {
-        ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot current = controller.executionRuntimeSnapshot();
         return captured.structure().version() == current.structure().version()
                 && captured.capabilityVersion() == current.capabilityVersion()
                 && captured.modifierVersion() == current.modifierVersion()
@@ -389,7 +389,7 @@ public abstract class RecipeThread {
     }
 
     private StartSnapshot recaptureRoutingAfterBeforeStart(StartSnapshot captured) {
-        ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot current = controller.executionRuntimeSnapshot();
         long isolationChangeVersion = controller.componentRuntime().inputIsolationChangeVersion();
         if (isolationChangeVersion == captured.inputIsolationChangeVersion()
                 || current.stateVersion() - captured.runtime().stateVersion()

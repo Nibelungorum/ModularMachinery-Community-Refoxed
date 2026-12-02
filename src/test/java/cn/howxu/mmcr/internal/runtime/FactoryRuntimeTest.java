@@ -490,6 +490,7 @@ class FactoryRuntimeTest {
             for (int check = 0; check < 64; check++) assertThat(request.isStillValid()).isTrue();
 
             assertThat(projections.invoke(runtime)).isEqualTo(before);
+            assertThat(controller.recipeExecutionSnapshot().factory().laneLimit()).isEqualTo(64);
             assertThat(request.controllerStructureVersionSupplier().getAsLong())
                     .isEqualTo(controller.currentStructureSnapshot().version());
             assertThat(request.controllerStateVersionSupplier().getAsLong())
@@ -1854,7 +1855,14 @@ class FactoryRuntimeTest {
 
         runtime.tick(List.of(recipe), 1);
         long contexts = runtime.fullSearchContextsForTesting();
-        runtime.tick(List.of(recipe), 1);
+        var beforeRestart = new AtomicReference<ControllerRuntimeSnapshot>();
+        runtime.tick(List.of(recipe), 1, () -> {
+            beforeRestart.set(controller.currentRuntimeSnapshot());
+            controller.componentRuntime().markCapabilityPresentationChanged();
+        });
+        assertThat(beforeRestart.get()).isNotNull();
+        assertThat(controller.executionRuntimeSnapshot()).isSameAs(beforeRestart.get());
+        assertThat(controller.currentRuntimeSnapshot()).isNotSameAs(beforeRestart.get());
         assertThat(runtime.fullSearchContextsForTesting() - contexts).isLessThanOrEqualTo(1L);
 
         assertThat(runtime.activeLaneCount()).isEqualTo(1);

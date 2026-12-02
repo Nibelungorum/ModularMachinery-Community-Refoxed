@@ -7,6 +7,7 @@ import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner.PreparedPlan;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
+import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
 import cn.howxu.mmcr.internal.recipe.RecipeThread.StartResult;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import com.mojang.brigadier.CommandDispatcher;
@@ -99,12 +100,12 @@ public final class MachinePerfCapture {
     public void compilation(long start) { captureNs += System.nanoTime() - start; captures++; }
 
     public PreparedPlan planStart(CraftingContext context, List<MachineRequirement> starts, long parallelism,
-                                  List<Integer> indexes) {
+                                  List<Integer> indexes, List<MachineRequirement> ticks) {
         CraftingContext previous = programContext;
         programContext = context;
         long start = System.nanoTime();
         try {
-            return context.planAsync(starts, parallelism, indexes);
+            return ProgramStartCapture.prepare(context, starts, parallelism, indexes, ticks);
         } finally {
             planStartNs += System.nanoTime() - start;
             programContext = previous;

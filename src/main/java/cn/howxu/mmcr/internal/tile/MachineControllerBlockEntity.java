@@ -329,6 +329,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
         return runtime.executionSnapshot();
     }
 
+    /** Effective recipe resolution also consumes the factory lane limit; version-only validation does not. */
+    public ControllerRuntimeSnapshot recipeExecutionSnapshot() {
+        ControllerRuntimeSnapshot snapshot = executionRuntimeSnapshot();
+        return snapshot.factory().laneLimit() == runtime.factoryRuntime().laneLimit() ? snapshot : currentRuntimeSnapshot();
+    }
+
     public ComponentRuntime componentRuntime() {
         return runtime.componentRuntime();
     }

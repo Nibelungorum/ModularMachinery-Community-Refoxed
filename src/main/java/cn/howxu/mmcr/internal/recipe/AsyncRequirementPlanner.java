@@ -352,6 +352,13 @@ public final class AsyncRequirementPlanner {
             Objects.requireNonNull(inputScope, "inputScope");
         }
 
+        public PreparedPlan withIndexes(List<Integer> indexes) {
+            return new PreparedPlan(requirements.stream().map(requirement ->
+                    new Requirement(indexes.get(requirement.index()), requirement.amount(), requirement.direction(),
+                            requirement.requests())).toList(), capabilities,
+                    initialMainThreadRequirements.stream().map(indexes::get).toList(), routing, inputScope);
+        }
+
         public PlanResult plan() {
             PlanResult result = new AsyncRequirementPlanner().plan(requirements, capabilities, routing, inputScope);
             TreeSet<Integer> fallback = new TreeSet<>(initialMainThreadRequirements);

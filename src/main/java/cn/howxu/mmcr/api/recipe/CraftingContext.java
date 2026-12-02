@@ -31,6 +31,7 @@ import cn.howxu.mmcr.internal.capability.BuiltinCapabilityDefinitions;
 import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
+import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.internal.runtime.EnergyPrefetchLedger;
 import cn.howxu.mmcr.util.IOType;
@@ -149,12 +150,7 @@ public final class CraftingContext {
                 || parallelism <= 0L) {
             throw new IllegalArgumentException("requirements and indexes must match and parallelism must be positive");
         }
-        AsyncRequirementPlanner.PreparedPlan prepared = planAsync(requirements, parallelism);
-        return new AsyncRequirementPlanner.PreparedPlan(prepared.requirements().stream().map(requirement ->
-                new AsyncRequirementPlanner.Requirement(requirementIndexes.get(requirement.index()),
-                        requirement.amount(), requirement.direction(), requirement.requests())).toList(),
-                prepared.capabilities(), prepared.initialMainThreadRequirements().stream()
-                        .map(requirementIndexes::get).toList(), prepared.routing(), prepared.inputScope());
+        return planAsync(requirements, parallelism).withIndexes(requirementIndexes);
     }
 
     public List<AsyncRequirementPlanner.Capability> captureAsyncCapabilities() {
@@ -162,15 +158,12 @@ public final class CraftingContext {
     }
 
     public List<AsyncRequirementPlanner.Capability> captureAsyncCapabilities(@Nullable Set<ResourceLocation> capabilityIds) {
+        if (capabilityIds != null && capabilityIds.isEmpty()) return List.of();
         var capture = MachinePerfCapture.forProgramContext(this);
-        long start = capture == null ? 0 : System.nanoTime();
         List<AsyncRequirementPlanner.Capability> asyncCapabilities = new ArrayList<>();
         Map<Object, AsyncCapabilitySnapshot> snapshots = new IdentityHashMap<>();
         boolean chemicalFallback = (capabilityIds == null || capabilityIds.contains(MekanismRecipeTypes.CHEMICAL))
-                && capabilities.stream().anyMatch(capability ->
-                capability.type().id().equals(MekanismRecipeTypes.CHEMICAL)
-                        && capability.directions().supports(IOType.INPUT)
-                        && capability.facet(AsyncPlanningFacet.class).isEmpty());
+                && ProgramStartCapture.chemicalFallback(capabilities);
         boolean energyFallback = (capabilityIds == null || capabilityIds.contains(BuiltinCapabilityDefinitions.ENERGY_TYPE.id()))
                 && capabilities.stream().anyMatch(capability ->
                 capability.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE)
@@ -188,9 +181,7 @@ public final class CraftingContext {
             asyncCapabilities.add(new AsyncRequirementPlanner.Capability(planner, snapshot,
                     capability.directions().values(), index));
         }
-        var result = List.copyOf(asyncCapabilities);
-        if (capture != null) capture.snapshotPass(start, capabilities.size(), result.size());
-        return result;
+        return List.copyOf(asyncCapabilities);
     }
 
     public static AsyncRequirementPlanner.PreparedPlan prepareAsyncPlan(List<MachineRequirement> requirements,

@@ -8,6 +8,7 @@ import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.plan.PlanningContext;
 import cn.howxu.mmcr.internal.storage.LongEnergyStorage;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.ParallelTier;
@@ -24,6 +25,8 @@ import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.config.ServerConfig;
 import cn.howxu.mmcr.internal.capability.EnergyHatchCapability;
+import cn.howxu.mmcr.internal.capability.ItemBusCapability;
+import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
@@ -44,6 +47,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.fml.config.IConfigSpec;
+import net.neoforged.neoforge.items.ItemStackHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -510,6 +514,31 @@ class InstalledRecipeProgramTest {
         assertThat(runtime.prepareInstalledTick(2L)).isFalse();
         assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(afterStart - 7L);
         assertThat(runtime.tickCount()).isEqualTo(1);
+    }
+
+    @Test
+    void compilation_reads_item_contents_only_when_a_stage_needs_the_keys() {
+        var reads = new AtomicInteger();
+        var items = new ItemStackHandler(1) {
+            @Override public ItemStack getStackInSlot(int slot) {
+                reads.incrementAndGet();
+                return super.getStackInSlot(slot);
+            }
+        };
+        items.setStackInSlot(0, new ItemStack(Items.IRON_INGOT));
+        var context = new CraftingContext(new CapabilitySnapshot(List.of(new ItemBusCapability(items, IOType.INPUT))), List.of());
+        List<MachineRequirement> energy = List.of(new EnergyRequirement(7L));
+        var item = new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1,
+                ItemStack.EMPTY, 1F, List.of(), DataComponentPredicateSet.EMPTY, 1F);
+        reads.set(0);
+        var scalar = ProgramStartCapture.prepare(context, energy, 1L, List.of(3), energy);
+        assertThat(scalar.requirements().getFirst().index()).isEqualTo(3);
+        assertThat(reads.get()).isZero();
+        var mixed = ProgramStartCapture.prepare(context, energy, 1L, List.of(3), List.of(item));
+        var stage = CraftingContext.prepareCompiledStage(List.of(item), 1L, mixed.capabilities(), null);
+        assertThat(stage.requirements()).hasSize(1);
+        assertThat(stage.fallbackIndices()).isEmpty();
+        assertThat(reads.get()).isPositive();
     }
 
     @Test
