@@ -214,7 +214,7 @@ class PneumaticAirDataGenTest {
             }
             CachedOutput output = (path, bytes, hash) -> generated.put(path,
                     JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject());
-            new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries)).run(output).join();
+            new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries)).run(output, List.of(AirInterfaceKind.values())).join();
             assertThat(generated).hasSize(AirInterfaceKind.values().length);
             for (var kind : AirInterfaceKind.values()) {
                 ResourceLocation tableId = MMCR.id("blocks/" + kind.id());

@@ -2,6 +2,8 @@ package cn.howxu.mmcr.datagen;
 
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.compat.ars_nouveau.ArsSourceIds;
+import cn.howxu.mmcr.compat.ars_nouveau.SourcePortKind;
+import cn.howxu.mmcr.util.IOType;
 import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksBridgeBootstrap;
 import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksIds;
 import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksTestBootstrap;
@@ -320,7 +322,9 @@ class FluxNetworksDataGenTest {
             assertThat(hash).isEqualTo(Hashing.sha1().hashBytes(bytes));
             assertThat(generated.put(path, JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject())).isNull();
         };
-        new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries), List.of(tables)).run(output).join();
+        new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries), List.of(tables)).run(output, List.of(
+                new SourcePortKind(ArsSourceIds.INPUT, IOType.INPUT), new SourcePortKind(ArsSourceIds.OUTPUT, IOType.OUTPUT),
+                FluxNetworkInterfaceKind.INPUT, FluxNetworkInterfaceKind.OUTPUT)).join();
         assertThat(generated).hasSize(ids.size());
         return generated;
     }

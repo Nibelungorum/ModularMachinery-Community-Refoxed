@@ -172,7 +172,8 @@ class BotaniaManaDataGenTest {
             Map<Path, JsonObject> generated = new ConcurrentHashMap<>();
             CachedOutput capture = (path, bytes, hash) -> generated.put(path,
                     JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject());
-            new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries)).run(capture).join();
+            new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries)).run(capture, List.of(
+                    new ManaPortKind(BotaniaManaIds.INPUT, IOType.INPUT), new ManaPortKind(BotaniaManaIds.OUTPUT, IOType.OUTPUT))).join();
             ModList mods = ModList.of(List.of(), List.of());
             Field indexed = ModList.class.getDeclaredField("indexedMods");
             indexed.setAccessible(true);

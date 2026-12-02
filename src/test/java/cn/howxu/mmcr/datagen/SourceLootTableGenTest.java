@@ -2,7 +2,10 @@ package cn.howxu.mmcr.datagen;
 
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.compat.ars_nouveau.ArsSourceIds;
+import cn.howxu.mmcr.compat.ars_nouveau.SourcePortKind;
+import cn.howxu.mmcr.compat.extendedae.loaded.kind.OversizeStockingInputInterfaceKind;
 import cn.howxu.mmcr.test.TestBootstrap;
+import cn.howxu.mmcr.util.IOType;
 import com.google.common.hash.Hashing;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -45,7 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Exercises real provider output and the runtime conditional loot codec without an Ars registry.
+ * Exercises real provider output and the runtime conditional loot codec without optional port items.
  *
  * @author howxu <dev@howxu.cn>
  */
@@ -70,7 +73,7 @@ class SourceLootTableGenTest {
     }
 
     @Test
-    void outputAddsArsConditionsOnlyToTheTwoSourceTablesAndKeepsSelfDrops() {
+    void outputUsesAllPortDependenciesAndKeepsSelfDrops() {
         Map<Path, JsonObject> generated = generate();
         for (String port : List.of(ArsSourceIds.INPUT, ArsSourceIds.OUTPUT)) {
             JsonObject table = generated.get(path(MMCR.id("blocks/" + port)));
@@ -82,13 +85,16 @@ class SourceLootTableGenTest {
                     .get(0).getAsJsonObject().get("condition").getAsString()).isEqualTo("minecraft:survives_explosion");
             assertThat(table.get("random_sequence").getAsString()).isEqualTo("mmcr:blocks/" + port);
         }
-        assertThat(generated.get(path(MMCR.id("blocks/ae2_me_input_interface"))).has(ConditionalOps.DEFAULT_CONDITIONS_KEY)).isFalse();
+        JsonObject stocking = generated.get(path(MMCR.id("blocks/" + OversizeStockingInputInterfaceKind.INSTANCE.id())));
+        assertThat(ICondition.LIST_CODEC.parse(JsonOps.INSTANCE, stocking.get(ConditionalOps.DEFAULT_CONDITIONS_KEY)).getOrThrow())
+                .containsExactly(new ModLoadedCondition("ae2"), new ModLoadedCondition("extendedae"));
+        assertThat(generated.get(path(MMCR.id("blocks/basic_casing"))).has(ConditionalOps.DEFAULT_CONDITIONS_KEY)).isFalse();
         assertThat(generated.get(path(ResourceLocation.fromNamespaceAndPath("other", "blocks/" + ArsSourceIds.INPUT)))
                 .has(ConditionalOps.DEFAULT_CONDITIONS_KEY)).isFalse();
     }
 
     @Test
-    void absentArsShortCircuitsMissingPortItemParsingInTheActualLootDataCodec() throws Exception {
+    void absentDependenciesSkipMissingPortItemsInTheActualLootDataCodec() throws Exception {
         Map<Path, JsonObject> generated = generate();
         Field instance = ModList.class.getDeclaredField("INSTANCE");
         instance.setAccessible(true);
@@ -98,7 +104,7 @@ class SourceLootTableGenTest {
             Field indexedMods = ModList.class.getDeclaredField("indexedMods");
             indexedMods.setAccessible(true);
             indexedMods.set(mods, Map.of());
-            for (String port : List.of(ArsSourceIds.INPUT, ArsSourceIds.OUTPUT)) {
+            for (String port : List.of(ArsSourceIds.INPUT, ArsSourceIds.OUTPUT, OversizeStockingInputInterfaceKind.INSTANCE.id())) {
                 assertThat(BuiltInRegistries.ITEM.containsKey(MMCR.id(port))).isFalse();
                 JsonObject table = generated.get(path(MMCR.id("blocks/" + port))).deepCopy();
                 // The stand-in self-drop lets generation run without registering optional ports;
@@ -117,7 +123,8 @@ class SourceLootTableGenTest {
 
     private static Map<Path, JsonObject> generate() {
         List<ResourceLocation> ids = List.of(MMCR.id("blocks/" + ArsSourceIds.INPUT), MMCR.id("blocks/" + ArsSourceIds.OUTPUT),
-                MMCR.id("blocks/ae2_me_input_interface"), ResourceLocation.fromNamespaceAndPath("other", "blocks/" + ArsSourceIds.INPUT));
+                MMCR.id("blocks/" + OversizeStockingInputInterfaceKind.INSTANCE.id()), MMCR.id("blocks/basic_casing"),
+                ResourceLocation.fromNamespaceAndPath("other", "blocks/" + ArsSourceIds.INPUT));
         var tables = new LootTableProvider.SubProviderEntry(lookup -> consumer -> ids.forEach(id ->
                 consumer.accept(ResourceKey.create(Registries.LOOT_TABLE, id), LootTable.lootTable().withPool(LootPool.lootPool()
                         .setRolls(ConstantValue.exactly(1)).add(LootItem.lootTableItem(Items.STONE))
@@ -127,7 +134,9 @@ class SourceLootTableGenTest {
             assertThat(hash).isEqualTo(Hashing.sha1().hashBytes(bytes));
             assertThat(generated.put(path, JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject())).isNull();
         };
-        new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries), List.of(tables)).run(output).join();
+        new LootTableGen(OUTPUT, CompletableFuture.completedFuture(registries), List.of(tables)).run(output, List.of(
+                new SourcePortKind(ArsSourceIds.INPUT, IOType.INPUT), new SourcePortKind(ArsSourceIds.OUTPUT, IOType.OUTPUT),
+                OversizeStockingInputInterfaceKind.INSTANCE)).join();
         assertThat(generated).hasSize(ids.size());
         return generated;
     }
