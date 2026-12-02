@@ -1738,8 +1738,10 @@ public final class FactoryRuntime {
         LaneTickObservation before = acquireLaneTickObservation();
         try {
             var timings = FactorySearchTrace.tickerOf(controller);
+            // Keep the queued retry unless idle work changes the lane. Wakeups dirty the schedule independently.
+            boolean keepRetry = base.isIdle() && base.searchFailureKey() != null && scheduledDeadlines.containsKey(base);
             long from = timings == null ? 0 : System.nanoTime();
-            refreshLaneAccounting(base);
+            refreshLaneAccounting(base, keepRetry);
             if (timings != null) timings.elapsed(Phase.ACCOUNT_BEFORE, from);
             before.capture(base);
             if (timings != null) from = System.nanoTime();
@@ -1748,10 +1750,13 @@ public final class FactoryRuntime {
                 timings.elapsed(Phase.CAPABILITY_IDLE, from);
                 from = System.nanoTime();
             }
-            refreshLaneAccounting(base);
+            refreshLaneAccounting(base, keepRetry);
             if (timings != null) timings.elapsed(Phase.ACCOUNT_AFTER, from);
             boolean changed = result.stateChanged() || !before.matches(base);
-            if (changed) markLaneStateChanged();
+            if (changed) {
+                if (keepRetry) markLaneScheduleChanged(base);
+                markLaneStateChanged();
+            }
             return currentTickResult(initialEpoch, changed);
         } finally {
             releaseLaneTickObservation(before);
@@ -1816,6 +1821,10 @@ public final class FactoryRuntime {
     }
 
     private void refreshLaneAccounting(FactoryRecipeThread lane) {
+        refreshLaneAccounting(lane, false);
+    }
+
+    private void refreshLaneAccounting(FactoryRecipeThread lane, boolean keepIdleRetry) {
         ExecutionStatus failure = lane.runtime().failure();
         if (!Objects.equals(laneFailures.get(lane), failure)) {
             if (failure == null) laneFailures.remove(lane);
@@ -1828,7 +1837,7 @@ public final class FactoryRuntime {
         if (!active || previous == null || !previous.active()) {
             if (active) activeLanes.add(lane);
             else activeLanes.remove(lane);
-            markLaneScheduleChanged(lane);
+            if (!keepIdleRetry || previous == null || previous.active() != active) markLaneScheduleChanged(lane);
             if (lane.isIdle()) searchWaitingLanes.add(lane);
             else searchWaitingLanes.remove(lane);
         }

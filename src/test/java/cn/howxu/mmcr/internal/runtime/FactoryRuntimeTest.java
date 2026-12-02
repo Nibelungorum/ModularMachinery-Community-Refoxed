@@ -629,6 +629,46 @@ class FactoryRuntimeTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(MachineWorkMode.class)
+    void idle_base_keeps_its_deadline_until_retry_or_matching_input_arrives(MachineWorkMode mode) throws Exception {
+        ConfigTestSupport.setMachineWorkMode(mode);
+        ItemInputBusBlockEntity input = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
+        MachineControllerBlockEntity controller = attachedFactoryController(input);
+        ServerLevel level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("factory_sleeping_base"), controller.currentRecipePoolId(),
+                    20, List.of(), List.of(), List.of(), 0, 1, false, List.of(), List.of(
+                            new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY)));
+            RecipeRegistry.registerStatic(recipe);
+            FactoryRuntime factory = controllerFactoryRuntime(controller);
+            tickAttachedFactory(controller); // Missing input arms the first retry.
+            tickAttachedFactory(controller); // Install its deadline.
+            factory.snapshot();
+            FactoryRecipeThread base = laneThreadSnapshots(factory).keySet().iterator().next();
+            long retry = base.nextSearchTick();
+            long checks = factory.schedulingChecksForTesting();
+            long searches = factory.searchAttemptsForTesting();
+            assertThat(retry).isGreaterThan(level.getGameTime() + 1);
+            while (level.getGameTime() + 1 < retry) tickAttachedFactory(controller);
+            assertThat(factory.schedulingChecksForTesting()).isEqualTo(checks);
+            assertThat(factory.searchAttemptsForTesting()).isEqualTo(searches);
+
+            tickAttachedFactory(controller);
+            assertThat(factory.searchAttemptsForTesting()).isEqualTo(searches + 1);
+            long nextRetry = base.nextSearchTick();
+            tickAttachedFactory(controller);
+            setItem(input.itemHandler(), 0, new ItemStack(Items.IRON_INGOT));
+            input.flushStorageChanges();
+            tickAttachedFactory(controller);
+            assertThat(level.getGameTime()).isLessThan(nextRetry);
+            assertThat(factory.activeRuntimes()).singleElement().satisfies(lane -> assertThat(lane.recipe()).isSameAs(recipe));
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
     @Test
     void repeated_failed_wakeups_replace_deadlines_and_clear_releases_all_lane_references() throws Exception {
         ConfigTestSupport.setMachineWorkMode(MachineWorkMode.SYNC);
