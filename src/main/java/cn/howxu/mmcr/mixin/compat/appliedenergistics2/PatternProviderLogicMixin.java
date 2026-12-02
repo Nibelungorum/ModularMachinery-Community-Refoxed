@@ -25,7 +25,6 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -115,11 +114,12 @@ public abstract class PatternProviderLogicMixin implements BulkPatternProviderSo
         return false;
     }
 
-    @Redirect(method = "pushPattern", at = @At(value = "INVOKE",
+    @WrapOperation(method = "pushPattern", at = @At(value = "INVOKE",
             target = "Lappeng/api/implementations/blockentities/ICraftingMachine;of(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Lappeng/api/implementations/blockentities/ICraftingMachine;"))
-    private ICraftingMachine mmcr$findCraftingMachine(Level level, BlockPos pos, Direction side) {
+    private ICraftingMachine mmcr$findCraftingMachine(Level level, BlockPos pos, Direction side,
+                                                      Operation<ICraftingMachine> original) {
         return host instanceof PatternInterfaceHost patternHost
                 ? patternHost.craftingMachine()
-                : ICraftingMachine.of(level, pos, side);
+                : original.call(level, pos, side);
     }
 }
