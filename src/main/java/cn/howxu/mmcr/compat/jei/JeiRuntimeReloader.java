@@ -44,12 +44,9 @@ public final class JeiRuntimeReloader {
         categoriesCaptured = true;
     }
 
-    static boolean hasVisibleRecipePool(Identifier poolId) {
-        IJeiRuntime current = runtime;
-        if (current == null || !REGISTERED_RECIPE_POOL_CATEGORIES.contains(poolId)) return false;
-        var type = JeiMachineRecipeTypes.forPool(poolId);
-        return current.getRecipeManager().createRecipeCategoryLookup().get()
-                .anyMatch(category -> type.equals(category.getRecipeType()));
+    static boolean hasRegisteredPoolDisplays(Identifier poolId) {
+        return runtime != null && REGISTERED_RECIPE_POOL_CATEGORIES.contains(poolId)
+                && !visibleDisplaysByPool.getOrDefault(poolId, List.of()).isEmpty();
     }
 
     static void captureInitialDisplays(Map<Identifier, List<MachineRecipeDisplay>> displaysByPool) {

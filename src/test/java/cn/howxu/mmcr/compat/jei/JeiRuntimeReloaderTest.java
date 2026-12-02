@@ -260,6 +260,31 @@ class JeiRuntimeReloaderTest {
     }
 
     @Test
+    void pool_link_availability_uses_registered_displays_without_querying_jei_categories() {
+        Identifier pool = MMCR.id("hover_pool");
+        Identifier empty = MMCR.id("empty_pool");
+        Identifier unregistered = MMCR.id("unregistered_pool");
+        var snapshot = snapshotWithRecipe(pool, MMCR.id("hover_recipe"));
+        var displays = MachineRecipeDisplays.byPool(snapshot).get(pool);
+        JeiRuntimeReloader.markRegisteredRecipePoolCategories(List.of(pool, empty));
+        JeiRuntimeReloader.captureInitialDisplays(Map.of(pool, displays, empty, List.of(), unregistered, displays));
+        assertThat(JeiRuntimeReloader.hasRegisteredPoolDisplays(pool)).isFalse();
+
+        // This manager rejects category lookups, including on the first hover.
+        JeiRuntimeReloader.setRuntime(runtime(new FakeRecipeManager()));
+        assertThat(JeiRuntimeReloader.hasRegisteredPoolDisplays(pool)).isTrue();
+        assertThat(JeiRuntimeReloader.hasRegisteredPoolDisplays(empty)).isFalse();
+        assertThat(JeiRuntimeReloader.hasRegisteredPoolDisplays(unregistered)).isFalse();
+
+        JeiRuntimeReloader.reloadIfAvailable(RuntimeContentSnapshot.empty());
+        assertThat(JeiRuntimeReloader.hasRegisteredPoolDisplays(pool)).isFalse();
+        JeiRuntimeReloader.reloadIfAvailable(snapshot);
+        assertThat(JeiRuntimeReloader.hasRegisteredPoolDisplays(pool)).isTrue();
+        JeiRuntimeReloader.setRuntime(null);
+        assertThat(JeiRuntimeReloader.hasRegisteredPoolDisplays(pool)).isFalse();
+    }
+
+    @Test
     void runtimeReloadMakesReaddedDisplaysVisibleAfterHidingPreviousDisplays() {
         FakeRecipeManager manager = new FakeRecipeManager();
         manager.enforceHiddenRecipes();

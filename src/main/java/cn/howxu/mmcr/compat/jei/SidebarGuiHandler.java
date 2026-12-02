@@ -20,7 +20,7 @@ final class SidebarGuiHandler implements IGuiContainerHandler<AbstractScrollable
     @Override
     public List<IGuiClickableArea> getGuiClickableAreas(AbstractScrollableTextScreen<?> screen, double guiX, double guiY) {
         var area = screen.recipePoolAreaAt(guiX, guiY).orElse(null);
-        if (area == null || !JeiRuntimeReloader.hasVisibleRecipePool(area.poolId())) return List.of();
+        if (area == null || !JeiRuntimeReloader.hasRegisteredPoolDisplays(area.poolId())) return List.of();
         return List.of(new PoolLink(area.poolId(), area.bounds()));
     }
 
@@ -33,6 +33,7 @@ final class SidebarGuiHandler implements IGuiContainerHandler<AbstractScrollable
 
         @Override
         public void onClick(IFocusFactory focusFactory, IRecipesGui recipesGui) {
+            // JEI checks category visibility in showTypes; keep that lookup off the hover path.
             recipesGui.showTypes(List.of(JeiMachineRecipeTypes.forPool(poolId)));
         }
     }

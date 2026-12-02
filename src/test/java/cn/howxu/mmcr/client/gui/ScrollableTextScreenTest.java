@@ -87,21 +87,30 @@ class ScrollableTextScreenTest {
     }
 
     @Test
-    void recipe_pool_hit_follows_the_visible_row_and_excludes_viewport_edges() throws Exception {
+    void recipe_pool_link_follows_scrolled_wrapped_text_and_excludes_trailing_space() throws Exception {
         TestScreen screen = TestScreen.create();
         var id = Identifier.parse("mmcr:pool");
-        screen.setLines(List.of(line("status"), ControllerTextLine.recipePool(id), line("next")));
+        // The unit-width test font wraps this into segments of 100 and 4 glyphs.
+        var poolLine = new ControllerTextLine(Component.literal("x".repeat(104)), 0, null, List.of(), 0, id);
+        screen.setLines(List.of(line("status"), poolLine, line("next")));
 
         screen.extractRenderState(null, 0, 0, 0);
         assertThat(screen.recipePoolAreaAt(0, 0)).isEmpty();
         screen.scroll(-1);
         screen.extractRenderState(null, 0, 0, 0);
-        assertThat(screen.recipePoolAreaAt(99, 0)).get()
-                .extracting(AbstractScrollableTextScreen.RecipePoolArea::poolId).isEqualTo(id);
-        assertThat(screen.recipePoolAreaAt(100, 0)).isEmpty();
-        assertThat(screen.recipePoolAreaAt(99, 1)).isEmpty();
+        var first = screen.recipePoolAreaAt(84.9, 0).orElseThrow();
+        assertThat(first.poolId()).isEqualTo(id);
+        assertThat(first.bounds().getWidth()).isEqualTo(85);
+        assertThat(screen.recipePoolAreaAt(85, 0)).isEmpty();
+        assertThat(screen.recipePoolAreaAt(0, 1)).isEmpty();
         screen.scroll(-1);
-        assertThat(screen.recipePoolAreaAt(0, 0)).isPresent(); // Still the last drawn row.
+        assertThat(screen.recipePoolAreaAt(84, 0)).isPresent(); // Still the last drawn segment.
+        screen.extractRenderState(null, 0, 0, 0);
+        var last = screen.recipePoolAreaAt(2.9, 0).orElseThrow();
+        assertThat(last.poolId()).isEqualTo(id);
+        assertThat(last.bounds().getWidth()).isEqualTo(3);
+        assertThat(screen.recipePoolAreaAt(3, 0)).isEmpty();
+        screen.scroll(-1);
         screen.extractRenderState(null, 0, 0, 0);
         assertThat(screen.recipePoolAreaAt(0, 0)).isEmpty();
     }
@@ -184,7 +193,7 @@ class ScrollableTextScreenTest {
 
         @Override
         protected TextViewport scrollableTextViewport() {
-            return new TextViewport(0, 0, 100, 1, 1.0F, 1);
+            return new TextViewport(0, 0, 100, 1, 0.85F, 1);
         }
 
         @Override

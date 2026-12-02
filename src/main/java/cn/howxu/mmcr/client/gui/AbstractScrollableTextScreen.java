@@ -119,9 +119,13 @@ public abstract class AbstractScrollableTextScreen<M extends AbstractContainerMe
 
     static boolean containsTextLine(int x, int y, int textXOffset, int textWidth,
                                     float scale, int lineSpacing, double mouseX, double mouseY) {
-        int width = (int) ((textXOffset + textWidth) * scale);
+        int width = scaledLineWidth(textXOffset, textWidth, scale);
         return mouseX >= x && mouseX < x + width
                 && mouseY >= y && mouseY < y + lineSpacing;
+    }
+
+    private static int scaledLineWidth(int textXOffset, int textWidth, float scale) {
+        return (int) ((textXOffset + textWidth) * scale);
     }
 
     static int textLineIndexAt(TextViewport viewport, int top, int firstVisibleLine, double mouseY) {
@@ -174,10 +178,13 @@ public abstract class AbstractScrollableTextScreen<M extends AbstractContainerMe
         int row = textLineIndexAt(viewport, 0, 0, guiY);
         int index = frameFirstVisibleLine + row;
         if (row >= visibleTextLineCount() || index >= frameLines.size()) return Optional.empty();
-        Identifier pool = frameLines.get(index).source().recipePoolId();
+        var line = frameLines.get(index);
+        Identifier pool = line.source().recipePoolId();
         if (pool == null) return Optional.empty();
+        int width = Math.min(viewport.width(), scaledLineWidth(line.textXOffset(), font.width(line.text()), viewport.scale()));
+        if (guiX >= viewport.x() + width) return Optional.empty();
         int y = viewport.y() + row * viewport.lineSpacing();
-        return Optional.of(new RecipePoolArea(pool, new Rect2i(viewport.x(), y, viewport.width(),
+        return Optional.of(new RecipePoolArea(pool, new Rect2i(viewport.x(), y, width,
                 Math.min(viewport.lineSpacing(), viewport.y() + viewport.height() - y))));
     }
 
