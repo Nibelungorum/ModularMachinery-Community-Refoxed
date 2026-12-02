@@ -26,7 +26,6 @@ import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.InputScope;
-import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.recipe.IntegrationTypeHelper;
@@ -286,17 +285,6 @@ public final class CraftingRuntime {
     }
 
     public @Nullable ProgramCompilation captureProgramCompilation() {
-        var capture = MachinePerfCapture.forController(controller);
-        if (capture == null) return captureProgramCompilation(null);
-        long start = System.nanoTime();
-        try {
-            return captureProgramCompilation(capture);
-        } finally {
-            capture.compilation(start);
-        }
-    }
-
-    private @Nullable ProgramCompilation captureProgramCompilation(@Nullable MachinePerfCapture capture) {
         if (!active() || errorPaused() || !versionsCurrent()) return null;
         ControllerRuntimeSnapshot snapshot = controller.recipeExecutionSnapshot();
         installedBehavior = recipeBehavior(snapshot);
@@ -310,9 +298,8 @@ public final class CraftingRuntime {
         List<MachineRequirement> tickRequirements = perTickRequirements();
         List<Integer> startIndexes = startInputIndexes(effectiveRequirements, prefetchFacets(List.of()));
         var starts = startIndexes.stream().map(effectiveRequirements::get).toList();
-        AsyncRequirementPlanner.PreparedPlan preparedStart = capture == null
-                ? ProgramStartCapture.prepare(context, starts, parallelism(), startIndexes, tickRequirements)
-                : capture.planStart(context, starts, parallelism(), startIndexes, tickRequirements);
+        AsyncRequirementPlanner.PreparedPlan preparedStart =
+                ProgramStartCapture.prepare(context, starts, parallelism(), startIndexes, tickRequirements);
         Stage start = new Stage(preparedStart.requirements(), preparedStart.initialMainThreadRequirements(),
                 effectiveRequirements.stream().map(ignored -> OutputPolicy.REQUIRE_FULL).toList());
         // Stage descriptions need resource identities, not independent reads of the same physical ports.
@@ -335,7 +322,6 @@ public final class CraftingRuntime {
                 : CraftingContext.prepareCompiledStage(installedFinishRequirements, parallelism(), List.of(),
                         outputPolicies(installedFinishRequirements));
         StructureClaimRegistry.ResourceDomain domain = controller.resourceDomain();
-        if (capture != null) capture.stages(start, tick, finish);
         VersionStamp versions = new VersionStamp(catalogVersion(activeRecipe.getRecipe().recipePoolId()),
                 structureVersion, capabilityVersion, activeRecipe.effectiveExecutionRevision(),
                 domain == null ? 0L : domain.id(), domain == null ? 0L : domain.generation());
@@ -2057,8 +2043,6 @@ public final class CraftingRuntime {
         if (activeRecipe != null) activeRecipe.applyTickGrant(true, true, currentGameTime());
         releaseActivePrefetches(true);
         if (activeRecipe != completingRecipe || ledger != payment) return status;
-        var capture = MachinePerfCapture.forController(controller);
-        if (capture != null && completingRecipe != null) capture.finished(completingRecipe.getParallelism());
         activeRecipe = null;
         setActiveInputScope(null);
         startPlan = null;

@@ -1,7 +1,5 @@
 package cn.howxu.mmcr.internal.recipe;
 
-import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
-
 import java.util.function.BooleanSupplier;
 
 import cn.howxu.mmcr.MMCR;
@@ -501,11 +499,8 @@ public abstract class RecipeThread {
             requestProgramCompilation(level);
             return;
         }
-        var capture = MachinePerfCapture.forController(controller);
-        long start = capture == null ? 0 : System.nanoTime();
         InstalledRecipeProgram execution = runtime.ensureInstalledProgram();
-        boolean accepted = execution != null && coordinator.install(execution, coordinator.controllerPermit(controller.getBlockPos()));
-        if (capture != null) capture.syncInstall(start, accepted);
+        if (execution != null) coordinator.install(execution, coordinator.controllerPermit(controller.getBlockPos()));
     }
 
     private void requestProgramCompilation(ServerLevel level) {
@@ -1528,8 +1523,6 @@ public abstract class RecipeThread {
     protected void onSearchScheduleChanged() { }
 
     public final void reportLastRecipeStartResult(StartResult result) {
-        var capture = MachinePerfCapture.forController(controller);
-        if (capture != null) capture.restart(result);
         if (result == StartResult.FAILED || result == StartResult.NO_MATCH) requestFullSearch();
         if (result == StartResult.STARTED) clearFullSearchRequest();
         onLastRecipeStartResult(result);

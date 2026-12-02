@@ -125,9 +125,6 @@
   "block.mmcr.upgrade_bus_ultimate": "究极升级总线",
 
   "command.mmcr.build.default": "(默认)",
-  "command.mmcr.perf.not_controller": "请选择已加载的机器控制器。",
-  "command.mmcr.perf.busy": "已有机器正在采集。",
-  "command.mmcr.perf.started": "开始采集控制器 %s，共 1200 个世界 tick。请在 debug.log 中查找 [machine-perf]。",
   "command.mmcr.build.no_machine": "§4[DEBUG]§r 未注册机器 %s。请使用 /mmcr reload 或检查 KubeJS 绑定。",
   "command.mmcr.build.accepted": "MMCR 已接受搭建任务，共 %s 个方块，位置 %s%s",
   "command.mmcr.export.controller_outside": "§4[DEBUG]§r 所选区域未包含控制器。",

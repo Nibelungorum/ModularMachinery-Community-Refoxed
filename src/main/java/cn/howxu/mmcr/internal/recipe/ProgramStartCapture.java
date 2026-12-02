@@ -11,7 +11,6 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
 import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.util.IOType;
-import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner.PreparedPlan;
 import org.jetbrains.annotations.Nullable;
 import net.minecraft.resources.ResourceLocation;
@@ -29,11 +28,8 @@ public final class ProgramStartCapture {
 
     public static PreparedPlan prepare(CraftingContext context, List<MachineRequirement> starts, long parallelism,
                                        List<Integer> indexes, List<MachineRequirement> ticks) {
-        var capture = MachinePerfCapture.forProgramContext(context);
-        long start = capture == null ? 0L : System.nanoTime();
         var ports = context.capabilitySnapshot().capabilities();
         var capabilities = context.captureAsyncCapabilities(families(ports, starts, ticks));
-        if (capture != null) capture.snapshotPass(start, ports.size(), capabilities.size());
         return CraftingContext.prepareAsyncPlan(starts, parallelism, capabilities, context.inputRouting(), context.inputScope())
                 .withIndexes(indexes);
     }

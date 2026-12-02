@@ -28,7 +28,6 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
 import cn.howxu.mmcr.internal.capability.BuiltinCapabilityDefinitions;
-import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
 import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
@@ -159,7 +158,6 @@ public final class CraftingContext {
 
     public List<AsyncRequirementPlanner.Capability> captureAsyncCapabilities(@Nullable Set<ResourceLocation> capabilityIds) {
         if (capabilityIds != null && capabilityIds.isEmpty()) return List.of();
-        var capture = MachinePerfCapture.forProgramContext(this);
         List<AsyncRequirementPlanner.Capability> asyncCapabilities = new ArrayList<>();
         Map<Object, AsyncCapabilitySnapshot> snapshots = new IdentityHashMap<>();
         boolean chemicalFallback = (capabilityIds == null || capabilityIds.contains(MekanismRecipeTypes.CHEMICAL))
@@ -176,7 +174,7 @@ public final class CraftingContext {
             AsyncPlanningFacet facet = capability.facet(AsyncPlanningFacet.class).orElse(null);
             if (facet == null) continue;
             AsyncCapabilitySnapshot snapshot = snapshots.computeIfAbsent(facet.planningIdentity(),
-                    ignored -> capture == null ? facet.captureSnapshot() : capture.snapshot(facet));
+                    ignored -> facet.captureSnapshot());
             AsyncCapabilityPlanner planner = facet.workerPlanner();
             asyncCapabilities.add(new AsyncRequirementPlanner.Capability(planner, snapshot,
                     capability.directions().values(), index));
