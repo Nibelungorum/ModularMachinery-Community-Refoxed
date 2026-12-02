@@ -530,11 +530,12 @@ class FactoryRuntimeTest {
             tickAttachedFactory(controller);
             tickAttachedFactory(controller);
             FactoryRuntime factory = controllerFactoryRuntime(controller);
-            assertThat(factory.laneCount()).isEqualTo(laneLimit);
+            // One real lane waits for energy; the other unused slots are only UI placeholders.
+            assertThat(factory.laneCount()).isEqualTo(activeLimit + 1);
             assertThat(factory.activeRuntimes()).hasSize(activeLimit)
                     .allSatisfy(lane -> assertThat(lane.installedProgram()).isNotNull());
-            assertThat(factory.threadSnapshots()).filteredOn(lane -> !lane.active())
-                    .allSatisfy(lane -> assertThat(lane.lastFailureUnloc())
+            assertThat(factory.threadSnapshots().subList(0, factory.laneCount())).filteredOn(lane -> !lane.active())
+                    .singleElement().satisfies(lane -> assertThat(lane.lastFailureUnloc())
                             .isEqualTo("gui.mmcr.controller.failure.missing_energy"));
             long searches = factory.searchAttemptsForTesting();
             long scans = factory.asyncSearchScansForTesting();
@@ -576,7 +577,7 @@ class FactoryRuntimeTest {
                 for (int event = 0; event < 64; event++) {
                     factory.wakeSearches(Reason.ENERGY_AVAILABLE, new CapabilityType(EnergyRequirement.TYPE.id()));
                 }
-                assertThat(factory.wakeMatcherChecksForTesting() - matches).isEqualTo(laneLimit - activeLimit);
+                assertThat(factory.wakeMatcherChecksForTesting() - matches).isEqualTo(1L);
                 tickAttachedFactory(controller);
             } else {
                 for (int step = 0; step < 5; step++) tickAttachedFactory(controller);
@@ -591,6 +592,54 @@ class FactoryRuntimeTest {
             assertThat(running.active()).isTrue();
         } finally {
             ServerConfig.FACTORY_IDLE_TIMEOUT_TICKS.set(idleTimeout);
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
+    @Test
+    void a_single_discovery_lane_still_finds_different_one_lane_recipes() throws Exception {
+        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
+        MachineControllerBlockEntity controller = attachedFactoryController(
+                RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0)));
+        ServerLevel level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            var recipes = List.of("one", "two", "three").stream().map(name -> RecipeTestSupport.create(
+                    MMCR.id("factory_distinct_" + name), controller.currentRecipePoolId(), 8,
+                    List.of(), List.of(), List.of(), 0, 1)).toList();
+            RecipeRegistry.registerStaticBatch(recipes);
+            setItem(controller.getFactoryController().itemStorage(), 0,
+                    new ItemStack(ModItems.THREAD_DISPERSER.get(), 63));
+            FactoryRuntime factory = controllerFactoryRuntime(controller);
+            for (int i = 0; i < 10 && factory.activeLaneCount() < recipes.size(); i++) {
+                tickAttachedFactory(controller);
+            }
+            assertThat(factory.activeRuntimes()).extracting(CraftingRuntime::recipe)
+                    .containsExactlyInAnyOrderElementsOf(recipes);
+            assertThat(factory.laneCount()).isEqualTo(recipes.size());
+
+            tickAttachedFactory(controller);
+            var before = factory.activeRuntimes().stream().map(CraftingRuntime::activeRecipe).toList();
+            long contexts = factory.fullSearchContextsForTesting();
+            long scans = factory.asyncSearchScansForTesting();
+            for (int i = 0; i < 16; i++) tickAttachedFactory(controller);
+            assertThat(factory.activeRuntimes()).extracting(CraftingRuntime::recipe)
+                    .containsExactlyInAnyOrderElementsOf(recipes);
+            for (CraftingRuntime lane : factory.activeRuntimes()) {
+                assertThat(before.stream().noneMatch(old -> old == lane.activeRecipe())).isTrue();
+            }
+            assertThat(factory.fullSearchContextsForTesting()).isEqualTo(contexts);
+            assertThat(factory.asyncSearchScansForTesting()).isEqualTo(scans);
+
+            // A new catalog invalidates the exhausted-quota proof even though the old lanes still run.
+            var additional = RecipeTestSupport.create(MMCR.id("factory_distinct_extra"),
+                    controller.currentRecipePoolId(), 8, List.of(), List.of(), List.of(), 0, 1);
+            RecipeRegistry.registerStatic(additional);
+            for (int i = 0; i < 16 && factory.activeRuntimes().stream().noneMatch(lane -> lane.recipe() == additional); i++) {
+                tickAttachedFactory(controller);
+            }
+            assertThat(factory.activeRuntimes()).extracting(CraftingRuntime::recipe).contains(additional);
+        } finally {
             LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
         }
     }
@@ -625,6 +674,120 @@ class FactoryRuntimeTest {
             assertThat(factory.searchAttemptsForTesting()).isEqualTo(2L);
             assertThat(factory.activeRuntimes()).extracting(CraftingRuntime::recipe).containsExactly(recipe);
             assertThat(input.itemStorage().amount(0)).isZero();
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(MachineWorkMode.class)
+    void idle_base_keeps_its_deadline_until_retry_or_matching_input_arrives(MachineWorkMode mode) throws Exception {
+        ConfigTestSupport.setMachineWorkMode(mode);
+        ItemInputBusBlockEntity input = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
+        MachineControllerBlockEntity controller = attachedFactoryController(input);
+        ServerLevel level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("factory_sleeping_base"), controller.currentRecipePoolId(),
+                    20, List.of(), List.of(), List.of(), 0, 1, false, List.of(), List.of(
+                            new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY)));
+            RecipeRegistry.registerStatic(recipe);
+            FactoryRuntime factory = controllerFactoryRuntime(controller);
+            tickAttachedFactory(controller); // Missing input arms the first retry.
+            tickAttachedFactory(controller); // Install its deadline.
+            factory.snapshot();
+            FactoryRecipeThread base = laneThreadSnapshots(factory).keySet().iterator().next();
+            long retry = base.nextSearchTick();
+            long checks = factory.schedulingChecksForTesting();
+            long searches = factory.searchAttemptsForTesting();
+            assertThat(retry).isGreaterThan(level.getGameTime() + 1);
+            assertThat(factory.tryWaitForBaseRetry(level.getGameTime() + 1)).isNotNull();
+            assertThat(factory.tryWaitForBaseRetry(retry)).isNull();
+            while (level.getGameTime() + 1 < retry) tickAttachedFactory(controller);
+            assertThat(factory.schedulingChecksForTesting()).isEqualTo(checks);
+            assertThat(factory.searchAttemptsForTesting()).isEqualTo(searches);
+
+            tickAttachedFactory(controller);
+            assertThat(factory.searchAttemptsForTesting()).isEqualTo(searches + 1);
+            long nextRetry = base.nextSearchTick();
+            tickAttachedFactory(controller);
+            assertThat(factory.tryWaitForBaseRetry(level.getGameTime() + 1)).isNotNull();
+            setItem(input.itemStorage(), 0, new ItemStack(Items.IRON_INGOT));
+            input.flushStorageChanges();
+            assertThat(factory.tryWaitForBaseRetry(level.getGameTime() + 1)).isNull();
+            tickAttachedFactory(controller);
+            assertThat(level.getGameTime()).isLessThan(nextRetry);
+            assertThat(factory.activeRuntimes()).singleElement().satisfies(lane -> assertThat(lane.recipe()).isSameAs(recipe));
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
+    @Test
+    void installed_retry_rechecks_live_parallel_port_settings_without_a_component_rebind() throws Exception {
+        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.SYNC);
+        var id = MMCR.id("waiting_parallel_edit");
+        RuntimeTestFixtures.registerRecipePool(id);
+        var controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
+        var scheduler = new FactorySchedulerBlockEntity(BlockPos.ZERO.west(),
+                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
+        var parallel = new ParallelControllerBlockEntity(ParallelTier.NORMAL, BlockPos.ZERO.above(),
+                ModBlocks.BLOCKS.get("parallel_controller_normal").get().defaultBlockState());
+        var input = RuntimeTestFixtures.itemInput(BlockPos.ZERO.below());
+        var pattern = new BlockArray(Map.of(
+                BlockPos.ZERO.east(), new BlockPredicate.OfBlock(scheduler.getBlockState().getBlock()),
+                BlockPos.ZERO.above(), new BlockPredicate.OfBlock(parallel.getBlockState().getBlock()),
+                BlockPos.ZERO.below(), new BlockPredicate.OfBlock(input.getBlockState().getBlock())));
+        parallel.setCurrentParallelism(2);
+        var machine = new DynamicMachine(id, id.toString(), pattern, MachineControllerSpec.defaultsFor(id),
+                PortRequirementSpec.none(), List.of(), Map.of(), 4, true, true, 1);
+        RuntimeTestFixtures.formStructureWithComponents(controller, machine, scheduler, parallel, input);
+        var level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            RecipeRegistry.registerStatic(RecipeTestSupport.create(MMCR.id("waiting_parallel_recipe"), id,
+                    20, List.of(), List.of(), List.of(), 0, 1, false, List.of(), List.of(
+                            new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY))));
+            tickAttachedFactory(controller);
+            tickAttachedFactory(controller);
+            var factory = controllerFactoryRuntime(controller);
+            long next = level.getGameTime() + 1;
+            assertThat(factory.tryWaitForBaseRetry(next)).isNotNull();
+            long version = controller.componentRuntime().stateVersion();
+            parallel.setCurrentParallelism(3);
+            assertThat(controller.componentRuntime().stateVersion()).isEqualTo(version);
+            assertThat(factory.tryWaitForBaseRetry(next)).isNull();
+            parallel.setCurrentParallelism(2);
+            assertThat(factory.tryWaitForBaseRetry(next)).isNotNull();
+            setItem(scheduler.itemStorage(), 0, new ItemStack(ModItems.THREAD_DISPERSER.get()));
+            assertThat(factory.tryWaitForBaseRetry(next)).isNull();
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
+    @Test
+    void new_catalog_candidate_can_start_while_the_failed_base_is_waiting() throws Exception {
+        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
+        MachineControllerBlockEntity controller = attachedFactoryController(RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0)));
+        ServerLevel level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            Identifier pool = controller.currentRecipePoolId();
+            MachineRecipe blocked = RecipeTestSupport.create(MMCR.id("waiting_missing_input"), pool,
+                    20, List.of(), List.of(), List.of(), 0, 1, false, List.of(), List.of(
+                            new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY)));
+            RecipeRegistry.registerStatic(blocked);
+            tickAttachedFactory(controller);
+            tickAttachedFactory(controller);
+            FactoryRuntime factory = controllerFactoryRuntime(controller);
+            assertThat(factory.tryWaitForBaseRetry(level.getGameTime() + 1)).isNotNull();
+
+            MachineRecipe runnable = RecipeTestSupport.create(MMCR.id("waiting_new_candidate"), pool, 20, List.of(), List.of());
+            RecipeRegistry.registerStatic(runnable);
+            assertThat(factory.tryWaitForBaseRetry(level.getGameTime() + 1)).isNull();
+            tickAttachedFactory(controller);
+            assertThat(factory.activeRuntimes()).singleElement().satisfies(lane -> assertThat(lane.recipe()).isSameAs(runnable));
         } finally {
             LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
         }
@@ -717,6 +880,52 @@ class FactoryRuntimeTest {
             assertThat(before.presentationLanes()).filteredOn(lane -> !lane.active())
                     .allSatisfy(lane -> assertThat(after.presentationLanes().get(lane.index())).isSameAs(lane));
             assertThat(factory.asyncSearchScansForTesting()).isEqualTo(scans + 1);
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
+    @Test
+    void saturated_factory_rebinds_a_cancelled_program_and_readmits_a_released_quota() throws Exception {
+        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
+        MachineControllerBlockEntity controller = attachedFactoryController(
+                RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0)));
+        ServerLevel level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("factory_quota_crossing"),
+                    controller.currentRecipePoolId(), 100, List.of(), List.of(), List.of(), 0, 2);
+            RecipeRegistry.registerStatic(recipe);
+            setItem(controller.getFactoryController().itemStorage(), 0, new ItemStack(ModItems.THREAD_DISPERSER.get(), 3));
+            FactoryRuntime factory = controllerFactoryRuntime(controller);
+            for (int i = 0; i < 8 && factory.activeLaneCount() < 2; i++) tickAttachedFactory(controller);
+            tickAttachedFactory(controller);
+            var active = factory.activeRuntimes();
+            assertThat(active).hasSize(2);
+            assertThat(factory.laneCount()).isLessThan(factory.laneLimit());
+
+            CraftingRuntime base = active.getFirst();
+            var oldProgram = base.installedProgram();
+            assertThat(oldProgram).isNotNull();
+            base.cancelInstalledProgram();
+            long contexts = factory.fullSearchContextsForTesting();
+            for (int i = 0; i < 8 && base.installedProgram() == null; i++) tickAttachedFactory(controller);
+            assertThat(oldProgram.current()).isFalse();
+            assertThat(base.installedProgram()).isNotNull().isNotSameAs(oldProgram);
+            assertThat(base.installedProgram().current()).isTrue();
+            assertThat(factory.fullSearchContextsForTesting()).isEqualTo(contexts);
+
+            // 2 -> 1 keeps the recipe ID in the count map, but it is no longer saturated.
+            factory.snapshot();
+            FactoryRecipeThread sibling = laneThreadSnapshots(factory).keySet().stream()
+                    .filter(lane -> lane.runtime() == active.getLast()).findFirst().orElseThrow();
+            var remove = FactoryRuntime.class.getDeclaredMethod("removeLane", FactoryRecipeThread.class);
+            remove.setAccessible(true);
+            remove.invoke(factory, sibling);
+            assertThat(factory.activeRecipeCountFor(recipe.id())).isOne();
+            for (int i = 0; i < 8 && factory.activeLaneCount() < 2; i++) tickAttachedFactory(controller);
+            assertThat(factory.activeRuntimes()).hasSize(2).contains(base).doesNotContain(sibling.runtime());
+            assertThat(factory.activeRecipeCountFor(recipe.id())).isEqualTo(2);
         } finally {
             LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
         }

@@ -15,7 +15,9 @@ import org.jetbrains.annotations.ApiStatus;
 @ApiStatus.NonExtendable
 public interface RecipeDraft {
     RecipeDraft recipePool(Identifier id);
-    RecipeDraft duration(int ticks); RecipeDraft priority(int priority); RecipeDraft maxThreads(int threads);
+    RecipeDraft duration(int ticks); RecipeDraft priority(int priority);
+    /** Compatibility setter; the declared factory lane quota is always one, independent of batch parallelism. */
+    RecipeDraft maxThreads(int threads);
     RecipeDraft cancelIfPerTickFails(boolean value); RecipeDraft parallelized(boolean value); RecipeDraft allowPartialOutputs(boolean value);
     RecipeDraft inputItem(Item item, int count); RecipeDraft inputItem(Ingredient item, int count);
     RecipeDraft inputItem(TagKey<Item> tag, int count); RecipeDraft inputItemTag(TagKey<Item> tag, int count);

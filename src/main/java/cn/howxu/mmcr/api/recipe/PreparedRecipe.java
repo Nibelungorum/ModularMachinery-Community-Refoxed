@@ -22,7 +22,6 @@ public final class PreparedRecipe {
     private final List<FluidStack> fluidOutputs;
     private final List<RecipeModifier> modifiers;
     private int priority;
-    private int maxThreads;
     private boolean cancelRecipeOnPerTickFailure;
     private boolean parallelized;
     private boolean allowPartialOutputs;
@@ -105,7 +104,6 @@ public final class PreparedRecipe {
         this.fluidOutputs = fluidOutputs == null ? Collections.emptyList() : List.copyOf(fluidOutputs);
         this.modifiers = modifiers == null ? Collections.emptyList() : List.copyOf(modifiers);
         this.priority = priority;
-        this.maxThreads = maxThreads;
         this.cancelRecipeOnPerTickFailure = cancelRecipeOnPerTickFailure;
         this.parallelized = parallelized;
         this.allowPartialOutputs = allowPartialOutputs;
@@ -144,7 +142,7 @@ public final class PreparedRecipe {
     }
 
     public int getMaxThreads() {
-        return maxThreads;
+        return 1;
     }
 
     public boolean doesCancelRecipeOnPerTickFailure() {
@@ -167,9 +165,8 @@ public final class PreparedRecipe {
         this.priority = priority;
     }
 
-    public void setMaxThreads(int maxThreads) {
-        this.maxThreads = maxThreads;
-    }
+    /** Compatibility setter: prepared recipes use one factory lane per recipe ID. */
+    public void setMaxThreads(int ignored) { }
 
     public void setCancelRecipeOnPerTickFailure(boolean cancelRecipeOnPerTickFailure) {
         this.cancelRecipeOnPerTickFailure = cancelRecipeOnPerTickFailure;
@@ -192,7 +189,7 @@ public final class PreparedRecipe {
         outputs.forEach(output -> canonicalOutputs.add(new MachineOutput.ItemOutput(output, 1F)));
         fluidOutputs.forEach(output -> canonicalOutputs.add(new MachineOutput.FluidOutput(output, 1F)));
         return MachineRecipe.fromCanonical(Identifier.parse(registryName), Identifier.parse(recipePoolId), tickTime,
-                requirements, canonicalOutputs, modifiers, priority, maxThreads, cancelRecipeOnPerTickFailure,
+                requirements, canonicalOutputs, modifiers, priority, getMaxThreads(), cancelRecipeOnPerTickFailure,
                 parallelized, allowPartialOutputs, Set.of());
     }
 }

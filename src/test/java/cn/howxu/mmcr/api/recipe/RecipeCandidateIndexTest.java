@@ -104,6 +104,7 @@ class RecipeCandidateIndexTest {
 
         RecipeCandidateIndex index = RecipeCandidateIndex.build(MACHINE, List.of(iron, gold, noItemInput));
 
+        assertThat(index.hasExactItemCandidates()).isTrue();
         assertThat(index.candidates(List.of(Items.IRON_INGOT))).containsExactly(iron, noItemInput);
         assertThat(index.candidates(List.of(Items.DIAMOND))).containsExactly(noItemInput);
     }
@@ -196,6 +197,7 @@ class RecipeCandidateIndexTest {
 
         RecipeCandidateIndex index = RecipeCandidateIndex.build(MACHINE, List.of(mixed));
 
+        assertThat(index.hasExactItemCandidates()).isFalse();
         assertThat(index.candidates(List.of(Items.DIAMOND))).containsExactly(mixed);
     }
 

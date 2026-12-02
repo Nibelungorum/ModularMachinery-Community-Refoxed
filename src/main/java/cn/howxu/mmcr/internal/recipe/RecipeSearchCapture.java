@@ -54,9 +54,9 @@ import java.util.stream.Collectors;
 final class RecipeSearchCapture {
     private final List<MachineCapability> capabilities;
     private final @Nullable InputRoutingFacet routing;
-    private final @Nullable InputRoutingIndex routingIndex;
+    private static final Overlap NO_PAIR = new Overlap(List.of(), false);
+    private @Nullable InputRoutingIndex routingIndex;
     private final Set<Integer> routedSources;
-    private final boolean hasPrefetch;
     private final Map<Boolean, List<Scope>> scopeCache = new HashMap<>();
     private final Map<MatchingKey, List<Integer>> matchingCapabilities = new HashMap<>();
     private final Map<LiveKey, Boolean> liveMatches = new HashMap<>();
@@ -77,9 +77,7 @@ final class RecipeSearchCapture {
         this.capabilities = capabilities.capabilities();
         resourcePorts = new ResourcePort[this.capabilities.size()];
         liveCapabilities = new boolean[this.capabilities.size()];
-        hasPrefetch = this.capabilities.stream().anyMatch(capability -> capability.facet(RecipeEnergyPrefetchFacet.class).isPresent());
         routing = capabilities.facets(InputRoutingFacet.class).stream().findFirst().orElse(null);
-        routingIndex = routing == null ? null : InputRoutingIndex.capture(routing);
         routedSources = routing == null ? Set.of() : routing.sources().stream()
                 .map(InputRoutingFacet.Source::capabilityIndex).collect(Collectors.toUnmodifiableSet());
     }
@@ -102,6 +100,7 @@ final class RecipeSearchCapture {
                 if (demand.output() != null) resources.add(requirement.type().id(), demand.output().value());
             }
         }
+        boolean hasPrefetch = capabilities.stream().anyMatch(capability -> capability.facet(RecipeEnergyPrefetchFacet.class).isPresent());
         // Aliases may expose different slot orders or disjoint slices of the same physical storage.
         Map<AsyncPlanningFacet, AsyncCapabilitySnapshot> views = new IdentityHashMap<>();
         for (int index = 0; index < capabilities.size(); index++) {
@@ -129,6 +128,7 @@ final class RecipeSearchCapture {
                         outputCapacities.computeIfAbsent(storage, ignoredStorage -> new HashMap<>()));
             }
         }
+        boolean single = recipes.size() == 1;
         List<Candidate> candidates = new ArrayList<>(recipes.size());
         for (EffectiveRecipe recipe : recipes) {
             MachineRecipe source = recipe.source();
@@ -148,6 +148,9 @@ final class RecipeSearchCapture {
                 boolean materialRule = requirement.usesInputScope();
                 material |= materialRule;
                 if (materialRule && routingOmitted) { proof = RecipeSearchProof.Reason.INCOMPLETE_ROUTING; proofIndex = index; }
+                // A proof owns the entire candidate. Keep classifying material scopes (and omitted routing),
+                // but no worker will execute a later rule or compare a sibling in this search.
+                if (single && proof != null) continue;
                 if (hasPrefetch && requirement.prefetchEnergyPerTick().isPresent()
                         && proof == null) { proof = RecipeSearchProof.Reason.LIVE_CAPABILITY; proofIndex = index; }
                 SearchDemand demand = demand(requirement);
@@ -178,28 +181,31 @@ final class RecipeSearchCapture {
                 }
                 rules.add(rule(index, requirement, demand, source.allowPartialOutputs(), matching));
             }
-            List<Scope> scopes = scopes(material);
+            boolean proofOnly = single && proof != null;
+            List<Scope> scopes = proofOnly ? inputs(material).stream().map(scope -> new Scope(scope, Set.of())).toList()
+                    : scopes(material);
             candidates.add(new Candidate(source.id(), source.priority(), source.inputRequirementCount(),
                     Math.min(maximumParallelism, recipe.parallelismLimit()), staticFailure == null ? null : staticFailure.id(),
-                    rules, scopes, overlaps.computeIfAbsent(source, this::overlap), proof, proofIndex));
+                    rules, scopes, single ? NO_PAIR : overlaps.computeIfAbsent(source, this::overlap), proof, proofIndex));
         }
         return new RecipeSearchSnapshot(new RecipeSearchSnapshot.Stamp(catalogVersion, runtime.structure().version(),
                 runtime.capabilityVersion(), runtime.modifierVersion(), runtime.stateVersion(), runtime.upgradeContentRevision(),
                 routing == null ? -1L : routing.revision(), runtime.maxParallelism(), runtime.factory().laneLimit()), pools, candidates);
     }
 
+    private List<InputScope> inputs(boolean material) {
+        return routing == null ? List.of(InputScope.legacy()) : routing.scopes(material);
+    }
+
     private List<Scope> scopes(boolean material) {
-        return scopeCache.computeIfAbsent(material, ignored -> {
-            List<InputScope> scopes = routing == null ? List.of(InputScope.legacy()) : routing.scopes(material);
-            return scopes.stream().map(scope -> {
-                Set<Integer> allowed = new HashSet<>();
-                if (routingIndex != null) {
-                    var predicate = routingIndex.allowed(scope);
-                    for (int index = 0; index < capabilities.size(); index++) if (predicate.test(index)) allowed.add(index);
-                }
-                return new Scope(scope, allowed);
-            }).toList();
-        });
+        return scopeCache.computeIfAbsent(material, ignored -> inputs(material).stream().map(scope -> {
+            if (routing == null || scope.kind() == InputScope.Kind.LEGACY) return new Scope(scope, Set.of());
+            if (routingIndex == null) routingIndex = InputRoutingIndex.capture(routing);
+            var predicate = routingIndex.allowed(scope);
+            Set<Integer> allowed = new HashSet<>();
+            for (int index = 0; index < capabilities.size(); index++) if (predicate.test(index)) allowed.add(index);
+            return new Scope(scope, allowed);
+        }).toList());
     }
 
     private SearchDemand demand(MachineRequirement requirement) {

@@ -40,7 +40,6 @@ public final class MachineRecipeBuilder {
     private Identifier recipePoolId;
     private int tickTime = 1;
     private int priority;
-    private int maxThreads = 1;
     private boolean cancelRecipeOnPerTickFailure;
     private boolean parallelized;
     private boolean allowPartialOutputs;
@@ -65,7 +64,8 @@ public final class MachineRecipeBuilder {
 
     public MachineRecipeBuilder duration(int duration) { if (duration < 1) throw new IllegalArgumentException("duration must be positive"); tickTime = duration; return this; }
     public MachineRecipeBuilder priority(int priority) { if (priority < 0) throw new IllegalArgumentException("priority must be non-negative"); this.priority = priority; return this; }
-    public MachineRecipeBuilder maxThreads(int maxThreads) { if (maxThreads < 1) throw new IllegalArgumentException("maxThreads must be positive"); this.maxThreads = maxThreads; return this; }
+    /** Compatibility setter: API recipes use one factory lane per recipe ID. */
+    public MachineRecipeBuilder maxThreads(int ignored) { return this; }
     public MachineRecipeBuilder cancelIfPerTickFails(boolean value) { cancelRecipeOnPerTickFailure = value; return this; }
     public MachineRecipeBuilder parallelized(boolean value) { parallelized = value; return this; }
     public MachineRecipeBuilder allowPartialOutputs(boolean value) { allowPartialOutputs = value; return this; }
@@ -164,7 +164,7 @@ public final class MachineRecipeBuilder {
         if (recipePoolId == null) {
             throw new IllegalStateException("Recipe " + id + " must specify a recipe pool");
         }
-        return new MachineRecipeDefinition(id, recipePoolId, tickTime, priority, maxThreads,
+        return new MachineRecipeDefinition(id, recipePoolId, tickTime, priority, 1,
                 cancelRecipeOnPerTickFailure, parallelized, allowPartialOutputs, requirements, customOutputs, modifierIds,
                 Set.copyOf(requiredHosts));
     }

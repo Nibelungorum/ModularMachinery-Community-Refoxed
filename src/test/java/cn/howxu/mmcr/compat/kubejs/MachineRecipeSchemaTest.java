@@ -140,6 +140,12 @@ class MachineRecipeSchemaTest {
         assertThat(MachineRecipeSchema.MAX_THREADS.name).isEqualTo("max_threads");
         assertThat(MachineRecipeSchema.MAX_THREADS.optional()).isTrue();
         assertThat(MachineRecipeSchema.MAX_THREADS.optional.getInformativeValue()).isEqualTo(1);
+        var key = MachineRecipeSchema.MAX_THREADS;
+        var context = new TestRecipeContext(new KubeRecipe());
+        assertThat(key.component.wrap(context, 65535)).isOne();
+        assertThat(key.component.wrap(context, -1)).isOne();
+        // Reading an existing datapack recipe is not a script setter.
+        assertThat(key.codec.parse(JsonOps.INSTANCE, JsonOps.INSTANCE.createInt(4)).getOrThrow()).isEqualTo(4);
     }
 
     @Test

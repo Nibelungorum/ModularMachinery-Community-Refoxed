@@ -150,7 +150,7 @@ public final class MachineControllerRuntime {
     }
 
     public ControllerRuntimeContext runtimeContext() {
-        Machine configuredMachine = structure.snapshot().configuredMachine();
+        Machine configuredMachine = structure.machine();
         if (configuredMachine == null) {
             throw new IllegalStateException("Controller runtime context requires a configured machine");
         }
@@ -282,10 +282,9 @@ public final class MachineControllerRuntime {
         } else {
             boolean recipeBehavior = machine != null && machine.behavior() instanceof RecipeBehavior;
             boolean factorySupported = recipeBehavior && machine.hasFactory();
-            boolean factoryControllerPresent = false;
+            boolean factoryControllerPresent = factorySupported && components.hasFactoryScheduler();
             int parallelControllerCount = 0;
             for (ProcessingComponent component : components.components()) {
-                if (component.getContainer() instanceof FactorySchedulerBlockEntity) factoryControllerPresent = factorySupported;
                 if (component.getContainer() instanceof ParallelControllerBlockEntity) parallelControllerCount++;
             }
             long maxParallelControllerCount = machine != null && machine.parallelizable()
@@ -330,12 +329,18 @@ public final class MachineControllerRuntime {
         return structure.snapshot();
     }
 
+    long structureStateEpoch() { return structure.stateEpoch(); }
+
     long structureVersion() {
         return structure.version();
     }
 
     boolean executionStructureCurrent(long version) {
         return structure.formed() && structure.structureAreaLoaded() && structure.version() == version;
+    }
+
+    boolean executionStructureCurrent(Machine matchedMachine, long version) {
+        return structure.foundMachine() == matchedMachine && executionStructureCurrent(version);
     }
 
     /** Execution metadata must not require a structure presentation projection. */
@@ -435,8 +440,7 @@ public final class MachineControllerRuntime {
     }
 
     private boolean machineStaticStateUnchanged(ControllerRuntimeSnapshot snapshot, @Nullable Identifier machineId) {
-        StructureSnapshot current = structure.snapshot();
-        Machine machine = current.machine() != null ? current.machine() : current.configuredMachine();
+        Machine machine = recipeMachine();
         Machine previous = snapshot.structure().machine() != null
                 ? snapshot.structure().machine() : snapshot.structure().configuredMachine();
         return machine == previous

@@ -56,7 +56,6 @@ public class MachineRecipeBuilderJS {
     private final List<FluidStack> fluidOutputs = new ArrayList<>();
     private final List<RecipeModifier> conditions = new ArrayList<>();
     private int priority = 0;
-    private int maxThreads = 1;
     private boolean parallelized = false;
     private boolean deriveRequirements = true;
     public long energyPerTick = 0L;
@@ -178,8 +177,8 @@ public class MachineRecipeBuilderJS {
         return this;
     }
 
-    public MachineRecipeBuilderJS maxThreads(int maxThreads) {
-        this.maxThreads = maxThreads;
+    /** Compatibility setter: script recipes use one factory lane per recipe ID. */
+    public MachineRecipeBuilderJS maxThreads(int ignored) {
         return this;
     }
 
@@ -730,7 +729,7 @@ public class MachineRecipeBuilderJS {
         if (recipePoolId == null) {
             throw new IllegalStateException("recipePool() not called");
         }
-        if (tickTime < 1 || energyPerTick < 0 || maxThreads < 0) {
+        if (tickTime < 1 || energyPerTick < 0) {
             throw new IllegalArgumentException("Recipe tick time must be >= 1 and counts must not be negative");
         }
         for (MachineIngredient input : inputs) {
@@ -792,7 +791,7 @@ public class MachineRecipeBuilderJS {
         }
         MachineRecipe recipe = MachineRecipe.fromCanonical(id, recipePoolId, tickTime,
                 recipeRequirements == null ? List.of() : List.copyOf(recipeRequirements), canonicalOutputs,
-                List.copyOf(conditions), priority, maxThreads, cancelIfPerTickFails, parallelized,
+                List.copyOf(conditions), priority, 1, cancelIfPerTickFails, parallelized,
                 allowPartialOutputs, new LinkedHashSet<>(requiredHostIds));
         return MachineRecipe.withAdditionalOutputs(recipe, customOutputs);
     }

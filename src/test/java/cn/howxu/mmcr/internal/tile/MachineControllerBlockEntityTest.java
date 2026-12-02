@@ -771,6 +771,32 @@ class MachineControllerBlockEntityTest {
     }
 
     @Test
+    void finish_publishes_a_lane_started_by_a_screen_handler_after_factory_dispatch() throws Exception {
+        Identifier machineId = MMCR.id("finish_after_screen_start");
+        RuntimeTestFixtures.registerRecipePool(machineId);
+        MachineControllerBlockEntity controller = factoryTextController(machineId);
+        MachineControllerRuntime runtime = runtimeOf(controller);
+        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("finish_after_screen_start_recipe"),
+                machineId, 20, List.of(), List.of());
+        MachineWorkMode previousMode = ServerConfig.machineWorkMode();
+        try {
+            ConfigTestSupport.setMachineWorkMode(MachineWorkMode.SYNC);
+            textRegistrations.add(ControllerScreenTextRegistry.register(machineId, context -> {
+                FactoryRuntime factory = runtime.factoryRuntime();
+                assertThat(factory.activeLaneCount()).isZero();
+                factory.clear();
+                factory.ensureBaseLane(controller);
+                factory.tick(List.of(recipe), 1L, controller.getLevel().getGameTime());
+                assertThat(factory.activeLaneCount()).isEqualTo(1);
+            }));
+            controller.tickRuntimeWork((ServerLevel) controller.getLevel(), controller.getBlockPos());
+            assertThat(runtime.craftingState().status().isCrafting()).isTrue();
+        } finally {
+            ConfigTestSupport.setMachineWorkMode(previousMode);
+        }
+    }
+
+    @Test
     void unattended_text_handlers_run_without_recapturing_static_projection() throws Exception {
         Identifier machineId = MMCR.id("lazy_text_handler");
         MachineControllerBlockEntity controller = textController(machineId);
@@ -1079,6 +1105,8 @@ class MachineControllerBlockEntityTest {
                 MachineControllerSpec.defaultsFor(machineId));
         assertThat(replacement).isEqualTo(machine).isNotSameAs(machine);
         runtime.publishFormationState(replacement, replacement.pattern(), null, Direction.SOUTH, Direction.SOUTH, 1);
+        // Execution must see the replacement before another presentation read, even with an equal version.
+        assertThat(controller.executionRuntimeSnapshot().structure().machine()).isSameAs(replacement);
         var replacedMachine = controller.runtimeSnapshot();
         assertThat(replacedMachine.structure().configuredMachine()).isSameAs(replacement);
         assertThat(replacedMachine.structure().machine()).isSameAs(replacement);
@@ -2619,6 +2647,22 @@ class MachineControllerBlockEntityTest {
     }
 
     @Test
+    void cached_orientation_does_not_delay_a_rotation_until_the_safety_deadline() {
+        MachineControllerBlockEntity controller = safetyScanController(1, false);
+        ServerLevel level = (ServerLevel) controller.getLevel();
+        controller.tickStructure(level, controller.getBlockPos());
+        AtomicInteger checks = new AtomicInteger();
+        controller.setStructureCheckCallbackForTesting(checks::incrementAndGet);
+        controller.tickStructure(level, controller.getBlockPos());
+        assertThat(checks.get()).isZero();
+
+        Direction facing = controller.getBlockState().getValue(MachineControllerBlock.FACING);
+        controller.setBlockState(controller.getBlockState().setValue(MachineControllerBlock.FACING, facing.getOpposite()));
+        controller.tickStructure(level, controller.getBlockPos());
+        assertThat(checks.get()).isEqualTo(1);
+    }
+
+    @Test
     void stable_formation_reuses_the_chunk_index_and_candidate_layout() throws Exception {
         MachineControllerBlockEntity controller = safetyScanController(3, false);
         ServerLevel level = (ServerLevel) controller.getLevel();
@@ -3154,6 +3198,22 @@ class MachineControllerBlockEntityTest {
             assertThat(crafting.active()).isTrue();
             assertThat(crafting.activeRecipe()).isSameAs(activeRecipe);
         }
+    }
+
+    @Test
+    void cached_pool_lookup_observes_client_mapping_install_and_removal() {
+        Identifier machine = MMCR.id("cached_pool_mapping");
+        Identifier base = MMCR.id("cached_pool_base");
+        Identifier overlay = MMCR.id("cached_pool_overlay");
+        MachineControllerBlockEntity controller = recipePoolController(machine, base);
+        assertThat(controller.currentRecipePoolId()).isEqualTo(base);
+        try {
+            MachineRegistry.replaceClientRecipePools(Map.of(machine, List.of(overlay)));
+            assertThat(controller.currentRecipePoolId()).isEqualTo(overlay);
+        } finally {
+            MachineRegistry.clearClientRecipePools();
+        }
+        assertThat(controller.currentRecipePoolId()).isEqualTo(base);
     }
 
     @Test

@@ -1,4 +1,9 @@
 {
+    "machine.mmcr_kubejs.perf_fusion": "聚合配方搜索压测机",
+    "recipe_pool.mmcr_kubejs.perf_fusion": "聚合配方搜索压测",
+    "block.mmcr.perf_fusion_controller": "聚合配方搜索压测控制器",
+    "item.mmcr.perf_fusion_controller": "聚合配方搜索压测控制器",
+    "level.mmcr_kubejs.perf_fusion_coil": "聚合线圈等级",
     "machine.mmcr_kubejs.mekanism_registry_demo": "Mekanism 注册示例",
     "recipe_pool.mmcr_kubejs.mekanism_registry_demo": "Mekanism 注册示例",
     "block.mmcr.mekanism_registry_demo_controller": "Mekanism 注册示例控制器",

@@ -437,6 +437,32 @@ class AsyncRequirementPlannerTest {
     }
 
     @Test
+    void lone_live_candidate_proves_each_ordered_scope_without_replanning_for_a_nonexistent_fallback() throws Exception {
+        registerProbe();
+        var probe = new ProbeRequirement(new AtomicInteger(), new AtomicInteger(), Thread.currentThread());
+        var recipe = searchRecipe("isolated_lone_proof", List.of(probe, searchInput(Ingredient.of(Items.IRON_INGOT), 1, 1F)));
+        CapabilitySnapshot capabilities = searchCapabilities(true);
+        var request = captureSearch(recipe, capabilities);
+        var planner = request.newPlanner();
+        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(planner::advance).join()).request();
+        assertThat(proof.scopes()).containsExactlyElementsOf(capabilities.facets(InputRoutingFacet.class).getFirst().scopes(true));
+        installCurrentServerForTesting();
+        try {
+            for (InputScope scope : proof.scopes()) {
+                new CraftingContext(capabilities, List.of(), scope).planStartResult(recipe, proof.maximumParallelism());
+            }
+            int expectedPlans = probe.plans().getAndSet(0);
+            assertThat(expectedPlans).isPositive();
+            planner.acceptProof(request.prove(proof));
+            assertThat(probe.plans()).hasValue(expectedPlans);
+        } finally {
+            clearCurrentServerForTesting();
+        }
+        var result = request.result(CompletableFuture.supplyAsync(planner::advance).join()).result();
+        assertThat(result.failure().reason()).isEqualTo(ProbeRequirement.REASON);
+    }
+
+    @Test
     void opaque_failure_preserves_unregistered_custom_reason_and_diagnostics() throws Exception {
         registerProbe();
         var probe = new ProbeRequirement(new AtomicInteger(), new AtomicInteger(), Thread.currentThread());

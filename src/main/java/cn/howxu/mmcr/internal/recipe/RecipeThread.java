@@ -480,8 +480,9 @@ public abstract class RecipeThread {
     }
 
     private boolean qualifiedInstalledTick(ServerLevel level, SharedIoCoordinator coordinator) {
-        return !controller.isRemoved() && !controller.isRedstonePaused()
-                && controller.currentStructureSnapshot().formed() && controller.currentStructureSnapshot().structureAreaLoaded()
+        if (controller.isRemoved() || controller.isRedstonePaused()) return false;
+        var structure = controller.currentStructureSnapshot();
+        return structure.formed() && structure.structureAreaLoaded()
                 && level.getBlockEntity(controller.getBlockPos()) == controller
                 && coordinator.controllerPermit(controller.getBlockPos()).eligible(coordinator.executionRoundId(),
                 level.getGameTime(), level.tickRateManager().runsNormally());
