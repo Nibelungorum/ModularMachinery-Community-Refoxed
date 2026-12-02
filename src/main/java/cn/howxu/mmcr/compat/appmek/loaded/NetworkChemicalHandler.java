@@ -26,6 +26,8 @@ public final class NetworkChemicalHandler implements IChemicalHandler, NativeRes
     private final Supplier<@Nullable MEStorage> storage;
     private final Supplier<List<AEKey>> configuredKeys;
     private final IActionSource source;
+    private List<AEKey> configured = List.of();
+    private List<MekanismKey> projected = List.of();
     private final BooleanSupplier client;
     private final Map<MekanismKey, Long> mirror = new HashMap<>();
 
@@ -43,8 +45,13 @@ public final class NetworkChemicalHandler implements IChemicalHandler, NativeRes
     }
 
     private List<MekanismKey> keys() {
-        return configuredKeys.get().stream().filter(MekanismKey.class::isInstance).map(MekanismKey.class::cast)
-                .filter(ValidatedGenericInventory::accepted).distinct().toList();
+        var current = configuredKeys.get();
+        if (!configured.equals(current)) {
+            configured = List.copyOf(current);
+            projected = configured.stream().filter(MekanismKey.class::isInstance).map(MekanismKey.class::cast)
+                    .filter(ValidatedGenericInventory::accepted).distinct().toList();
+        }
+        return projected;
     }
 
     @Override public int getChemicalTanks() { return keys().size(); }

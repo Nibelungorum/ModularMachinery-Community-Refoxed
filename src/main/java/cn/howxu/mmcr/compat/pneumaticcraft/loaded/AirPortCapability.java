@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.pneumaticcraft.loaded;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -32,7 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /** Validates recipe mutations without restricting native signed/overpressure states. @author howxu <dev@howxu.cn> */
-public final class AirPortCapability implements MachineCapability, PneumaticAirFacet, PresentationFacet, SyncFacet {
+public final class AirPortCapability implements FixedPlanningRoute, MachineCapability, PneumaticAirFacet, PresentationFacet, SyncFacet {
     private final AirPortBlockEntity host;
     private final CapabilityView view;
 

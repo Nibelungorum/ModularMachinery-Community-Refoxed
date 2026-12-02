@@ -45,7 +45,7 @@ import org.jetbrains.annotations.Nullable;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class EnergyHatchCapability implements MachineCapability, ScalarFacet, EnergyStorageFacet,
+public final class EnergyHatchCapability implements FixedPlanningRoute, MachineCapability, ScalarFacet, EnergyStorageFacet,
         TransferFacet, OperationFacet, PresentationFacet, SyncFacet {
     private final IOPortBlockEntity port;
     private final IOType ioType;

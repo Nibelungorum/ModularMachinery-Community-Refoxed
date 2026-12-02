@@ -57,7 +57,8 @@ final class NativeRequirementPlanning {
             if (facet == null || facet.itemHandler() == null) continue;
             available = RequirementHandlerSupport.saturatingAdd(available,
                     itemAvailable(facet.itemHandler(), requirement, requested, insert, facet.supportsLargeStacks(),
-                            context.reservations()));
+                            context.reservations(), requestedAmount - available));
+            if (available >= requestedAmount) break;
         }
         boolean partial = insert && context.outputPolicy() == OutputPolicy.ALLOW_PARTIAL;
         long maximum = insert ? expectation.maximum(perBatch, context.requestedParallelism(), available, partial)
@@ -95,7 +96,9 @@ final class NativeRequirementPlanning {
             FluidHandlerFacet facet = capability.facet(FluidHandlerFacet.class).orElse(null);
             if (facet == null || facet.fluidHandler() == null) continue;
             available = RequirementHandlerSupport.saturatingAdd(available,
-                    fluidAvailable(facet.fluidHandler(), requirement, requested, insert, context.reservations()));
+                    fluidAvailable(facet.fluidHandler(), requirement, requested, insert, context.reservations(),
+                            requestedAmount - available));
+            if (available >= requestedAmount) break;
         }
         boolean partial = insert && context.outputPolicy() == OutputPolicy.ALLOW_PARTIAL;
         long maximum = insert ? expectation.maximum(perBatch, context.requestedParallelism(), available, partial)
@@ -119,10 +122,12 @@ final class NativeRequirementPlanning {
         if (perBatch <= 0L) return new RequirementPlan(context.requirementIndex(), context.requestedParallelism(), List.of(), null);
         List<MachineCapability> ordered = insert
                 ? RequirementHandlerSupport.prioritizedOutputCapabilities(capabilities) : capabilities;
+        long needed = RequirementHandlerSupport.scaled(perBatch, context.requestedParallelism());
         long available = 0L;
         for (MachineCapability capability : ordered) {
             available = RequirementHandlerSupport.saturatingAdd(available,
                     energyAvailable(capability, context.reservations(), insert));
+            if (available >= needed) break;
         }
         boolean partial = insert && context.outputPolicy() == OutputPolicy.ALLOW_PARTIAL;
         long maximum = maximum(context.requestedParallelism(), perBatch, available, insert, partial);
@@ -314,13 +319,13 @@ final class NativeRequirementPlanning {
     }
 
     private static long itemAvailable(IItemHandler handler, ItemRequirement requirement, ItemStack output, boolean insert,
-                                     boolean supportsLargeStacks, PlanningReservations reservations) {
+                                     boolean supportsLargeStacks, PlanningReservations reservations, long needed) {
         if (insert && handler instanceof NativeReservationAccess access) {
             long available = access.outputAvailable(output, reservations);
             if (available >= 0L) return available;
         }
         long result = 0L;
-        for (int slot = 0; slot < handler.getSlots(); slot++) {
+        for (int slot = 0; result < needed && slot < handler.getSlots(); slot++) {
             ItemStack stack = handler.getStackInSlot(slot);
             if (insert) {
                 if (handler.isItemValid(slot, output) && (stack.isEmpty() || ItemStack.isSameItemSameComponents(stack, output))) {
@@ -342,13 +347,13 @@ final class NativeRequirementPlanning {
     }
 
     private static long fluidAvailable(IFluidHandler handler, FluidRequirement requirement, FluidStack output, boolean insert,
-                                      PlanningReservations reservations) {
+                                      PlanningReservations reservations, long needed) {
         if (insert && handler instanceof NativeReservationAccess access) {
             long available = access.outputAvailable(output, reservations);
             if (available >= 0L) return available;
         }
         long result = 0L;
-        for (int tank = 0; tank < handler.getTanks(); tank++) {
+        for (int tank = 0; result < needed && tank < handler.getTanks(); tank++) {
             FluidStack stack = handler.getFluidInTank(tank);
             if (insert) {
                 if (handler.isFluidValid(tank, output) && (stack.isEmpty() || FluidStack.isSameFluidSameComponents(stack, output))) {

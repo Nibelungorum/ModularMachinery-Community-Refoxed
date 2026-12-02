@@ -6,6 +6,7 @@ import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.CapabilityType;
 import cn.howxu.mmcr.api.capability.CapabilityView;
 import cn.howxu.mmcr.api.capability.MachineCapability;
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.facet.CapabilityFacet;
 import cn.howxu.mmcr.api.capability.plan.CapabilityOperation;
 import cn.howxu.mmcr.api.capability.plan.CapabilityResult;
@@ -45,7 +46,7 @@ import java.util.function.DoubleSupplier;
 /** Stable internal facet for a native kinetic entity; never creates a network on query.
  * @author howxu <dev@howxu.cn>
  */
-public final class StressPortCapability implements MachineCapability, CapabilityView, StressFacet {
+public final class StressPortCapability implements FixedPlanningRoute, MachineCapability, CapabilityView, StressFacet {
     private final KineticBlockEntity entity;
     private final StressInterfaceKind kind;
     private final DoubleSupplier capacity;

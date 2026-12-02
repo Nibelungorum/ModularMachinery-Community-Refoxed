@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.appmek.loaded;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -62,7 +63,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class MEChemicalCapability implements ChemicalHandlerPort, ChemicalViewFacet, OperationFacet, TransferFacet, SyncFacet, PresentationFacet, FixedExecutionFacets {
+public final class MEChemicalCapability implements FixedPlanningRoute, ChemicalHandlerPort, ChemicalViewFacet, OperationFacet, TransferFacet, SyncFacet, PresentationFacet, FixedExecutionFacets {
     private static final CapabilityType TYPE = new CapabilityType(MekanismRecipeTypes.CHEMICAL);
     private final IOPortBlockEntity host;
     private final IChemicalHandler handler;

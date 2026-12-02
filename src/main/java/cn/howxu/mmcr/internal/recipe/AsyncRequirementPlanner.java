@@ -49,6 +49,11 @@ import cn.howxu.mmcr.util.IOType;
 import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.function.IntPredicate;
+import cn.howxu.mmcr.api.capability.plan.InputRoutingIndex;
 import java.util.Comparator;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -122,17 +127,26 @@ public final class AsyncRequirementPlanner {
         List<PlannedOperation> operations = new ArrayList<>();
         List<Integer> mainThreadRequirements = new ArrayList<>();
 
+        Map<ResourceLocation, List<Integer>> routes = new HashMap<>();
+        Map<AsyncCapabilitySnapshot, List<Integer>> aliases = new IdentityHashMap<>();
+        Set<Integer> knownSources = new HashSet<>();
+        if (routing != null) for (var source : routing.sources()) knownSources.add(source.capabilityIndex());
+        Set<ResourceLocation> unknownInputs = new HashSet<>();
+        for (int i = 0; i < capabilities.size(); i++) {
+            Capability port = capabilities.get(i);
+            routes.computeIfAbsent(port.capabilityId(), ignored -> new ArrayList<>()).add(i);
+            aliases.computeIfAbsent(port.snapshot(), ignored -> new ArrayList<>()).add(i);
+            if (port.directions().contains(IOType.INPUT) && !knownSources.contains(port.sourceCapabilityIndex()))
+                unknownInputs.add(port.capabilityId());
+        }
+        boolean constrained = scope.kind() != InputScope.Kind.LEGACY;
+        IntPredicate allowed = constrained && routing != null ? InputRoutingIndex.capture(routing).allowed(scope) : i -> false;
         for (Requirement requirement : requirements) {
             boolean material = requirement.requests().stream().anyMatch(request ->
                     RequirementPlanner.isMaterialInput(IOType.INPUT, request.capabilityId()));
-            boolean constrained = scope.kind() != InputScope.Kind.LEGACY;
             if (material && constrained && (requirement.direction() == null
                     || requirement.direction() == IOType.INPUT && (routing == null
-                    || capabilities.stream().anyMatch(capability -> capability.directions().contains(IOType.INPUT)
-                    && requirement.requests().stream().anyMatch(request ->
-                    request.capabilityId().equals(capability.capabilityId()))
-                    && (capability.sourceCapabilityIndex() < 0 || routing.sources().stream().noneMatch(source ->
-                    source.capabilityIndex() == capability.sourceCapabilityIndex())))))) {
+                    || requirement.requests().stream().anyMatch(request -> unknownInputs.contains(request.capabilityId()))))) {
                 mainThreadRequirements.add(requirement.index());
                 continue;
             }
@@ -140,10 +154,11 @@ public final class AsyncRequirementPlanner {
             List<PlannedOperation> plannedOperations = new ArrayList<>();
             long remaining = requirement.amount();
             for (AsyncCapabilityRequest request : requirement.requests()) {
-                for (int capabilityIndex = 0; capabilityIndex < capabilities.size() && remaining > 0L; capabilityIndex++) {
+                for (int capabilityIndex : routes.getOrDefault(request.capabilityId(), List.of())) {
+                    if (remaining <= 0L) break;
                     Capability capability = capabilities.get(capabilityIndex);
                     if (constrained && RequirementPlanner.isMaterialInput(requirement.direction(), request.capabilityId())
-                            && (routing == null || !routing.allows(scope, capability.sourceCapabilityIndex()))) continue;
+                            && !allowed.test(capability.sourceCapabilityIndex())) continue;
                     if (requirement.direction() != null && !capability.directions().contains(requirement.direction())) {
                         continue;
                     }
@@ -156,9 +171,7 @@ public final class AsyncRequirementPlanner {
                     if (plannedAmount <= 0L) continue;
                     AsyncCapabilitySnapshot previous = plannedSnapshots.get(capabilityIndex);
                     AsyncCapabilitySnapshot updated = apply(previous, operation.get());
-                    for (int snapshotIndex = 0; snapshotIndex < plannedSnapshots.size(); snapshotIndex++) {
-                        if (plannedSnapshots.get(snapshotIndex) == previous) plannedSnapshots.set(snapshotIndex, updated);
-                    }
+                    for (int alias : aliases.get(capability.snapshot())) plannedSnapshots.set(alias, updated);
                     plannedOperations.add(new PlannedOperation(requirement.index(), capabilityIndex, operation.get()));
                     remaining -= plannedAmount;
                 }
@@ -182,14 +195,16 @@ public final class AsyncRequirementPlanner {
             if (!(snapshot instanceof AsyncCapabilitySnapshot.Resource resource)
                     || !id.equals(resource.capabilityId())) return null;
             long available = 0L;
+            long needed = Math.min(action.amount(), amount);
             for (AsyncCapabilitySnapshot.ResourceSlot slot : resource.slots()) {
                 if (action.insert() && (slot.resource().isEmpty() || slot.resource().get().equals(action.resource()))) {
                     available = SaturatingLong.add(available, slot.capacity() - slot.amount());
                 } else if (!action.insert() && slot.resource().filter(action.resource()::equals).isPresent()) {
                     available = SaturatingLong.add(available, slot.amount());
                 }
+                if (available >= needed) break;
             }
-            long requested = Math.min(Math.min(action.amount(), amount), available);
+            long requested = Math.min(needed, available);
             if (requested <= 0L) return null;
             return new AsyncCapabilityRequest.Resource(id, parallelism1, List.of(
                     new AsyncResourceAction(action.resource(), requested, action.insert())));

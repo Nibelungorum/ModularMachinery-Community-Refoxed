@@ -534,6 +534,8 @@ class InstalledRecipeProgramTest {
             assertThat(runtime.active()).isFalse();
             assertThat(energy.energyStorage().getAmountAsLong()).isZero();
         }
+        assertThat(runtime.startTopologyBuildsForTesting()).isOne();
+        assertThat(runtime.programCompileCountForTesting()).isEqualTo(3);
     }
 
     @ParameterizedTest

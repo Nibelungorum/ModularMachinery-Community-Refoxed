@@ -192,10 +192,11 @@ public final class PlanningReservations {
     }
 
     public boolean reserveNativeInsert(NativeReservationAccess access, int slot, Object key, long capacity, long amount) {
-        if (amount > nativeKeyOutputAvailable(access, key)) return false;
+        long budget = access.insertionBudget(key);
+        if (budget >= 0L && amount > outputAvailable(access.reservationIdentity(), key, budget)) return false;
         if (!reserveNativeInsert(access.reservationIdentity(), access.reservationSlot(slot), key,
                 access.storedKey(slot), access.storedAmount(slot), capacity, amount)) return false;
-        return access.insertionBudget(key) < 0L || reserveOutput(access.reservationIdentity(), key, amount);
+        return budget < 0L || reserveOutput(access.reservationIdentity(), key, amount);
     }
 
     public boolean reserveNativeExtract(Object identity, Object slot, Object key, Object storedKey,

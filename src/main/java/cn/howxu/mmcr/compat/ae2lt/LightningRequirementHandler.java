@@ -38,18 +38,22 @@ public final class LightningRequirementHandler implements RequirementHandler<Lig
         }
         List<MachineCapability> ports = output ? RequirementHandlerSupport.prioritizedOutputCapabilities(capabilities) : capabilities;
         boolean partial = output && context.outputPolicy() == OutputPolicy.ALLOW_PARTIAL;
+        long needed = output ? expectation.amount(requirement.amount(), requested)
+                : RequirementHandlerSupport.scaled(requirement.amount(), requested);
         long available = 0L;
         for (MachineCapability capability : ports) {
             LightningStorage storage = storage(capability);
             if (storage == null) continue;
             if (output) available = RequirementHandlerSupport.saturatingAdd(available,
-                    storage.reserveOutput(requirement.tier(), expectation.amount(requirement.amount(), requested),
+                    storage.reserveOutput(requirement.tier(), needed - available,
                             new PlanningReservations()));
             else for (int slot = 0; slot < storage.size(); slot++) {
                 if (storage.key(requirement.tier()).equals(storage.storedKey(slot))) {
                     available = RequirementHandlerSupport.saturatingAdd(available, storage.amount(slot));
+                    if (available >= needed) break;
                 }
             }
+            if (available >= needed) break;
         }
         long maximum = output ? expectation.maximum(requirement.amount(), requested, available, partial)
                 : Math.min(requested, available / requirement.amount());
@@ -83,12 +87,14 @@ public final class LightningRequirementHandler implements RequirementHandler<Lig
                 remaining -= moved;
             } else for (int slot = 0; slot < storage.size() && remaining > 0L; slot++) {
                 Object key = storage.key(requirement.tier());
-                Object current = reservations.nativeKey(storage.identity(), storage.address(slot), storage.storedKey(slot));
-                if (!key.equals(current)) continue;
-                long amount = reservations.nativeAmount(storage.identity(), storage.address(slot), storage.amount(slot));
+                Object identity = storage.identity();
+                Object address = storage.address(slot);
+                Object storedKey = storage.storedKey(slot);
+                if (!key.equals(reservations.nativeKey(identity, address, storedKey))) continue;
+                long stored = storage.amount(slot);
+                long amount = reservations.nativeAmount(identity, address, stored);
                 long moved = Math.min(remaining, amount);
-                if (moved > 0L && reservations.reserveNativeExtract(storage.identity(), storage.address(slot), key,
-                        storage.storedKey(slot), storage.amount(slot), moved)) {
+                if (moved > 0L && reservations.reserveNativeExtract(identity, address, key, storedKey, stored, moved)) {
                     actions.add(new CapabilityRequests.ResourceAction<>(slot, requirement.tier(), moved, false));
                     remaining -= moved;
                 }

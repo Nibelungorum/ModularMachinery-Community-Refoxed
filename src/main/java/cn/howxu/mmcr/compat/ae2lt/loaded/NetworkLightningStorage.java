@@ -17,13 +17,22 @@ public final class NetworkLightningStorage implements LightningStorage {
     private final Supplier<MEStorage> storage;
     private final Supplier<List<AEKey>> configuredKeys;
     private final IActionSource source;
+    private List<AEKey> configured = List.of();
+    private List<AEKey> projected = List.of();
 
     public NetworkLightningStorage(Supplier<MEStorage> storage, Supplier<List<AEKey>> configuredKeys, IActionSource source) {
         this.storage = storage;
         this.configuredKeys = configuredKeys;
         this.source = source;
     }
-    private List<AEKey> keys() { return configuredKeys.get().stream().filter(LoadedLightningBridge::isLightning).distinct().toList(); }
+    private List<AEKey> keys() {
+        var current = configuredKeys.get();
+        if (!configured.equals(current)) {
+            configured = List.copyOf(current);
+            projected = configured.stream().filter(LoadedLightningBridge::isLightning).distinct().toList();
+        }
+        return projected;
+    }
     @Override public int size() { return keys().size(); }
     @Override public Object identity() { return storage.get(); }
     @Override public Object address(int slot) { return keys().get(slot); }

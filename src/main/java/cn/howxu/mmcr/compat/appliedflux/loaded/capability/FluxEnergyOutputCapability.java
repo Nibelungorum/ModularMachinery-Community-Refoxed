@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.appliedflux.loaded.capability;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -41,7 +42,7 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class FluxEnergyOutputCapability implements MachineCapability, ScalarFacet, ValueFacet<LongValueStorage>,
+public final class FluxEnergyOutputCapability implements FixedPlanningRoute, MachineCapability, ScalarFacet, ValueFacet<LongValueStorage>,
         OperationFacet, PresentationFacet, PersistenceFacet, SyncFacet, EnergyOutputAdmissionFacet {
     private static final String ADMISSION_KEY = "energy";
 

@@ -46,6 +46,8 @@ public final class SourceRequirementHandler implements RequirementHandler<Source
         boolean partial = insert && context.outputPolicy() == OutputPolicy.ALLOW_PARTIAL;
         List<MachineCapability> ordered = insert
                 ? RequirementHandlerSupport.prioritizedOutputCapabilities(capabilities) : capabilities;
+        long needed = insert ? expectation.amount(requirement.amount(), context.requestedParallelism())
+                : RequirementHandlerSupport.scaled(requirement.amount(), context.requestedParallelism());
         long totalAvailable = 0L;
         Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (MachineCapability capability : ordered) {
@@ -53,6 +55,7 @@ public final class SourceRequirementHandler implements RequirementHandler<Source
             if (source == null || !seen.add(source.queryIdentity())) continue;
             totalAvailable = RequirementHandlerSupport.saturatingAdd(totalAvailable,
                     available(source, context.reservations(), insert));
+            if (totalAvailable >= needed) break;
         }
         long maximum = partial ? context.requestedParallelism()
                 : insert ? expectation.maximum(requirement.amount(), context.requestedParallelism(), totalAvailable, false)
@@ -91,12 +94,13 @@ public final class SourceRequirementHandler implements RequirementHandler<Source
     }
 
     private boolean reserve(SourceViewFacet source, long amount, boolean insert, PlanningReservations reservations) {
-        Object storedKey = source.amount() == 0L ? null : ArsSourceIds.SOURCE;
+        long stored = source.amount();
+        Object storedKey = stored == 0L ? null : ArsSourceIds.SOURCE;
         return insert
                 ? reservations.reserveNativeInsert(source.queryIdentity(), 0, ArsSourceIds.SOURCE,
-                        storedKey, source.amount(), source.capacity(), amount)
+                        storedKey, stored, source.capacity(), amount)
                 : reservations.reserveNativeExtract(source.queryIdentity(), 0, ArsSourceIds.SOURCE,
-                        storedKey, source.amount(), amount);
+                        storedKey, stored, amount);
     }
 
     private RequirementPlan.OperationPlan allocate(SourceRequirement requirement, List<MachineCapability> ordered,
@@ -116,6 +120,7 @@ public final class SourceRequirementHandler implements RequirementHandler<Source
                 if (source != null && identities.add(source.queryIdentity())) {
                     totalAvailable = RequirementHandlerSupport.saturatingAdd(totalAvailable,
                             available(source, reservations, false));
+                    if (totalAvailable >= requested) break;
                 }
             }
             if (totalAvailable < requested) {

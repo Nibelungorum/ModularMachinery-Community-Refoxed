@@ -70,6 +70,8 @@ public final class FactoryRuntime {
     private final List<FactoryRecipeThread> lanes = new ArrayList<>();
     private final Map<FactoryRecipeThread, Integer> laneIndices = new IdentityHashMap<>();
     private long laneTicksForTesting;
+    private long fullSearchContexts;
+    long fullSearchContextsForTesting() { return fullSearchContexts; }
     private long laneProjectionsForTesting;
     private long wakeMatcherChecksForTesting;
     private final Map<FactoryRecipeThread, ResourceLocation> startReservations = new IdentityHashMap<>();
@@ -281,13 +283,21 @@ public final class FactoryRuntime {
                     controller.notifyResourceAvailability(ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY, null);
                     int laneIndex = laneIndices.getOrDefault(lane, -1);
                     boolean withinLaneLimit = laneIndex >= 0 && laneIndex < laneLimit;
-                    FactorySearchContext restartContext = createSearchContext(controller.currentRuntimeSnapshot(),
-                            currentFinishCandidates, perThreadParallelLimit, currentGameTime());
-                    ControllerRuntimeSnapshot current = restartContext.snapshot();
+                    ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
+                    // The directed restart takes its candidates explicitly. Rebuild the index for ambiguous lanes.
+                    boolean directed = currentFinishCandidates != null && currentFinishCandidates.size() == 1
+                            && currentFinishCandidates.getFirst() != null
+                            && currentFinishCandidates.getFirst().id().equals(lane.lastRecipeId())
+                            && currentFinishCandidates.getFirst().recipePoolId().equals(controller.currentRecipePoolId());
+                    var restartContext = directed ? new FactorySearchContext(current, List.of(),
+                            controller.componentRuntime().capabilitySnapshot(), controller.componentRuntime().modifierList(),
+                            currentCatalogVersion(), controller.resourceAvailabilityEpoch(), perThreadParallelLimit, currentGameTime())
+                            : createSearchContext(current, currentFinishCandidates, perThreadParallelLimit, currentGameTime());
                     refreshLaneAccounting(lane);
-                    List<MachineRecipe> available = fullSearchCandidates(restartContext, lane);
+                    var scope = searchCandidateScope(restartContext, lane);
+                    var available = filterAvailableCandidates(scope, activeRecipeCounts);
                     StartResult restarted = !withinLaneLimit || patternStartReservations.contains(lane)
-                            || available.isEmpty() && !searchCandidateScope(restartContext, lane).isEmpty() ? StartResult.DEFERRED
+                            || available.isEmpty() && !scope.isEmpty() ? StartResult.DEFERRED
                             : controller.activeWorkMode() == MachineWorkMode.ASYNC
                             ? lane.prepareAsyncFinishRestart(restartContext, available, perThreadParallelLimit,
                              current.structure().version(), current.capabilityVersion(), current.modifierVersion(), current.stateVersion())
@@ -1364,6 +1374,7 @@ public final class FactoryRuntime {
     public FactorySearchContext createSearchContext(ControllerRuntimeSnapshot snapshot,
                                                     List<MachineRecipe> candidates,
                                                      long maxParallelism, long gameTime) {
+        fullSearchContexts++;
         var capture = MachinePerfCapture.forController(controller);
         long start = capture == null ? 0 : System.nanoTime();
         MachineRecipeCatalog catalog = RecipeRegistry.catalogForPool(controller.currentRecipePoolId());

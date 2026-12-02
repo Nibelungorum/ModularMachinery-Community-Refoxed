@@ -1853,7 +1853,9 @@ class FactoryRuntimeTest {
         MachineRecipe recipe = recipe("factory_restart", 1);
 
         runtime.tick(List.of(recipe), 1);
+        long contexts = runtime.fullSearchContextsForTesting();
         runtime.tick(List.of(recipe), 1);
+        assertThat(runtime.fullSearchContextsForTesting() - contexts).isLessThanOrEqualTo(1L);
 
         assertThat(runtime.activeLaneCount()).isEqualTo(1);
         assertThat(runtime.activeRuntimes().getFirst().recipe()).isEqualTo(recipe);

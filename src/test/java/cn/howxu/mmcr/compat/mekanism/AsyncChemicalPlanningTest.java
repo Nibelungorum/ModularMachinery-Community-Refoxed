@@ -15,7 +15,6 @@ import cn.howxu.mmcr.api.capability.plan.CapabilityResult;
 import cn.howxu.mmcr.api.compat.mekanism.ChemicalIngredient;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.compat.mekanism.loaded.ChemicalPortCapability;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedMekanismBridge;
@@ -211,10 +210,8 @@ class AsyncChemicalPlanningTest {
                 new AsyncCapabilitySnapshot.Resource(input.type().id(), List.of(
                         new AsyncCapabilitySnapshot.ResourceSlot(Optional.of(ChemicalSearchValues.chemical(chemical)),
                                 1_000L, 1_000L))), Set.of(IOType.INPUT));
-        Method method = CraftingContext.class.getDeclaredMethod("prepareAsyncRequirement", int.class,
-                MachineRequirement.class, long.class, List.class);
-        method.setAccessible(true);
-        return method.invoke(null, 0, input, parallelism, List.of(capability));
+        return CraftingContext.prepareAsyncPlan(List.of(input), parallelism, List.of(capability))
+                .requirements().stream().findFirst().orElse(null);
     }
 
     private static Object invoke(AsyncPlanningFacet facet, String name, Class<?>... parameterTypes) throws Exception {

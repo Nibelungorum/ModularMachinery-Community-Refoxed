@@ -718,7 +718,8 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                             BuiltinFailureReasons.MISSING_OUTPUT,
                             expectation.amount(requirement.ingredient().amount(), requestedParallelism));
                 }
-                OutputCapacity capacity = outputCapacity(matcher.exactHolder(), matchingPorts);
+                OutputCapacity capacity = outputCapacity(matcher.exactHolder(), matchingPorts,
+                        expectation.amount(requirement.ingredient().amount(), requestedParallelism));
                 maximum = expectation.maximum(requirement.ingredient().amount(), requestedParallelism,
                         capacity.amount(), allowPartialOutput);
                 if (maximum <= 0L) {
@@ -893,11 +894,14 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                     ChemicalStack resource = handler.getChemicalInTank(slot);
                     if (resource.isEmpty() || !matcher.matches(resource.getChemicalHolder())) continue;
                     long simulated = handler.extractChemical(slot, Long.MAX_VALUE, Action.SIMULATE).getAmount();
-                    long remaining = reservations.nativeAmount(port.planningIdentity(), port.planningSlot(slot), port.storedAmount(slot));
-                    long moved = Math.min(simulated, remaining);
-                    if (reservations.reserveNativeExtract(port.planningIdentity(), port.planningSlot(slot), port.planningKey(resource),
-                            port.storedKey(slot), port.storedAmount(slot), moved)) {
+                    Object identity = port.planningIdentity();
+                    Object address = port.planningSlot(slot);
+                    long stored = port.storedAmount(slot);
+                    long moved = Math.min(simulated, reservations.nativeAmount(identity, address, stored));
+                    if (reservations.reserveNativeExtract(identity, address, port.planningKey(resource),
+                            port.storedKey(slot), stored, moved)) {
                         available = RequirementHandlerSupport.saturatingAdd(available, moved);
+                        if (retained ? available >= amount : available / amount >= requested) return requested;
                     }
                 }
             }
@@ -905,7 +909,7 @@ public final class LoadedMekanismBridge implements MekanismBridge {
             return Math.min(requested, available / amount);
         }
 
-        private OutputCapacity outputCapacity(Holder<Chemical> holder, List<ChemicalHandlerPort> ports) {
+        private OutputCapacity outputCapacity(Holder<Chemical> holder, List<ChemicalHandlerPort> ports, long needed) {
             ChemicalStack resource = new ChemicalStack(holder, 1L);
             long capacity = 0L;
             boolean rejected = false;
@@ -918,9 +922,10 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                 IChemicalHandler handler = port.chemicalHandler();
                 if (handler instanceof ChemicalOutputAdmission admission) {
                     for (CapabilityRequests.ResourceAction<ChemicalStack> action
-                            : admission.reserveOutput(resource, Long.MAX_VALUE, reservations)) {
+                            : admission.reserveOutput(resource, needed - capacity, reservations)) {
                         capacity = RequirementHandlerSupport.saturatingAdd(capacity, action.amount());
                     }
+                    if (capacity >= needed) break;
                     continue;
                 }
                 for (int slot = 0; slot < handler.getChemicalTanks(); slot++) {
@@ -928,11 +933,14 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                     long simulated = Long.MAX_VALUE - handler.insertChemical(slot, resource.copyWithAmount(Long.MAX_VALUE),
                             Action.SIMULATE).getAmount();
                     long stored = port.storedAmount(slot);
-                    long available = Math.min(simulated, Math.max(0L, handler.getChemicalTankCapacity(slot)
-                            - reservations.nativeAmount(port.planningIdentity(), port.planningSlot(slot), stored)));
-                    if (reservations.reserveNativeInsert(port.planningIdentity(), port.planningSlot(slot), port.planningKey(resource),
-                            port.storedKey(slot), stored, handler.getChemicalTankCapacity(slot), available)) {
+                    long limit = handler.getChemicalTankCapacity(slot);
+                    Object identity = port.planningIdentity();
+                    Object address = port.planningSlot(slot);
+                    long available = Math.min(simulated, Math.max(0L, limit - reservations.nativeAmount(identity, address, stored)));
+                    if (reservations.reserveNativeInsert(identity, address, port.planningKey(resource),
+                            port.storedKey(slot), stored, limit, available)) {
                         capacity = RequirementHandlerSupport.saturatingAdd(capacity, available);
+                        if (capacity >= needed) return new OutputCapacity(capacity, rejected);
                     }
                 }
             }

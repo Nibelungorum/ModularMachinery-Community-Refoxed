@@ -42,6 +42,8 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -161,11 +163,13 @@ public final class CraftingContext {
     public List<AsyncRequirementPlanner.Capability> captureAsyncCapabilities(@Nullable Set<ResourceLocation> capabilityIds) {
         List<AsyncRequirementPlanner.Capability> asyncCapabilities = new ArrayList<>();
         Map<Object, AsyncCapabilitySnapshot> snapshots = new IdentityHashMap<>();
-        boolean chemicalFallback = capabilities.stream().anyMatch(capability ->
+        boolean chemicalFallback = (capabilityIds == null || capabilityIds.contains(MekanismRecipeTypes.CHEMICAL))
+                && capabilities.stream().anyMatch(capability ->
                 capability.type().id().equals(MekanismRecipeTypes.CHEMICAL)
                         && capability.directions().supports(IOType.INPUT)
                         && capability.facet(AsyncPlanningFacet.class).isEmpty());
-        boolean energyFallback = capabilities.stream().anyMatch(capability ->
+        boolean energyFallback = (capabilityIds == null || capabilityIds.contains(BuiltinCapabilityDefinitions.ENERGY_TYPE.id()))
+                && capabilities.stream().anyMatch(capability ->
                 capability.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE)
                         && capability.facet(AsyncPlanningFacet.class).isEmpty());
         for (int index = 0; index < capabilities.size(); index++) {
@@ -202,18 +206,23 @@ public final class CraftingContext {
         boolean unresolved = routing != null && scope == null && routing.scopes(materialInputs).size() > 1;
         List<AsyncRequirementPlanner.Requirement> preparedRequirements = new ArrayList<>();
         List<Integer> fallback = new ArrayList<>();
+        Set<ResourceLocation> unknownInputs = new HashSet<>();
+        if (!unresolved && selected.kind() != InputScope.Kind.LEGACY && materialInputs) {
+            Set<Integer> known = new HashSet<>();
+            if (routing != null) for (var source : routing.sources()) known.add(source.capabilityIndex());
+            for (var capability : asyncCapabilities) {
+                if (capability.directions().contains(IOType.INPUT) && !known.contains(capability.sourceCapabilityIndex())) {
+                    unknownInputs.add(capability.capabilityId());
+                }
+            }
+        }
+        var resources = new CapturedResources(asyncCapabilities);
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
-            boolean unknownSource = selected.kind() != InputScope.Kind.LEGACY
-                    && requirement.type().capabilityIds().stream().anyMatch(id ->
-                    RequirementPlanner.isMaterialInput(IOType.valueOf(requirement.io().name()), id)
-                            && asyncCapabilities.stream().anyMatch(capability -> capability.capabilityId().equals(id)
-                            && capability.directions().contains(IOType.INPUT)
-                            && (capability.sourceCapabilityIndex() < 0 || routing == null
-                            || routing.sources().stream().noneMatch(source -> source.capabilityIndex()
-                            == capability.sourceCapabilityIndex()))));
+            boolean unknownSource = requirement.io().isInput() && requirement.type().capabilityIds().stream()
+                    .anyMatch(id -> RequirementPlanner.isMaterialInput(IOType.INPUT, id) && unknownInputs.contains(id));
             AsyncRequirementPlanner.Requirement prepared = unresolved || unknownSource || !requirement.tags().isEmpty()
-                    ? null : prepareAsyncRequirement(index, requirement, parallelism, asyncCapabilities);
+                    ? null : prepareAsyncRequirement(index, requirement, parallelism, resources);
             if (prepared == null) fallback.add(index);
             else preparedRequirements.add(prepared);
         }
@@ -235,6 +244,7 @@ public final class CraftingContext {
         }
         List<AsyncRequirementPlanner.Requirement> prepared = new ArrayList<>();
         List<Integer> fallback = new ArrayList<>();
+        var resources = new CapturedResources(asyncCapabilities);
         List<OutputPolicy> policies = new ArrayList<>(requirements.size());
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
@@ -242,7 +252,7 @@ public final class CraftingContext {
                     && (requirement instanceof ItemRequirement item && item.chance() != 1F
                     || requirement instanceof FluidRequirement fluid && fluid.chance() != 1F);
             AsyncRequirementPlanner.Requirement description = probabilisticOutput || !requirement.tags().isEmpty() ? null
-                    : prepareAsyncRequirement(index, requirement, parallelism, asyncCapabilities);
+                    : prepareAsyncRequirement(index, requirement, parallelism, resources);
             if (description == null) fallback.add(index);
             else prepared.add(description);
             policies.add(outputPolicies == null ? OutputPolicy.REQUIRE_FULL
@@ -432,7 +442,7 @@ public final class CraftingContext {
     private static AsyncRequirementPlanner.Requirement prepareAsyncRequirement(int index,
                                                                                 MachineRequirement requirement,
                                                                                 long parallelism,
-                                                                                List<AsyncRequirementPlanner.Capability> capabilities) {
+                                                                                CapturedResources resources) {
         if (requirement instanceof ItemRequirement item) {
             if (item.io() == RecipeModifier.IOType.OUTPUT && item.chance() != 1F) return null;
             long amount = item.io() == RecipeModifier.IOType.INPUT
@@ -441,7 +451,7 @@ public final class CraftingContext {
                     && (item.item() == null || item.consumeChance() < 1F))) return null;
             List<AsyncCapabilityRequest> requests = new ArrayList<>();
             if (item.io() == RecipeModifier.IOType.INPUT) {
-                for (AsyncResourceValue value : resources(capabilities, item.type().id(), IOType.INPUT)) {
+                for (AsyncResourceValue value : resources.inputs(item.type().id())) {
                     ItemStack resource;
                     try {
                         resource = NativeAsyncResourceValues.item(value);
@@ -468,7 +478,7 @@ public final class CraftingContext {
                     && (fluid.fluid() == null || fluid.consumeChance() < 1F))) return null;
             List<AsyncCapabilityRequest> requests = new ArrayList<>();
             if (fluid.io() == RecipeModifier.IOType.INPUT) {
-                for (AsyncResourceValue value : resources(capabilities, fluid.type().id(), IOType.INPUT)) {
+                for (AsyncResourceValue value : resources.inputs(fluid.type().id())) {
                     FluidStack resource;
                     try {
                         resource = NativeAsyncResourceValues.fluid(value);
@@ -492,7 +502,7 @@ public final class CraftingContext {
             long amount = scaled(keyed.amount(), parallelism);
             if (amount <= 0L) return null;
             List<AsyncCapabilityRequest> requests = new ArrayList<>();
-            for (AsyncResourceValue value : resources(capabilities, requirement.type().id(), IOType.INPUT)) {
+            for (AsyncResourceValue value : resources.inputs(requirement.type().id())) {
                 if (id.equals(value.resourceId())) requests.add(resourceRequest(requirement.type().id(), parallelism, value, amount, false));
             }
             return requests.isEmpty() ? null : new AsyncRequirementPlanner.Requirement(index, amount, IOType.INPUT, requests);
@@ -516,20 +526,27 @@ public final class CraftingContext {
                 List.of(new AsyncResourceAction(resource, amount, insert)));
     }
 
-    private static List<AsyncResourceValue> resources(List<AsyncRequirementPlanner.Capability> capabilities,
-                                                        ResourceLocation capabilityId,
-                                                       IOType direction) {
-        List<AsyncResourceValue> values = new ArrayList<>();
-        for (AsyncRequirementPlanner.Capability capability : capabilities) {
-            if (!capability.directions().contains(direction)
-                    || !(capability.snapshot() instanceof AsyncCapabilitySnapshot.Resource(
-                    ResourceLocation id, List<AsyncCapabilitySnapshot.ResourceSlot> slots
-            ))
-                    || !capabilityId.equals(id)) continue;
-            slots.stream().map(AsyncCapabilitySnapshot.ResourceSlot::resource)
-                    .flatMap(java.util.Optional::stream).filter(value -> !values.contains(value)).forEach(values::add);
+    /** Ordered resource identities from one immutable capture; never retained between batches.
+     * @author HowXu {@literal <dev@howxu.cn>}
+     */
+    private static final class CapturedResources {
+        private final List<AsyncRequirementPlanner.Capability> capabilities;
+        private Map<ResourceLocation, Set<AsyncResourceValue>> inputs;
+
+        CapturedResources(List<AsyncRequirementPlanner.Capability> capabilities) { this.capabilities = capabilities; }
+
+        Set<AsyncResourceValue> inputs(ResourceLocation id) {
+            if (inputs == null) {
+                inputs = new LinkedHashMap<>();
+                for (var capability : capabilities) {
+                    if (!capability.directions().contains(IOType.INPUT)
+                            || !(capability.snapshot() instanceof AsyncCapabilitySnapshot.Resource resource)) continue;
+                    var values = inputs.computeIfAbsent(resource.capabilityId(), ignored -> new LinkedHashSet<>());
+                    for (var slot : resource.slots()) slot.resource().ifPresent(values::add);
+                }
+            }
+            return inputs.getOrDefault(id, Set.of());
         }
-        return values;
     }
 
     private static long scaled(long amount, long parallelism) {

@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.ars_nouveau.loaded;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -44,7 +45,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class SourcePortCapability implements MachineCapability, SourceViewFacet, ScalarFacet,
+public final class SourcePortCapability implements FixedPlanningRoute, MachineCapability, SourceViewFacet, ScalarFacet,
         OperationFacet, PresentationFacet, SyncFacet {
     private final @Nullable IOPortBlockEntity host;
     private final SourcePortStorage storage;

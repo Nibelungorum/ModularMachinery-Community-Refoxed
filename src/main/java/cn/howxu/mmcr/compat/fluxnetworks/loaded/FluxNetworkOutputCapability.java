@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.fluxnetworks.loaded;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -35,7 +36,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class FluxNetworkOutputCapability implements MachineCapability, ScalarFacet, ValueFacet<LongValueStorage>,
+public final class FluxNetworkOutputCapability implements FixedPlanningRoute, MachineCapability, ScalarFacet, ValueFacet<LongValueStorage>,
         OperationFacet, PresentationFacet, EnergyOutputAdmissionFacet {
     private static final int BUFFER_SLOT = 0;
     private static final String ENERGY_KEY = "energy";

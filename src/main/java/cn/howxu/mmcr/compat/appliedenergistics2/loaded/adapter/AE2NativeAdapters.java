@@ -505,8 +505,9 @@ public final class AE2NativeAdapters {
         @Override public ItemStack getStackInSlot(int slot) {
             AEKey key = key(slot);
             if (!(key instanceof AEItemKey item)) return ItemStack.EMPTY;
-            return item.toStack(AE2NativeAdapters.amount(syncedAmounts.getOrDefault(item,
-                    storage.get().extract(item, Integer.MAX_VALUE, Actionable.SIMULATE, source))));
+            Long synced = syncedAmounts.get(item);
+            return item.toStack(AE2NativeAdapters.amount(synced != null ? synced
+                    : storage.get().extract(item, Integer.MAX_VALUE, Actionable.SIMULATE, source)));
         }
 
         @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
@@ -527,7 +528,8 @@ public final class AE2NativeAdapters {
 
         @Override public long amount(int slot) {
             AEKey key = key(slot);
-            return syncedAmounts.getOrDefault(key, storage.get().extract(key, Long.MAX_VALUE, Actionable.SIMULATE, source));
+            Long synced = syncedAmounts.get(key);
+            return synced != null ? synced : storage.get().extract(key, Long.MAX_VALUE, Actionable.SIMULATE, source);
         }
 
         @Override public long capacity(int slot) { return Long.MAX_VALUE; }
@@ -584,8 +586,9 @@ public final class AE2NativeAdapters {
         @Override public FluidStack getFluidInTank(int tank) {
             AEKey key = key(tank);
             if (!(key instanceof AEFluidKey fluid)) return FluidStack.EMPTY;
-            return fluid.toStack(AE2NativeAdapters.amount(syncedAmounts.getOrDefault(fluid,
-                    storage.get().extract(fluid, Integer.MAX_VALUE, Actionable.SIMULATE, source))));
+            Long synced = syncedAmounts.get(fluid);
+            return fluid.toStack(AE2NativeAdapters.amount(synced != null ? synced
+                    : storage.get().extract(fluid, Integer.MAX_VALUE, Actionable.SIMULATE, source)));
         }
 
         @Override public int getTankCapacity(int tank) { return Integer.MAX_VALUE; }
@@ -615,7 +618,8 @@ public final class AE2NativeAdapters {
 
         @Override public long amount(int tank) {
             AEKey key = key(tank);
-            return syncedAmounts.getOrDefault(key, storage.get().extract(key, Long.MAX_VALUE, Actionable.SIMULATE, source));
+            Long synced = syncedAmounts.get(key);
+            return synced != null ? synced : storage.get().extract(key, Long.MAX_VALUE, Actionable.SIMULATE, source);
         }
 
         @Override public long capacity(int tank) { return Long.MAX_VALUE; }

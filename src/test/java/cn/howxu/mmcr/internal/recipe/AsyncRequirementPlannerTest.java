@@ -861,10 +861,8 @@ class AsyncRequirementPlannerTest {
                 new AsyncCapabilityPlanner.Resource(input.type().id()),
                 new AsyncCapabilitySnapshot.Resource(input.type().id(), List.of(
                         new AsyncCapabilitySnapshot.ResourceSlot(Optional.of(resource), amount, amount))), Set.of(IOType.INPUT));
-        Method method = CraftingContext.class.getDeclaredMethod("prepareAsyncRequirement", int.class,
-                MachineRequirement.class, long.class, List.class);
-        method.setAccessible(true);
-        return method.invoke(null, 0, input, 1L, List.of(capability));
+        return CraftingContext.prepareAsyncPlan(List.of(input), 1L, List.of(capability))
+                .requirements().stream().findFirst().orElse(null);
     }
 
     private static void installCurrentServerForTesting() throws Exception {

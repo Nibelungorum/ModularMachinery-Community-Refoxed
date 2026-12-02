@@ -76,7 +76,8 @@ class AE2NetworkAdapterTest {
     @Test
     void nativeSyncRetainsLongAmountsBeyondVanillaStackSize() {
         AEItemKey iron = AEItemKey.of(Items.IRON_INGOT);
-        IItemHandler handler = AE2NativeAdapters.networkItems(() -> new FakeMEStorage(Map.of()),
+        FakeMEStorage network = new FakeMEStorage(Map.of());
+        IItemHandler handler = AE2NativeAdapters.networkItems(() -> network,
                 () -> List.of(iron), IActionSource.empty());
         long amount = (long) Integer.MAX_VALUE + 42L;
 
@@ -84,6 +85,12 @@ class AE2NetworkAdapterTest {
 
         assertThat(((NativeStackSync.Item) handler).amount(0)).isEqualTo(amount);
         assertThat(AEItemKey.of(handler.getStackInSlot(0))).isEqualTo(iron);
+        var water = AEFluidKey.of(Fluids.WATER);
+        var fluids = AE2NativeAdapters.networkFluids(() -> network, () -> List.of(water), IActionSource.empty());
+        ((NativeStackSync.Fluid) fluids).setContents(0, water.toStack(1), amount);
+        assertThat(((NativeStackSync.Fluid) fluids).amount(0)).isEqualTo(amount);
+        assertThat(AEFluidKey.of(fluids.getFluidInTank(0))).isEqualTo(water);
+        assertThat(network.modes()).isEmpty();
     }
 
     @ParameterizedTest

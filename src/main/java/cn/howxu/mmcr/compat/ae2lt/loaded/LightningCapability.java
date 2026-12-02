@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.ae2lt.loaded;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -42,7 +43,7 @@ import java.util.stream.IntStream;
 /** Internal ME-only operations; deliberately exposes no adjacent transfer facet.
  * @author howxu <dev@howxu.cn>
  */
-public final class LightningCapability implements MachineCapability, LightningViewFacet, OperationFacet, FixedExecutionFacets, ResourceSearch.Access {
+public final class LightningCapability implements FixedPlanningRoute, MachineCapability, LightningViewFacet, OperationFacet, FixedExecutionFacets, ResourceSearch.Access {
     @Override public Object searchStorage() { return storage; }
     @Override public Object searchIdentity() { return storage.identity(); }
     @Override public Object searchSlot(int slot) { return storage.address(slot); }

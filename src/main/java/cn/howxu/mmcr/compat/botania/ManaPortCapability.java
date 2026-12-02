@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.botania;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -42,7 +43,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class ManaPortCapability implements MachineCapability, ManaViewFacet, ScalarFacet,
+public final class ManaPortCapability implements FixedPlanningRoute, MachineCapability, ManaViewFacet, ScalarFacet,
         OperationFacet, PresentationFacet, SyncFacet {
     private final @Nullable IOPortBlockEntity host;
     private final ManaStorage storage;

@@ -46,6 +46,8 @@ public final class ManaRequirementHandler implements RequirementHandler<ManaRequ
         boolean partial = insert && context.outputPolicy() == OutputPolicy.ALLOW_PARTIAL;
         List<MachineCapability> ordered = insert
                 ? RequirementHandlerSupport.prioritizedOutputCapabilities(capabilities) : capabilities;
+        long needed = insert ? expectation.amount(requirement.amount(), context.requestedParallelism())
+                : RequirementHandlerSupport.scaled(requirement.amount(), context.requestedParallelism());
         long totalAvailable = 0L;
         Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (MachineCapability capability : ordered) {
@@ -53,6 +55,7 @@ public final class ManaRequirementHandler implements RequirementHandler<ManaRequ
             if (mana == null || !seen.add(mana.queryIdentity())) continue;
             totalAvailable = RequirementHandlerSupport.saturatingAdd(totalAvailable,
                     available(mana, context.reservations(), insert));
+            if (totalAvailable >= needed) break;
         }
         long maximum = partial ? context.requestedParallelism()
                 : insert ? expectation.maximum(requirement.amount(), context.requestedParallelism(), totalAvailable, false)
@@ -91,12 +94,13 @@ public final class ManaRequirementHandler implements RequirementHandler<ManaRequ
     }
 
     private boolean reserve(ManaViewFacet mana, long amount, boolean insert, PlanningReservations reservations) {
-        Object storedKey = mana.amount() == 0L ? null : BotaniaManaIds.MANA;
+        long stored = mana.amount();
+        Object storedKey = stored == 0L ? null : BotaniaManaIds.MANA;
         return insert
                 ? reservations.reserveNativeInsert(mana.queryIdentity(), 0, BotaniaManaIds.MANA,
-                        storedKey, mana.amount(), mana.capacity(), amount)
+                        storedKey, stored, mana.capacity(), amount)
                 : reservations.reserveNativeExtract(mana.queryIdentity(), 0, BotaniaManaIds.MANA,
-                        storedKey, mana.amount(), amount);
+                        storedKey, stored, amount);
     }
 
     private RequirementPlan.OperationPlan allocate(ManaRequirement requirement, List<MachineCapability> ordered,
@@ -116,6 +120,7 @@ public final class ManaRequirementHandler implements RequirementHandler<ManaRequ
                 if (mana != null && identities.add(mana.queryIdentity())) {
                     totalAvailable = RequirementHandlerSupport.saturatingAdd(totalAvailable,
                             available(mana, reservations, false));
+                    if (totalAvailable >= requested) break;
                 }
             }
             if (totalAvailable < requested) {
