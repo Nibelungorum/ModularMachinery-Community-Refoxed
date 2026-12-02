@@ -12,7 +12,7 @@ public final class MachineRecipeFactory {
     public static final Identifier TYPE = MMCR.id("machine_recipe");
     public static final KubeRecipeFactory INSTANCE = new KubeRecipeFactory(TYPE, ScriptRecipe.class, ScriptRecipe::new);
 
-    /** Script-authored recipes (including event.custom) use one lane. Datapack reads keep their quota.
+    /** Script-authored recipes (including event.custom) use one lane.
      * @author HowXu {@literal <dev@howxu.cn>}
      */
     public static final class ScriptRecipe extends KubeRecipe {

@@ -46,44 +46,50 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
     static final int MAX_LIST_ENTRIES = 4096;
     static final int MAX_CHILD_PAYLOAD = 1_000_000;
 
-    private static final MapCodec<MachineRecipe> CANONICAL_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
-            Identifier.CODEC.optionalFieldOf("id", MMCR.id("generated_recipe")).forGetter(MachineRecipe::id),
-            Identifier.CODEC.fieldOf("recipe_pool").forGetter(MachineRecipe::recipePoolId),
-            Codec.INT.fieldOf("tick_time").forGetter(MachineRecipe::tickTime),
-            boundedList(MachineOutput.CODEC, "outputs").optionalFieldOf("outputs", List.of()).forGetter(MachineRecipe::outputsWithoutDerivedRequirements),
-            boundedList(RecipeModifier.CODEC, "modifiers").optionalFieldOf("modifiers", Collections.emptyList()).forGetter(MachineRecipe::modifiers),
-            Codec.INT.optionalFieldOf("priority", 0).forGetter(MachineRecipe::priority),
-            Codec.INT.optionalFieldOf("max_threads", 1).forGetter(MachineRecipe::maxThreads),
-            Codec.BOOL.optionalFieldOf("cancelIfPerTickFails", false).forGetter(MachineRecipe::doesCancelRecipeOnPerTickFailure),
-            boundedList(MachineRequirement.CODEC, "requirements").fieldOf("requirements").forGetter(MachineRecipe::requirements),
-            Codec.BOOL.optionalFieldOf("parallelized", false).forGetter(MachineRecipe::isParallelized),
-            Codec.BOOL.optionalFieldOf("allow_partial_outputs", false).forGetter(MachineRecipe::allowPartialOutputs),
-            boundedList(Identifier.CODEC, "required_host_ids").xmap(MachineRecipe::copyHostIds, List::copyOf)
-            .optionalFieldOf("required_host_ids", Set.of()).forGetter(MachineRecipe::requiredHostIds)
-    ).apply(instance, MachineRecipe::create));
+    /** Stored definitions and network snapshots preserve quotas of recipes constructed by integrations. */
+    public static final MapCodec<MachineRecipe> CODEC = codec(Codec.INT.optionalFieldOf("max_threads", 1));
+    static final MapCodec<MachineRecipe> DATAPACK_CODEC = codec(MapCodec.unit(1));
 
-    public static final MapCodec<MachineRecipe> CODEC = new MapCodec<>() {
-        @Override
-        public <T> DataResult<MachineRecipe> decode(DynamicOps<T> ops, MapLike<T> input) {
-            if (input.get("machine") != null) {
-                return DataResult.error(() -> "Legacy field 'machine' is not supported; use 'recipe_pool'");
+    private static MapCodec<MachineRecipe> codec(MapCodec<Integer> threads) {
+        MapCodec<MachineRecipe> canonical = RecordCodecBuilder.mapCodec(instance -> instance.group(
+                Identifier.CODEC.optionalFieldOf("id", MMCR.id("generated_recipe")).forGetter(MachineRecipe::id),
+                Identifier.CODEC.fieldOf("recipe_pool").forGetter(MachineRecipe::recipePoolId),
+                Codec.INT.fieldOf("tick_time").forGetter(MachineRecipe::tickTime),
+                boundedList(MachineOutput.CODEC, "outputs").optionalFieldOf("outputs", List.of()).forGetter(MachineRecipe::outputsWithoutDerivedRequirements),
+                boundedList(RecipeModifier.CODEC, "modifiers").optionalFieldOf("modifiers", Collections.emptyList()).forGetter(MachineRecipe::modifiers),
+                Codec.INT.optionalFieldOf("priority", 0).forGetter(MachineRecipe::priority),
+                threads.forGetter(MachineRecipe::maxThreads),
+                Codec.BOOL.optionalFieldOf("cancelIfPerTickFails", false).forGetter(MachineRecipe::doesCancelRecipeOnPerTickFailure),
+                boundedList(MachineRequirement.CODEC, "requirements").fieldOf("requirements").forGetter(MachineRecipe::requirements),
+                Codec.BOOL.optionalFieldOf("parallelized", false).forGetter(MachineRecipe::isParallelized),
+                Codec.BOOL.optionalFieldOf("allow_partial_outputs", false).forGetter(MachineRecipe::allowPartialOutputs),
+                boundedList(Identifier.CODEC, "required_host_ids").xmap(MachineRecipe::copyHostIds, List::copyOf)
+                .optionalFieldOf("required_host_ids", Set.of()).forGetter(MachineRecipe::requiredHostIds)
+        ).apply(instance, MachineRecipe::create));
+
+        return new MapCodec<>() {
+            @Override
+            public <T> DataResult<MachineRecipe> decode(DynamicOps<T> ops, MapLike<T> input) {
+                if (input.get("machine") != null) {
+                    return DataResult.error(() -> "Legacy field 'machine' is not supported; use 'recipe_pool'");
+                }
+                if (input.get("level_requirements") != null) {
+                    return DataResult.error(() -> "Legacy field 'level_requirements' is not supported; use 'requirements'");
+                }
+                return canonical.decode(ops, input);
             }
-            if (input.get("level_requirements") != null) {
-                return DataResult.error(() -> "Legacy field 'level_requirements' is not supported; use 'requirements'");
+
+            @Override
+            public <T> RecordBuilder<T> encode(MachineRecipe input, DynamicOps<T> ops, RecordBuilder<T> prefix) {
+                return canonical.encode(input, ops, prefix);
             }
-            return CANONICAL_CODEC.decode(ops, input);
-        }
 
-        @Override
-        public <T> RecordBuilder<T> encode(MachineRecipe input, DynamicOps<T> ops, RecordBuilder<T> prefix) {
-            return CANONICAL_CODEC.encode(input, ops, prefix);
-        }
-
-        @Override
-        public <T> Stream<T> keys(DynamicOps<T> ops) {
-            return CANONICAL_CODEC.keys(ops);
-        }
-    };
+            @Override
+            public <T> Stream<T> keys(DynamicOps<T> ops) {
+                return canonical.keys(ops);
+            }
+        };
+    }
 
     private final Identifier id;
     private final Identifier recipePoolId;

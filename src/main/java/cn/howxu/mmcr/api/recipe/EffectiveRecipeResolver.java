@@ -1,7 +1,6 @@
 package cn.howxu.mmcr.api.recipe;
 
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
-import cn.howxu.mmcr.api.machine.modifier.ModifierTarget;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 
@@ -37,7 +36,7 @@ public final class EffectiveRecipeResolver {
                 ? Math.max(1L, snapshot.maxParallelism())
                 : 1L;
         int factoryThreads = Math.max(1, snapshot.factory().laneLimit());
-        int recipeThreads = recipeThreadLimit(recipe, effectiveModifiers);
+        int recipeThreads = recipeThreadLimit(recipe);
 
         return new EffectiveRecipe(recipe, recipe.deriveRequirements(recipeModifiers, 1D, 1D, dependency),
                 recipe.runtimeMachineOutputs(recipeModifiers), duration, parallelism, factoryThreads, recipeThreads,
@@ -46,10 +45,13 @@ public final class EffectiveRecipeResolver {
     }
 
     /** Admission does not need scaled requirements, outputs, or a controller presentation snapshot. */
-    public static int recipeThreadLimit(MachineRecipe recipe, List<MachineModifier> modifiers) {
-        int source = recipe.maxThreads() <= 0 ? Integer.MAX_VALUE : recipe.maxThreads();
-        return boundedInt(MachineModifier.apply(modifiers, ModifierTarget.RECIPE_THREADS, source, false),
-                1, Integer.MAX_VALUE);
+    public static int recipeThreadLimit(MachineRecipe recipe) {
+        return recipe.maxThreads() <= 0 ? Integer.MAX_VALUE : recipe.maxThreads();
+    }
+
+    /** Compatibility overload: recipe thread modifiers are ignored. */
+    public static int recipeThreadLimit(MachineRecipe recipe, List<MachineModifier> ignored) {
+        return recipeThreadLimit(recipe);
     }
 
     private static boolean resolveParallelized(boolean recipeValue, List<MachineModifier> modifiers) {

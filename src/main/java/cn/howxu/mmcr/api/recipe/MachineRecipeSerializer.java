@@ -16,7 +16,7 @@ import net.minecraft.world.item.crafting.RecipeSerializer;
 public final class MachineRecipeSerializer {
 
     public static final RecipeSerializer<MachineRecipe> INSTANCE = new RecipeSerializer<>(
-            MachineRecipe.CODEC,
+            MachineRecipe.DATAPACK_CODEC,
             StreamCodec.of(MachineRecipeSerializer::write, MachineRecipeSerializer::read)
     );
 

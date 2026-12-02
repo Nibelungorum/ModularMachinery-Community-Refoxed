@@ -58,8 +58,6 @@ public final class MachineRecipeJson {
         List<MachineRequirement> requirements = new ArrayList<>(
                 parseList(id, object, "requirements", MachineRequirement.CODEC, ops));
         Set<Identifier> hosts = new LinkedHashSet<>(parseList(id, object, "required_host_ids", Identifier.CODEC, ops));
-        int maxThreads = intField(id, object, "max_threads", false, 1);
-        if (maxThreads < 0) fail(id, "max_threads", "must be >= 0");
 
         for (int index = 0; index < requirements.size(); index++) {
             try {
@@ -81,7 +79,7 @@ public final class MachineRecipeJson {
             fail(id, "requirements", "invalid level requirement", exception);
         }
         return MachineRecipe.fromCanonical(id, recipePoolId, tickTime, requirements, outputs,
-                modifiers, intField(id, object, "priority", false, 0), maxThreads,
+                modifiers, intField(id, object, "priority", false, 0), 1,
                 boolField(id, object, "cancelIfPerTickFails", false),
                 boolField(id, object, "parallelized", false),
                 boolField(id, object, "allow_partial_outputs", false), hosts);
