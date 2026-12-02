@@ -1,6 +1,12 @@
 package cn.howxu.mmcr.internal.diagnostic;
 
 import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
+import cn.howxu.mmcr.api.capability.facet.AsyncPlanningFacet;
+import cn.howxu.mmcr.api.recipe.CraftingContext;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner.PreparedPlan;
+import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
 import cn.howxu.mmcr.internal.recipe.RecipeThread.StartResult;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import com.mojang.brigadier.CommandDispatcher;
@@ -11,6 +17,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 
 import java.util.Arrays;
+import java.util.List;
 
 /** Bounded server-thread measurement. Nothing is timed until an operator selects a controller.
  * @author HowXu {@literal <dev@howxu.cn>}
@@ -23,6 +30,11 @@ public final class MachinePerfCapture {
     private int ticks, tickerCalls, structureChecks, contexts, batches;
     private long candidateCount, units, minParallel = Long.MAX_VALUE, maxParallel;
     private long tickerNs, structureNs, contextNs, postNs, sharedBatchNs, flushNs;
+    private int installCalls, installs, captures, startFallbacks, tickFallbacks, finishFallbacks;
+    private long installNs, captureNs, planStartNs, poolOrderNs, inputItemsNs, indexedFilterNs;
+    private long snapshotPassNs, portsConsidered, descriptorsCaptured;
+    private CraftingContext programContext;
+    private final ProgramSnapshotStats snapshots = new ProgramSnapshotStats();
     private final int[] restartResults = new int[StartResult.values().length];
 
     private MachinePerfCapture(ServerLevel level, MachineControllerBlockEntity controller) {
@@ -72,6 +84,59 @@ public final class MachinePerfCapture {
         contexts++;
         candidateCount += candidates;
     }
+    public void contextParts(long start, long ordered, long inputs, long filtered) {
+        poolOrderNs += ordered - start;
+        inputItemsNs += inputs - ordered;
+        indexedFilterNs += filtered - inputs;
+    }
+
+    public void syncInstall(long start, boolean installed) {
+        installNs += System.nanoTime() - start;
+        installCalls++;
+        if (installed) installs++;
+    }
+
+    public void compilation(long start) { captureNs += System.nanoTime() - start; captures++; }
+
+    public PreparedPlan planStart(CraftingContext context, List<MachineRequirement> starts, long parallelism,
+                                  List<Integer> indexes) {
+        CraftingContext previous = programContext;
+        programContext = context;
+        long start = System.nanoTime();
+        try {
+            return context.planAsync(starts, parallelism, indexes);
+        } finally {
+            planStartNs += System.nanoTime() - start;
+            programContext = previous;
+        }
+    }
+
+    public static MachinePerfCapture forProgramContext(CraftingContext context) {
+        return active != null && active.recording && active.programContext == context ? active : null;
+    }
+
+    public AsyncCapabilitySnapshot snapshot(AsyncPlanningFacet facet) {
+        long start = System.nanoTime();
+        var result = facet.captureSnapshot();
+        snapshots.captured(result, System.nanoTime() - start);
+        return result;
+    }
+
+    public void snapshotPass(long start, int ports, int descriptors) {
+        snapshotPassNs += System.nanoTime() - start;
+        portsConsidered += ports;
+        descriptorsCaptured += descriptors;
+    }
+
+    public void stages(Stage start, Stage tick, Stage finish) {
+        snapshots.described(start);
+        snapshots.described(tick);
+        snapshots.described(finish);
+        startFallbacks += start.fallbackIndices().size();
+        tickFallbacks += tick.fallbackIndices().size();
+        finishFallbacks += finish.fallbackIndices().size();
+    }
+
     public void sharedBatch(long start) { sharedBatchNs += System.nanoTime() - start; }
     public void flush(long start) { flushNs += System.nanoTime() - start; }
     public void restart(StartResult result) { restartResults[result.ordinal()]++; }
@@ -95,6 +160,14 @@ public final class MachinePerfCapture {
                 maxParallel, contexts, candidateCount, Arrays.toString(StartResult.values()), Arrays.toString(restartResults),
                 structureChecks, tickerNs / 1000, structureNs / 1000, contextNs / 1000,
                 postNs / 1000, sharedBatchNs / 1000, flushNs / 1000);
+        MMCR.LOG.info("[machine-perf-detail] pos={} cumulativeTicks={} syncInstallCalls={} syncInstallAccepted={} syncInstallUs={} "
+                        + "captureCalls={} captureUs={} captureStartPlanUs={} snapshotPassUs={} portsConsidered={} capturedViews={} "
+                        + "fallbacks[start/tick/finish]={}/{}/{} "
+                        + "snapshots[reads/slots/us/descriptorRequests]={} contextPoolOrderUs={} contextInputItemsUs={} contextFilterUs={}",
+                controller.getBlockPos().toShortString(), ticks, installCalls, installs, installNs / 1000,
+                captures, captureNs / 1000, planStartNs / 1000, snapshotPassNs / 1000, portsConsidered, descriptorsCaptured,
+                startFallbacks, tickFallbacks, finishFallbacks,
+                snapshots, poolOrderNs / 1000, inputItemsNs / 1000, indexedFilterNs / 1000);
         if (ticks == 1200) active = null;
     }
 }

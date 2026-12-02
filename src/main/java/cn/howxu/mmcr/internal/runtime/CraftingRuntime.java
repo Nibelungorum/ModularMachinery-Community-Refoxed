@@ -285,6 +285,17 @@ public final class CraftingRuntime {
     }
 
     public @Nullable ProgramCompilation captureProgramCompilation() {
+        var capture = MachinePerfCapture.forController(controller);
+        if (capture == null) return captureProgramCompilation(null);
+        long start = System.nanoTime();
+        try {
+            return captureProgramCompilation(capture);
+        } finally {
+            capture.compilation(start);
+        }
+    }
+
+    private @Nullable ProgramCompilation captureProgramCompilation(@Nullable MachinePerfCapture capture) {
         if (!active() || errorPaused() || !versionsCurrent()) return null;
         ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
         installedBehavior = recipeBehavior(snapshot);
@@ -297,8 +308,10 @@ public final class CraftingRuntime {
         CraftingContext context = context(snapshot);
         List<MachineRequirement> tickRequirements = perTickRequirements();
         List<Integer> startIndexes = startInputIndexes(effectiveRequirements, prefetchFacets(List.of()));
-        AsyncRequirementPlanner.PreparedPlan preparedStart = context.planAsync(
-                startIndexes.stream().map(effectiveRequirements::get).toList(), parallelism(), startIndexes);
+        var starts = startIndexes.stream().map(effectiveRequirements::get).toList();
+        AsyncRequirementPlanner.PreparedPlan preparedStart = capture == null
+                ? context.planAsync(starts, parallelism(), startIndexes)
+                : capture.planStart(context, starts, parallelism(), startIndexes);
         Stage start = new Stage(preparedStart.requirements(), preparedStart.initialMainThreadRequirements(),
                 effectiveRequirements.stream().map(ignored -> OutputPolicy.REQUIRE_FULL).toList());
         // Stage descriptions need resource identities, not independent reads of the same physical ports.
@@ -321,6 +334,7 @@ public final class CraftingRuntime {
                 : CraftingContext.prepareCompiledStage(installedFinishRequirements, parallelism(), List.of(),
                         outputPolicies(installedFinishRequirements));
         StructureClaimRegistry.ResourceDomain domain = controller.resourceDomain();
+        if (capture != null) capture.stages(start, tick, finish);
         VersionStamp versions = new VersionStamp(catalogVersion(activeRecipe.getRecipe().recipePoolId()),
                 structureVersion, capabilityVersion, activeRecipe.effectiveExecutionRevision(),
                 domain == null ? 0L : domain.id(), domain == null ? 0L : domain.generation());

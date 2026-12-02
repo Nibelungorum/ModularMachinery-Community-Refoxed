@@ -28,6 +28,7 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
 import cn.howxu.mmcr.internal.capability.BuiltinCapabilityDefinitions;
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
@@ -161,6 +162,8 @@ public final class CraftingContext {
     }
 
     public List<AsyncRequirementPlanner.Capability> captureAsyncCapabilities(@Nullable Set<ResourceLocation> capabilityIds) {
+        var capture = MachinePerfCapture.forProgramContext(this);
+        long start = capture == null ? 0 : System.nanoTime();
         List<AsyncRequirementPlanner.Capability> asyncCapabilities = new ArrayList<>();
         Map<Object, AsyncCapabilitySnapshot> snapshots = new IdentityHashMap<>();
         boolean chemicalFallback = (capabilityIds == null || capabilityIds.contains(MekanismRecipeTypes.CHEMICAL))
@@ -180,12 +183,14 @@ public final class CraftingContext {
             AsyncPlanningFacet facet = capability.facet(AsyncPlanningFacet.class).orElse(null);
             if (facet == null) continue;
             AsyncCapabilitySnapshot snapshot = snapshots.computeIfAbsent(facet.planningIdentity(),
-                    ignored -> facet.captureSnapshot());
+                    ignored -> capture == null ? facet.captureSnapshot() : capture.snapshot(facet));
             AsyncCapabilityPlanner planner = facet.workerPlanner();
             asyncCapabilities.add(new AsyncRequirementPlanner.Capability(planner, snapshot,
                     capability.directions().values(), index));
         }
-        return List.copyOf(asyncCapabilities);
+        var result = List.copyOf(asyncCapabilities);
+        if (capture != null) capture.snapshotPass(start, capabilities.size(), result.size());
+        return result;
     }
 
     public static AsyncRequirementPlanner.PreparedPlan prepareAsyncPlan(List<MachineRequirement> requirements,

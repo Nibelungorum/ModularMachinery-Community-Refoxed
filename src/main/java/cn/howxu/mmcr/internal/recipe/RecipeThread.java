@@ -501,8 +501,11 @@ public abstract class RecipeThread {
             requestProgramCompilation(level);
             return;
         }
+        var capture = MachinePerfCapture.forController(controller);
+        long start = capture == null ? 0 : System.nanoTime();
         InstalledRecipeProgram execution = runtime.ensureInstalledProgram();
-        if (execution != null) coordinator.install(execution, coordinator.controllerPermit(controller.getBlockPos()));
+        boolean accepted = execution != null && coordinator.install(execution, coordinator.controllerPermit(controller.getBlockPos()));
+        if (capture != null) capture.syncInstall(start, accepted);
     }
 
     private void requestProgramCompilation(ServerLevel level) {

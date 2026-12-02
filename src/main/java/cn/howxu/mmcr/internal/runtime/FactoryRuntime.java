@@ -1385,10 +1385,13 @@ public final class FactoryRuntime {
         }
         List<MachineRecipe> candidateSnapshot = candidatesForPool(nonNullCandidates(candidates), recipePoolId);
         List<MachineRecipe> ordered = orderedCandidates(candidateSnapshot, catalog);
+        long orderedAt = capture == null ? 0 : System.nanoTime();
         Set<Item> inputItems = currentInputItems();
+        long inputsAt = capture == null ? 0 : System.nanoTime();
         if (inputItems != null && candidatesBelongToCatalog(candidateSnapshot, catalog)) {
             ordered = filterIndexedCandidates(ordered, catalog, inputItems);
         }
+        if (capture != null) capture.contextParts(start, orderedAt, inputsAt, System.nanoTime());
         var context = new FactorySearchContext(snapshot, ordered, controller.componentRuntime().capabilitySnapshot(),
                 controller.componentRuntime().modifierList(), catalog.version(),
                 controller.resourceAvailabilityEpoch(), maxParallelism, gameTime);
