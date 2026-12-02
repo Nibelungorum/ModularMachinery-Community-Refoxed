@@ -30,14 +30,19 @@ public final class EffectiveRecipeResolver {
                 ? Math.max(1L, snapshot.maxParallelism())
                 : 1L;
         int factoryThreads = Math.max(1, snapshot.factory().laneLimit());
-        int sourceRecipeThreads = recipe.maxThreads() <= 0 ? Integer.MAX_VALUE : recipe.maxThreads();
-        int recipeThreads = boundedInt(MachineModifier.apply(effectiveModifiers, ModifierTarget.RECIPE_THREADS,
-                sourceRecipeThreads, false), 1, Integer.MAX_VALUE);
+        int recipeThreads = recipeThreadLimit(recipe, effectiveModifiers);
 
         return new EffectiveRecipe(recipe, recipe.runtimeRequirements(recipeModifiers),
                 recipe.runtimeMachineOutputs(recipeModifiers), duration, parallelism, factoryThreads, recipeThreads,
                 parallelized, snapshot.structure().version(), snapshot.capabilityVersion(), snapshot.modifierVersion(),
                 snapshot.stateVersion());
+    }
+
+    /** Admission does not need scaled requirements, outputs, or a controller presentation snapshot. */
+    public static int recipeThreadLimit(MachineRecipe recipe, List<MachineModifier> modifiers) {
+        int source = recipe.maxThreads() <= 0 ? Integer.MAX_VALUE : recipe.maxThreads();
+        return boundedInt(MachineModifier.apply(modifiers, ModifierTarget.RECIPE_THREADS, source, false),
+                1, Integer.MAX_VALUE);
     }
 
     private static boolean resolveParallelized(boolean recipeValue, List<MachineModifier> modifiers) {

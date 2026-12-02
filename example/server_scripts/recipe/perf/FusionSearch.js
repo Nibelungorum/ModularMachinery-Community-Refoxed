@@ -16,7 +16,7 @@ ServerEvents.recipes(event => {
             level: 'mmcr_kubejs:perf_fusion_coil_' + tier })
         requirements.push({ type: 'minecraft:item', io: 'output', stack: { id: 'minecraft:' + output, count: 1 } })
         event.custom({ type: 'mmcr:machine_recipe', recipe_pool: pool, tick_time: 20,
-            parallelized: true, max_threads: 65535, requirements: requirements }).id(pool + '/' + id)
+            parallelized: true, requirements: requirements }).id(pool + '/' + id)
     }
 
     // On iron coils only this recipe runs. AE2 processing pattern: one of EACH material -> one echo shard.

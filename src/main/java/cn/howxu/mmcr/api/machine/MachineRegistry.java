@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class MachineRegistry {
 
@@ -15,6 +16,12 @@ public final class MachineRegistry {
     private static volatile Map<ResourceLocation, List<CompiledMachinePattern>> COMPILED = Map.of();
     private static volatile Map<ResourceLocation, Machine> EFFECTIVE_MACHINES = Map.of();
     private static volatile Map<ResourceLocation, List<ResourceLocation>> CLIENT_RECIPE_POOLS = Map.of();
+
+    private static final AtomicLong POOL_MAPPING_VERSION = new AtomicLong();
+
+    public static long recipePoolMappingVersion() { return POOL_MAPPING_VERSION.get(); }
+
+    static void invalidateRecipePoolMappings() { POOL_MAPPING_VERSION.incrementAndGet(); }
 
     private MachineRegistry() {
     }
@@ -64,12 +71,14 @@ public final class MachineRegistry {
             Map<ResourceLocation, List<ResourceLocation>> copy = new LinkedHashMap<>();
             recipePools.forEach((id, pools) -> copy.put(id, List.copyOf(pools)));
             CLIENT_RECIPE_POOLS = Map.copyOf(copy);
+            invalidateRecipePoolMappings();
         }
     }
 
     public static void clearClientRecipePools() {
         synchronized (RuntimeContentVersion.lock()) {
             CLIENT_RECIPE_POOLS = Map.of();
+            invalidateRecipePoolMappings();
         }
     }
 
@@ -182,6 +191,7 @@ public final class MachineRegistry {
             COMPILED = Map.of();
             EFFECTIVE_MACHINES = Map.of();
             CLIENT_RECIPE_POOLS = Map.of();
+            invalidateRecipePoolMappings();
             BlockArrayCache.clearForTesting();
         }
     }

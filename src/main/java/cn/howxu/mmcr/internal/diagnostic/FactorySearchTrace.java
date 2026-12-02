@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.diagnostic;
 
 import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.internal.runtime.ComponentRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.util.SaturatingLong;
 import com.mojang.brigadier.CommandDispatcher;
@@ -64,6 +65,17 @@ public final class FactorySearchTrace {
 
     public static FactorySearchTrace of(MachineControllerBlockEntity target) {
         return active != null && active.controller == target && active.level.getServer().isSameThread() ? active : null;
+    }
+
+    public static void called(MachineControllerBlockEntity target, FactoryTickerTimings.Method method) {
+        var trace = of(target);
+        if (trace != null) trace.tickerTimings.called(method);
+    }
+
+    public static void called(ComponentRuntime components, FactoryTickerTimings.Method method) {
+        var trace = active;
+        if (trace != null && trace.level.getServer().isSameThread() && trace.controller.componentRuntime() == components)
+            trace.tickerTimings.called(method);
     }
 
     public static FactoryTickerTimings tickerOf(MachineControllerBlockEntity target) {

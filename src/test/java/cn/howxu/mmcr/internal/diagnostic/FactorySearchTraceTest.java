@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.diagnostic;
 
 import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Group;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Method;
 import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Phase;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,8 @@ class FactorySearchTraceTest {
     void nestedAndRepeatedPhasesReconcileWithTheActualTicker() {
         var timings = new FactoryTickerTimings();
         timings.begin(true);
+        timings.add(Phase.WAIT_LIMITS_AND_SCHEDULE, 4);
+        timings.add(Phase.WAIT_CHECK, 8);
         timings.add(Phase.ACCOUNT_BEFORE, 5);
         timings.add(Phase.CAPABILITY_IDLE, 10);
         timings.add(Phase.FACTORY, 40);
@@ -25,11 +28,54 @@ class FactorySearchTraceTest {
         timings.finish(120, true);
 
         var idle = timings.summary(Group.IDLE_NO_SEARCH);
-        assertEquals(45, idle.ns[Phase.FACTORY.ordinal()]);
+        assertEquals(37, idle.ns[Phase.FACTORY.ordinal()]);
+        assertEquals(4, idle.ns[Phase.WAIT_CHECK.ordinal()]);
         assertEquals(2, idle.calls[Phase.FACTORY.ordinal()]);
         assertEquals(40, idle.ns[Phase.CONTROLLER_WORK.ordinal()]);
         assertEquals(5, idle.unclassified);
         assertEquals(idle.total, Arrays.stream(idle.ns).sum() + idle.unclassified);
+    }
+
+    @Test
+    void activeLaneBreakdownReconcilesWithoutClassifyingQuotaChecksAsSearch() {
+        var timings = new FactoryTickerTimings();
+        timings.begin(false);
+        timings.add(Phase.INSTALLED_GATE, 2);
+        for (int i = 0; i < 2; i++) {
+            timings.add(Phase.LANE_ACCOUNT_BEFORE, 1);
+            timings.add(Phase.LANE_EXECUTE, 4);
+            timings.add(Phase.LANE_ACCOUNT_AFTER, 1);
+        }
+        timings.add(Phase.ADMISSION_QUOTA_SCAN, 3);
+        timings.add(Phase.FACTORY, 20);
+        timings.add(Phase.CONTROLLER_WORK, 22);
+        timings.finish(25, false);
+
+        var active = timings.summary(Group.OTHER_NO_SEARCH);
+        assertEquals(2, active.calls[Phase.LANE_EXECUTE.ordinal()]);
+        assertEquals(3, active.ns[Phase.FACTORY.ordinal()]);
+        assertEquals(active.total, Arrays.stream(active.ns).sum() + active.unclassified);
+        assertEquals(0, timings.summary(Group.SEARCH).ticks);
+    }
+
+    @Test
+    void methodEntriesAreCountedPerInvocationAndAttributedOnlyWhenTheTickEnds() {
+        var timings = new FactoryTickerTimings();
+        timings.begin(true);
+        timings.called(Method.structureSnapshot);
+        timings.called(Method.structureSnapshot);
+        timings.search(); // The search starts after the calls.
+        timings.finish(15, true);
+        timings.called(Method.structureSnapshot); // Outside the measured ticker.
+        timings.begin(true);
+        timings.called(Method.structureSnapshot);
+        timings.called(Method.waitForBaseRetry); // A skipped no-op must still be in the idle denominator.
+        timings.add(Phase.FACTORY, 2);
+        timings.add(Phase.CONTROLLER_WORK, 3);
+        timings.finish(5, true);
+
+        assertEquals(2, timings.summary(Group.SEARCH).entries[Method.structureSnapshot.ordinal()]);
+        assertEquals(1, timings.summary(Group.IDLE_NO_SEARCH).entries[Method.structureSnapshot.ordinal()]);
     }
 
     @Test

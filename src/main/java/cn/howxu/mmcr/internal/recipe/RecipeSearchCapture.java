@@ -73,9 +73,9 @@ final class RecipeSearchCapture {
     private final List<MachineCapability> capabilities;
     private final ConditionCapture.Ports conditionPorts;
     private final @Nullable InputRoutingFacet routing;
-    private final @Nullable InputRoutingIndex routingIndex;
+    private static final Overlap NO_PAIR = new Overlap(Set.of(), false, false, false, Set.of());
+    private @Nullable InputRoutingIndex routingIndex;
     private final Set<Integer> routedSources;
-    private final boolean hasPrefetch;
     private final Map<Boolean, List<Scope>> scopeCache = new HashMap<>();
     private final Map<MatchingKey, List<Integer>> matchingCapabilities = new HashMap<>();
     private final Map<LiveKey, Boolean> liveMatches = new HashMap<>();
@@ -100,9 +100,7 @@ final class RecipeSearchCapture {
         conditionPorts = new ConditionCapture.Ports(this.capabilities, snapshots);
         resourcePorts = new ResourcePort[this.capabilities.size()];
         liveCapabilities = new boolean[this.capabilities.size()];
-        hasPrefetch = this.capabilities.stream().anyMatch(capability -> capability.facet(RecipeEnergyPrefetchFacet.class).isPresent());
         routing = capabilities.facets(InputRoutingFacet.class).stream().findFirst().orElse(null);
-        routingIndex = routing == null ? null : InputRoutingIndex.capture(routing);
         routedSources = routing == null ? Set.of() : routing.sources().stream()
                 .map(InputRoutingFacet.Source::capabilityIndex).collect(Collectors.toUnmodifiableSet());
     }
@@ -118,9 +116,11 @@ final class RecipeSearchCapture {
                                           long maximumParallelism, List<EffectiveRecipe> recipes, boolean routingOmitted) {
         var trace = FactorySearchTrace.preparing();
         Set<ResourceLocation> needed = new HashSet<>();
+        boolean hasEnergyInput = false;
         for (EffectiveRecipe recipe : recipes) {
             for (MachineRequirement declared : recipe.requirements()) {
                 var requirement = projections.computeIfAbsent(declared, MachineRequirement::searchProjection);
+                if (requirement instanceof EnergyRequirement && requirement.io().isInput()) hasEnergyInput = true;
                 if (!nativeHandlers.computeIfAbsent(requirement, RecipeSearchCapture::nativeHandler)) continue;
                 needed.addAll(requirement.type().capabilityIds());
                 if (!outputResources.containsKey(requirement)) {
@@ -132,6 +132,8 @@ final class RecipeSearchCapture {
                 }
             }
         }
+        boolean hasPrefetch = hasEnergyInput && capabilities.stream()
+                .anyMatch(capability -> capability.facet(RecipeEnergyPrefetchFacet.class).isPresent());
         try (var ignored = AsyncPlanningFacet.beginCaptureScope()) {
             for (int index = 0; index < capabilities.size(); index++) {
                 MachineCapability capability = capabilities.get(index);
@@ -169,6 +171,7 @@ final class RecipeSearchCapture {
             }
         }
         long candidateStart = trace == null ? 0 : System.nanoTime();
+        boolean single = recipes.size() == 1;
         List<Candidate> candidates = new ArrayList<>(recipes.size());
         for (EffectiveRecipe recipe : recipes) {
             MachineRecipe source = recipe.source();
@@ -188,6 +191,9 @@ final class RecipeSearchCapture {
                         .anyMatch(id -> RequirementPlanner.isMaterialInput(IOType.INPUT, id));
                 material |= materialRule;
                 if (materialRule && routingOmitted) { proof = RecipeSearchProof.Reason.INCOMPLETE_ROUTING; proofIndex = index; }
+                // A proof owns the entire candidate. Keep classifying material scopes (and omitted routing),
+                // but no worker will execute a later rule or compare a sibling in this search.
+                if (single && proof != null) continue;
                 if (requirement instanceof EnergyRequirement energy && energy.io() == RecipeModifier.IOType.INPUT
                         && hasPrefetch
                         && proof == null) { proof = RecipeSearchProof.Reason.LIVE_CAPABILITY; proofIndex = index; }
@@ -219,10 +225,13 @@ final class RecipeSearchCapture {
                         materialRule && declared.execution().recordsStartPayment() && declared.consumptionProbability() == 0F,
                         requirement instanceof ResourceSearch resource ? resource.missingScopeReason() : null));
             }
-            List<Scope> scopes = scopes(material);
+            boolean proofOnly = single && proof != null;
+            List<Scope> scopes = proofOnly ? inputs(material).stream().map(scope -> new Scope(scope, Set.of())).toList()
+                    : scopes(material);
+            if (proofOnly && trace != null) trace.count("singleCandidateProof", 1);
             candidates.add(new Candidate(source.id(), source.priority(), source.inputRequirementCount(),
                     Math.min(maximumParallelism, recipe.parallelismLimit()), staticFailure == null ? null : staticFailure.id(),
-                    rules, scopes, overlaps.computeIfAbsent(source, RecipeSearchCapture::overlap), proof, proofIndex));
+                    rules, scopes, single ? NO_PAIR : overlaps.computeIfAbsent(source, RecipeSearchCapture::overlap), proof, proofIndex));
         }
         if (trace != null) trace.timing("candidateRulesAndOverlapDescriptors", candidateStart);
         return new RecipeSearchSnapshot(new RecipeSearchSnapshot.Stamp(catalogVersion, runtime.structure().version(),
@@ -230,18 +239,19 @@ final class RecipeSearchCapture {
                 routing == null ? -1L : routing.revision(), runtime.maxParallelism(), runtime.factory().laneLimit()), pools, candidates);
     }
 
+    private List<InputScope> inputs(boolean material) {
+        return routing == null ? List.of(InputScope.legacy()) : routing.scopes(material);
+    }
+
     private List<Scope> scopes(boolean material) {
-        return scopeCache.computeIfAbsent(material, ignored -> {
-            List<InputScope> scopes = routing == null ? List.of(InputScope.legacy()) : routing.scopes(material);
-            return scopes.stream().map(scope -> {
-                Set<Integer> allowed = new HashSet<>();
-                if (routingIndex != null) {
-                    var predicate = routingIndex.allowed(scope);
-                    for (int index = 0; index < capabilities.size(); index++) if (predicate.test(index)) allowed.add(index);
-                }
-                return new Scope(scope, allowed);
-            }).toList();
-        });
+        return scopeCache.computeIfAbsent(material, ignored -> inputs(material).stream().map(scope -> {
+            if (routing == null || scope.kind() == InputScope.Kind.LEGACY) return new Scope(scope, Set.of());
+            if (routingIndex == null) routingIndex = InputRoutingIndex.capture(routing);
+            var predicate = routingIndex.allowed(scope);
+            Set<Integer> allowed = new HashSet<>();
+            for (int index = 0; index < capabilities.size(); index++) if (predicate.test(index)) allowed.add(index);
+            return new Scope(scope, allowed);
+        }).toList());
     }
 
     private List<Integer> matching(MachineRequirement requirement) {

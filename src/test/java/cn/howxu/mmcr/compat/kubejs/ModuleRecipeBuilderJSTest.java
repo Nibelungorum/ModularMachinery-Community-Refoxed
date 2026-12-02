@@ -141,7 +141,7 @@ class ModuleRecipeBuilderJSTest {
                 .createObject();
 
         assertThat(recipe.priority()).isEqualTo(7);
-        assertThat(recipe.maxThreads()).isEqualTo(3);
+        assertThat(recipe.maxThreads()).isOne();
         assertThat(recipe.requirements()).filteredOn(requirement -> requirement.io() == RecipeModifier.IOType.INPUT)
                 .hasSize(3);
         assertThat(recipe.requirements()).filteredOn(requirement -> requirement.io() == RecipeModifier.IOType.OUTPUT)
@@ -226,7 +226,7 @@ class ModuleRecipeBuilderJSTest {
         json.add("outputs", MachineOutput.CODEC.listOf().encodeStart(JsonOps.INSTANCE,
                 List.of(new MachineOutput.ItemOutput(output, 1F))).getOrThrow());
         json.addProperty("priority", 7);
-        json.addProperty("max_threads", 3);
+        json.addProperty("max_threads", 1);
         json.addProperty("parallelized", true);
         json.addProperty("cancelIfPerTickFails", true);
         json.addProperty("allow_partial_outputs", true);

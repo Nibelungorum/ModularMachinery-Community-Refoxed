@@ -255,6 +255,7 @@ class ComponentRuntimeTest {
         long version = runtime.capabilityVersion();
         assertThat(runtime.tickFacetsKnownAbsent()).isFalse();
         CraftingRuntime crafting = new CraftingRuntime(controller, runtime);
+        assertThat(crafting.idleTickKnownEmpty()).isFalse(); // Currently absent but can appear without a rebind.
         for (int index = 0; index < 10; index++) {
             assertThat(runtime.hasTickFacets()).isFalse();
             crafting.tickIdle();
@@ -279,6 +280,7 @@ class ComponentRuntimeTest {
         assertThat(runtime.hasTickFacets()).isFalse();
         assertThat(runtime.tickFacetsKnownAbsent()).isTrue();
         int reads = capability.tickFacetReads;
+        assertThat(crafting.idleTickKnownEmpty()).isTrue();
         crafting.tickIdle();
         assertThat(capability.tickFacetReads).isEqualTo(reads);
         assertThat(capability.plans).isEqualTo(1);
@@ -1491,6 +1493,10 @@ class ComponentRuntimeTest {
         assertThat(runtime.maxParallelism(machine)).isEqualTo(26L);
         assertThat(runtime.stateVersion()).isEqualTo(stateVersion);
         assertThat(runtime.capabilityVersion()).isEqualTo(capabilityVersion);
+
+        runtime.replaceComponents(List.of(component(second, "second")));
+        first.setCurrentParallelism(31);
+        assertThat(runtime.maxParallelism(machine)).isEqualTo(7L);
     }
 
     @Test

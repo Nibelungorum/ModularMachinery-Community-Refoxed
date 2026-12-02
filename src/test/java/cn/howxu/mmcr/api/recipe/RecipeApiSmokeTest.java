@@ -360,7 +360,7 @@ class RecipeApiSmokeTest {
                 .doesNotContain("getMachineId");
         assertThat(recipe.tickTime()).isEqualTo(50);
         assertThat(recipe.priority()).isEqualTo(3);
-        assertThat(recipe.maxThreads()).isEqualTo(2);
+        assertThat(recipe.maxThreads()).isOne();
         assertThat(recipe.doesCancelRecipeOnPerTickFailure()).isFalse();
         assertThat(recipe.requirements()).filteredOn(requirement -> requirement.io() == RecipeModifier.IOType.INPUT)
                 .hasSize(1);
@@ -388,7 +388,7 @@ class RecipeApiSmokeTest {
         var recipe = prepared.toMachineRecipe();
 
         assertThat(prepared.isParallelized()).isTrue();
-        assertThat(recipe.maxThreads()).isEqualTo(3);
+        assertThat(recipe.maxThreads()).isOne();
         assertThat(recipe.isParallelized()).isTrue();
     }
 

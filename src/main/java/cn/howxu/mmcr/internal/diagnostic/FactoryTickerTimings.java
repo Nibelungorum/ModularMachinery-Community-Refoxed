@@ -8,8 +8,10 @@ import java.util.Locale;
  */
 public final class FactoryTickerTimings {
     public enum Phase {
-        FLUSH_STRUCTURE, STRUCTURE_TICK, CONTROLLER_WORK, EXECUTION_SNAPSHOT(CONTROLLER_WORK),
+        FLUSH_STRUCTURE, STRUCTURE_TICK, CONTROLLER_WORK, DISPATCH_STRUCTURE(CONTROLLER_WORK),
         REDSTONE(CONTROLLER_WORK), CONTROLLER_FINISH(CONTROLLER_WORK), FACTORY(CONTROLLER_WORK),
+        WAIT_CHECK(FACTORY), WAIT_LIMITS_AND_SCHEDULE(WAIT_CHECK), FACTORY_PREPARE(FACTORY), SEARCH_CONTEXT(FACTORY), ASYNC_PREPARE(FACTORY),
+        FINISH_READY(FACTORY), INSTALLED_GATE(FACTORY), ADMISSION_QUOTA_SCAN(FACTORY), LANE_ACCOUNT_BEFORE(FACTORY), LANE_EXECUTE(FACTORY), LANE_ACCOUNT_AFTER(FACTORY),
         ACCOUNT_BEFORE(FACTORY), CAPABILITY_IDLE(FACTORY), ACCOUNT_AFTER(FACTORY),
         SNAPSHOT_PUBLISH, STATE_PUBLISH, PERSISTENCE;
 
@@ -18,8 +20,18 @@ public final class FactoryTickerTimings {
         Phase(Phase parent) { this.parent = parent; }
     }
 
+    // Names match actual method entries; unlike phases these counts intentionally include nested calls.
+    public enum Method {
+        structureSnapshot, buildStructureSnapshot, checkControllerOrientation, resolveRecipePools, executionSnapshot, buildCurrentSnapshot, currentRecipePoolId, recipesForMachine,
+        maxParallelism, hasTickFacets, effectiveFactoryThreadLimit, factorySchedulerThreadCount,
+        ensureBaseLane, setLaneLimit, hostedLanesCurrent, refreshLaneSchedules, refreshLaneSchedule,
+        refreshLaneAccounting, waitForBaseRetry, hasTickBehavior, hasActiveOperation, discreteRuntimeStateChanged, checkFactoryBroadcastState
+    }
+
     enum Group { IDLE_NO_SEARCH, SEARCH, OTHER_NO_SEARCH }
     private static final Phase[] PHASES = Phase.values();
+    private static final Method[] METHODS = Method.values();
+    private final int[] entries = new int[METHODS.length];
     private final long[] exclusive = new long[PHASES.length];
     private final int[] calls = new int[PHASES.length];
     private final Summary[] groups = {new Summary(), new Summary(), new Summary()};
@@ -28,14 +40,23 @@ public final class FactoryTickerTimings {
     void begin(boolean idle) {
         Arrays.fill(exclusive, 0L);
         Arrays.fill(calls, 0);
+        Arrays.fill(entries, 0);
         recording = true;
         startedIdle = idle;
         searched = false;
     }
 
+    void called(Method method) { if (recording) entries[method.ordinal()]++; }
+
     boolean recording() { return recording; }
     public void search() { if (recording) searched = true; }
-    public void elapsed(Phase phase, long from) { add(phase, System.nanoTime() - from); }
+    public void elapsed(Phase phase, long from) { lap(phase, from); }
+
+    public long lap(Phase phase, long from) {
+        long now = System.nanoTime();
+        add(phase, now - from);
+        return now;
+    }
 
     void add(Phase phase, long ns) {
         calls[phase.ordinal()]++;
@@ -45,8 +66,9 @@ public final class FactoryTickerTimings {
 
     void finish(long totalNs, boolean endedIdle) {
         recording = false;
-        // A factory idle tick actually ran; active/non-factory ticks do not dilute the baseline.
-        Group group = searched ? Group.SEARCH : startedIdle && endedIdle && calls[Phase.CAPABILITY_IDLE.ordinal()] > 0
+        // Include both ordinary idle execution and a proven no-work retry wait in the same baseline.
+        boolean factoryIdle = calls[Phase.CAPABILITY_IDLE.ordinal()] > 0 || entries[Method.waitForBaseRetry.ordinal()] > 0;
+        Group group = searched ? Group.SEARCH : startedIdle && endedIdle && factoryIdle
                 ? Group.IDLE_NO_SEARCH : Group.OTHER_NO_SEARCH;
         Summary summary = summary(group);
         summary.ticks++;
@@ -60,12 +82,14 @@ public final class FactoryTickerTimings {
             remaining -= exclusive[i];
         }
         summary.unclassified += remaining;
+        for (int i = 0; i < entries.length; i++) summary.entries[i] += entries[i];
     }
 
     Summary summary(Group group) { return groups[group.ordinal()]; }
 
     static final class Summary {
         long ticks, total, max, unclassified;
+        final long[] entries = new long[METHODS.length];
         final long[] calls = new long[PHASES.length], ns = new long[PHASES.length];
 
         private String row(long count, long time) {
@@ -79,7 +103,13 @@ public final class FactoryTickerTimings {
                 int i = phase.ordinal();
                 if (calls[i] > 0) out.append(' ').append(phase).append('=').append(row(calls[i], ns[i]));
             }
-            return out.append(" unclassified=").append(row(ticks, unclassified)).toString();
+            out.append(" unclassified=").append(row(ticks, unclassified)).append(" functions[count/perTick]=");
+            Arrays.stream(METHODS).filter(m -> entries[m.ordinal()] != 0
+                            || m == Method.buildStructureSnapshot && entries[Method.structureSnapshot.ordinal()] != 0)
+                    .sorted((a, b) -> Long.compare(entries[b.ordinal()], entries[a.ordinal()]))
+                    .forEach(m -> out.append(m).append(':').append(entries[m.ordinal()]).append('/')
+                            .append(String.format(Locale.ROOT, "%.2f", (double) entries[m.ordinal()] / ticks)).append(' '));
+            return out.toString();
         }
     }
 

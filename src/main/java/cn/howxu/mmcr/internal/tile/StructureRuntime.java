@@ -1,6 +1,8 @@
 package cn.howxu.mmcr.internal.tile;
 
 import cn.howxu.mmcr.api.machine.BlockArray;
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Method;
 import cn.howxu.mmcr.api.machine.CompiledMachinePattern;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.PortRequirementSpec;
@@ -103,12 +105,9 @@ public final class StructureRuntime {
     boolean shouldCheck(long gameTime) {
         if (dirty || !formed && nextCheckTick < 0L) return true;
         checkCounter++;
-        if (scan != null && gameTime >= nextCheckTick) return true;
-        if (formed && gameTime >= nextCheckTick) {
-            checkReason = CheckReason.SAFETY_CHECK;
-            return true;
-        }
-        return gameTime >= nextCheckTick;
+        if (gameTime < nextCheckTick) return false;
+        if (formed && scan == null) checkReason = CheckReason.SAFETY_CHECK;
+        return true;
     }
 
     public void onChunkStateChanged(ServerLevel level, BlockPos controllerPos) {
@@ -195,7 +194,9 @@ public final class StructureRuntime {
     }
 
     public StructureSnapshot snapshot() {
+        FactorySearchTrace.called(controller, Method.structureSnapshot);
         if (cachedSnapshot != null && cachedSnapshotEpoch == stateEpoch) return cachedSnapshot;
+        FactorySearchTrace.called(controller, Method.buildStructureSnapshot);
         cachedSnapshot = new StructureSnapshot(machine, foundMachine, foundPattern, foundCompiledPattern, controllerFacing,
                 matchedRollFacing, matchedStructureStage, formed, version, lastStructureError,
                 mismatchDiagnostic, formationFailure, dirty, structureAreaLoaded, criticalChunks);

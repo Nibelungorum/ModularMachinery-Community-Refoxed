@@ -62,7 +62,9 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RedstoneTorchBlock;
 import cn.howxu.mmcr.internal.storage.LongItemStorage;
 import net.neoforged.neoforge.event.entity.player.PlayerContainerEvent;
 
@@ -297,9 +299,13 @@ public class ControllerTickGameTest {
                                 && screenTextPackets(observer) == pausedPackets,
                         "redstone pause skips hooks and does not resend unchanged text");
 
-                helper.setBlock(controllerBlockPos.below(), Blocks.AIR.defaultBlockState());
+                // Changing LIT in place with no neighbor updates must be visible in this same game tick.
+                BlockPos torch = controllerPos.below();
+                level.setBlock(torch, level.getBlockState(torch).setValue(RedstoneTorchBlock.LIT, false),
+                        Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
                 controller.serverTick();
-                helper.assertTrue(!controller.isRedstonePaused(), "removing redstone resumes the recipe machine");
+                helper.assertTrue(!controller.isRedstonePaused(), "unnotified signal change resumes the recipe machine");
+                helper.setBlock(controllerBlockPos.below(), Blocks.AIR.defaultBlockState());
 
                 ControllerSyncEvents.onMenuClose(new PlayerContainerEvent.Close(observer, observer.containerMenu));
                 observer.containerMenu = observer.inventoryMenu;
