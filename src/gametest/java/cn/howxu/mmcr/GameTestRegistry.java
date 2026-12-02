@@ -167,6 +167,9 @@ public final class GameTestRegistry {
             register(event, "structure_material_mekanism_bucket", 20, StructureMaterialGameTest::mekanismFluidUsesItsRegisteredBucket);
             register(event, "startup_mekanism_registry_references", 20,
                     StartupRegistryReferenceGameTest::mekanismExampleResolvesRegisteredContent);
+            if (ModList.get().isLoaded("appmek") && ModList.get().isLoaded("appflux")) {
+                register(event, "perf_chemical_factory_example", 20, StartupRegistryReferenceGameTest::chemicalPerfExample);
+            }
             register(event, "input_isolation_chemical_shared_heat", 20, InputIsolationGameTest::chemicalIsolationStillSharesHeatAndEnergy);
         }
         if (ModList.get().isLoaded("kubejs")) {
@@ -912,6 +915,7 @@ public final class GameTestRegistry {
                     || name.equals("mmcr:wrench_dismantling_sound")
                     || name.equals("mmcr:spectator_menu_opening")
                     || name.equals("mmcr:spectator_controller_ui_metadata")
+                    || name.equals("mmcr:perf_chemical_factory_example")
                     || name.equals("mmcr:startup_mekanism_registry_references")
                     || name.equals("mmcr:startup_kubejs_registry_references")
                     || name.equals("mmcr:block_array_match")

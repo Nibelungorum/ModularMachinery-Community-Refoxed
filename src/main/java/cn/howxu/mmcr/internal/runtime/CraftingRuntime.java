@@ -26,6 +26,7 @@ import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.InputScope;
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.recipe.IntegrationTypeHelper;
@@ -2022,6 +2023,8 @@ public final class CraftingRuntime {
         if (activeRecipe != null) activeRecipe.applyTickGrant(true, true, currentGameTime());
         releaseActivePrefetches(true);
         if (activeRecipe != completingRecipe || ledger != payment) return status;
+        var capture = MachinePerfCapture.forController(controller);
+        if (capture != null && completingRecipe != null) capture.finished(completingRecipe.getParallelism());
         activeRecipe = null;
         setActiveInputScope(null);
         startPlan = null;

@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.internal.event;
 
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionCoordinator;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionRefreshQueue;
 import cn.howxu.mmcr.internal.multiblock.NetworkInterfaceBindingCoordinator;
@@ -28,6 +29,7 @@ public final class LevelTickFireEvents {
 
     public static void onLevelPreTick(LevelTickEvent.Pre event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            MachinePerfCapture.beginTick(level);
             SharedIoCoordinator.get(level).beginExecutionRound(level.getGameTime(),
                     level.tickRateManager().runsNormally());
         }
@@ -40,7 +42,10 @@ public final class LevelTickFireEvents {
     }
 
     public static void completeLevelTick(ServerLevel level) {
+        var capture = MachinePerfCapture.forLevel(level);
+        long start = capture == null ? 0 : System.nanoTime();
         IOPortBlockEntity.flushStorageChanges(level);
+        if (capture != null) capture.flush(start);
         ModuleConnectionCoordinator.tick(level);
         SharedIoCoordinator sharedIo = SharedIoCoordinator.get(level);
         MachineAsyncCoordinator async = MachineAsyncCoordinator.get(level);
@@ -48,16 +53,21 @@ public final class LevelTickFireEvents {
         long gameTime = level.getGameTime();
         sharedIo.beginLevelTick(gameTime);
         async.beginLevelTick(gameTime);
+        long sharedStart = capture == null ? 0 : System.nanoTime();
         MachineControllerBlockEntity.runWithBatchedAsyncRuntimeState(level, () -> {
             async.completeTick(() -> sharedIo.resolvePost(level));
             sharedIo.resolvePost(level);
             async.completeTick(() -> sharedIo.resolvePost(level));
         });
+        if (capture != null) capture.sharedBatch(sharedStart);
+        long flushStart = capture == null ? 0 : System.nanoTime();
         IOPortBlockEntity.flushStorageChanges(level);
+        if (capture != null) capture.flush(flushStart);
         AE2Bridge.get().dispatchHostedPatterns(level);
         async.pumpReceiptDrains();
         StatusBlockCoordinator.get(level).tick(level);
         if (level.getServer() != null) NetworkInterfaceBindingCoordinator.heartbeat(level);
+        if (capture != null) capture.endTick(start);
     }
 
     public static void onServerTick(ServerTickEvent.Post event) {
@@ -67,6 +77,7 @@ public final class LevelTickFireEvents {
 
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            MachinePerfCapture.discard(level);
             MachineAsyncCoordinator.discard(level);
             SharedIoCoordinator.discard(level);
             StatusBlockCoordinator.discard(level);

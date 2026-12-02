@@ -125,6 +125,9 @@
   "block.mmcr.upgrade_bus_ultimate": "Ultimate Upgrade Bus",
 
   "command.mmcr.build.default": "(Default)",
+  "command.mmcr.perf.not_controller": "Select a loaded machine controller.",
+  "command.mmcr.perf.busy": "A machine capture is already running.",
+  "command.mmcr.perf.started": "Capturing controller %s for 1200 level ticks. Look for [machine-perf] in debug.log.",
   "command.mmcr.build.no_machine": "§4[DEBUG]§r No machine %s registered. Use /mmcr reload or check KubeJS bindings.",
   "command.mmcr.build.accepted": "MMCR build task accepted for %s blocks at %s%s",
   "command.mmcr.export.controller_outside": "§4[DEBUG]§r Selected region does not contain the controller.",

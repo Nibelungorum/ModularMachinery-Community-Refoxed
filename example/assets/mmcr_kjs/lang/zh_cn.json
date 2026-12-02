@@ -1,4 +1,8 @@
 {
+    "machine.mmcr_kubejs.perf_chemical_1t": "1t ME 化学品性能测试",
+    "recipe_pool.mmcr_kubejs.perf_chemical_1t": "1t ME 化学品性能测试",
+    "block.mmcr.perf_chemical_1t_controller": "1t ME 化学品性能测试控制器",
+    "item.mmcr.perf_chemical_1t_controller": "1t ME 化学品性能测试控制器",
     "machine.mmcr_kubejs.mekanism_registry_demo": "Mekanism 注册示例",
     "recipe_pool.mmcr_kubejs.mekanism_registry_demo": "Mekanism 注册示例",
     "block.mmcr.mekanism_registry_demo_controller": "Mekanism 注册示例控制器",

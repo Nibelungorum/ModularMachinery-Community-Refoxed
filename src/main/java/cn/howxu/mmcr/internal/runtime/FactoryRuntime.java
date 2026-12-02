@@ -24,6 +24,7 @@ import cn.howxu.mmcr.internal.recipe.EffectiveRecipeSet;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchContinuation;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchProof;
 import cn.howxu.mmcr.internal.recipe.RecipeThread;
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
 import cn.howxu.mmcr.internal.recipe.RecipeThread.StartResult;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchContextKey;
 import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
@@ -1363,6 +1364,8 @@ public final class FactoryRuntime {
     public FactorySearchContext createSearchContext(ControllerRuntimeSnapshot snapshot,
                                                     List<MachineRecipe> candidates,
                                                      long maxParallelism, long gameTime) {
+        var capture = MachinePerfCapture.forController(controller);
+        long start = capture == null ? 0 : System.nanoTime();
         MachineRecipeCatalog catalog = RecipeRegistry.catalogForPool(controller.currentRecipePoolId());
         ResourceLocation recipePoolId = controller.currentRecipePoolId();
         if (!Objects.equals(cachedCandidateRecipePoolId, recipePoolId)) {
@@ -1375,9 +1378,11 @@ public final class FactoryRuntime {
         if (inputItems != null && candidatesBelongToCatalog(candidateSnapshot, catalog)) {
             ordered = filterIndexedCandidates(ordered, catalog, inputItems);
         }
-        return new FactorySearchContext(snapshot, ordered, controller.componentRuntime().capabilitySnapshot(),
+        var context = new FactorySearchContext(snapshot, ordered, controller.componentRuntime().capabilitySnapshot(),
                 controller.componentRuntime().modifierList(), catalog.version(),
                 controller.resourceAvailabilityEpoch(), maxParallelism, gameTime);
+        if (capture != null) capture.context(start, candidates == null ? 0 : candidates.size());
+        return context;
     }
 
     private static List<MachineRecipe> nonNullCandidates(List<MachineRecipe> candidates) {

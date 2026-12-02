@@ -1,4 +1,8 @@
 {
+    "machine.mmcr_kubejs.perf_chemical_1t": "1t ME Chemical Benchmark",
+    "recipe_pool.mmcr_kubejs.perf_chemical_1t": "1t ME Chemical Benchmark",
+    "block.mmcr.perf_chemical_1t_controller": "1t ME Chemical Benchmark Controller",
+    "item.mmcr.perf_chemical_1t_controller": "1t ME Chemical Benchmark Controller",
     "machine.mmcr_kubejs.mekanism_registry_demo": "Mekanism Registry Demo",
     "recipe_pool.mmcr_kubejs.mekanism_registry_demo": "Mekanism Registry Demo",
     "block.mmcr.mekanism_registry_demo_controller": "Mekanism Registry Demo Controller",

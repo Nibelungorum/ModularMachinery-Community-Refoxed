@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.internal.recipe;
 
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+
 import java.util.function.BooleanSupplier;
 
 import cn.howxu.mmcr.MMCR;
@@ -1523,6 +1525,8 @@ public abstract class RecipeThread {
     protected void onSearchScheduleChanged() { }
 
     public final void reportLastRecipeStartResult(StartResult result) {
+        var capture = MachinePerfCapture.forController(controller);
+        if (capture != null) capture.restart(result);
         if (result == StartResult.FAILED || result == StartResult.NO_MATCH) requestFullSearch();
         if (result == StartResult.STARTED) clearFullSearchRequest();
         onLastRecipeStartResult(result);

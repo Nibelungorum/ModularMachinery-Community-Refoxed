@@ -83,6 +83,18 @@ public final class StartupRegistryReferenceGameTest {
         helper.succeed();
     }
 
+    public static void chemicalPerfExample(GameTestHelper helper) {
+        var id = ResourceLocation.parse("mmcr_kubejs:perf_chemical_1t");
+        var machine = MachineStructureRegistry.toRuntimeMachine(MachineDefinitions.getRegistration(id),
+                MachineStructureRegistry.dynamicSnapshot().get(id));
+        var recipe = RecipeRegistry.getRecipe(id.withSuffix("/oxygen_to_hydrogen"));
+        helper.assertTrue(machine.hasFactory() && machine.factoryThreadLimit() == 1 && machine.parallelizable(),
+                "The example uses the same single-lane factory path as the profile");
+        helper.assertTrue(recipe != null && recipe.recipePoolId().equals(id) && recipe.isParallelized(),
+                "The parallel recipe is available in the example's own pool");
+        helper.succeed();
+    }
+
     public static void kubejsReferencesResolveAfterRegistryCallbacks(GameTestHelper helper) {
         assertLevel(helper, "mmcr_test:kubejs_reference_coil", "kubejs:mmcr_reference_coil");
         assertBinding(helper, "kubejs:mmcr_reference_upgrade", "mmcr_test:kubejs_reference_speed");

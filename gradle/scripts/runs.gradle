@@ -106,6 +106,7 @@ def prepareRegistryReferenceGameTestScripts = tasks.register('prepareRegistryRef
         include 'startup_scripts/mekanism/Registry_References.js'
         include 'server_scripts/structure/mekanism/Registry_References.js'
         include 'server_scripts/recipe/mekanism/Registry_References.js'
+        include '**/perf/Chemical1t.js'
     }
     from('src/gametest/kubejs')
     into layout.projectDirectory.dir('run/gameTestServer/kubejs')

@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.internal.tile;
 
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+
 
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
@@ -1934,6 +1936,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return;
         }
         if (level instanceof ServerLevel serverLevel) {
+            var capture = MachinePerfCapture.forController(this);
+            long start = capture == null ? 0 : System.nanoTime();
             SharedIoCoordinator sharedIo = SharedIoCoordinator.get(serverLevel);
             sharedIo.markControllerEligible(this, serverLevel.getGameTime());
             ServerLevel previousTickingLevel = tickingLevel;
@@ -1946,6 +1950,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 }
             } finally {
                 tickingLevel = previousTickingLevel;
+                if (capture != null) capture.ticker(start);
             }
         }
     }
@@ -2306,12 +2311,15 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private void runStructureCheckPass() {
+        var capture = MachinePerfCapture.forController(this);
+        long start = capture == null ? 0 : System.nanoTime();
         runtime.setStructureCheckActive(true);
         try {
             checkStructurePass();
         } finally {
             runtime.setStructureCheckActive(false);
             publishRuntimeState();
+            if (capture != null) capture.structure(start);
         }
     }
 
