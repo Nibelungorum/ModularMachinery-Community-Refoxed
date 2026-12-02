@@ -118,7 +118,7 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
     @Override
     protected TextViewport scrollableTextViewport() {
         int bodyY = titleLabelY + DETAIL_LINE_SPACING;
-        return new TextViewport(10, bodyY, 160, 124 - bodyY + 1,
+        return new TextViewport(titleLabelX, bodyY, 160, 124 - bodyY + 1,
                 DETAIL_SCALE, DETAIL_LINE_SPACING);
     }
 
