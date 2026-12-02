@@ -20,6 +20,9 @@ import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
 import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Phase;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionStatus;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionCoordinator;
 import cn.howxu.mmcr.internal.runtime.ComponentRuntime;
@@ -121,13 +124,27 @@ public final class MachineControllerRuntime {
         if (controller.getBlockPos() != null && !controller.getBlockPos().equals(controllerPos)) {
             throw new IllegalArgumentException("Controller runtime position does not match the controller");
         }
+        var timings = FactorySearchTrace.tickerOf(controller);
         beginUpdateBatch();
         try {
+            long from = timings == null ? 0 : System.nanoTime();
             controller.flushPendingStructureChanges();
+            if (timings != null) {
+                timings.elapsed(Phase.FLUSH_STRUCTURE, from);
+                from = System.nanoTime();
+            }
             structure.tick(level, controllerPos);
-            controller.tickRuntimeWork(level, controllerPos);
+            if (timings != null) {
+                timings.elapsed(Phase.STRUCTURE_TICK, from);
+                from = System.nanoTime();
+            }
+            try {
+                controller.tickRuntimeWork(level, controllerPos);
+            } finally {
+                if (timings != null) timings.elapsed(Phase.CONTROLLER_WORK, from);
+            }
         } finally {
-            endUpdateBatch();
+            endUpdateBatch(timings);
         }
     }
 
@@ -349,13 +366,25 @@ public final class MachineControllerRuntime {
     }
 
     public void endUpdateBatch() {
+        endUpdateBatch(null);
+    }
+
+    private void endUpdateBatch(@Nullable FactoryTickerTimings timings) {
         if (snapshotBatchDepth <= 0) throw new IllegalStateException("No controller runtime update batch is active");
         if (--snapshotBatchDepth == 0) {
+            long from = timings == null ? 0 : System.nanoTime();
             try {
                 publishSnapshot();
+                if (timings != null) {
+                    timings.elapsed(Phase.SNAPSHOT_PUBLISH, from);
+                    from = System.nanoTime();
+                }
                 controller.publishRuntimeStateAfterSnapshotBatch();
+                if (timings != null) timings.elapsed(Phase.STATE_PUBLISH, from);
             } finally {
+                if (timings != null) from = System.nanoTime();
                 controller.flushRuntimePersistenceChanges();
+                if (timings != null) timings.elapsed(Phase.PERSISTENCE, from);
             }
         }
     }

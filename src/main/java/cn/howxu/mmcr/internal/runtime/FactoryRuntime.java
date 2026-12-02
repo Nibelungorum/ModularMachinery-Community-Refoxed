@@ -31,6 +31,7 @@ import cn.howxu.mmcr.internal.async.MainThreadStep;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
 import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Phase;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.util.IOType;
 import java.util.Collections;
@@ -413,6 +414,7 @@ public final class FactoryRuntime {
         long start = trace == null ? 0 : System.nanoTime();
         FactoryRecipeThread.SearchStartOutcome outcome = lane.searchAndStartRecipeDetailed(context, candidates, structureVersion);
         if (trace != null) {
+            trace.searchStarted();
             trace.count("syncSearch", 1);
             trace.count("syncCandidates", candidates.size());
             trace.count("syncResult." + outcome.startResult(), 1);
@@ -475,6 +477,8 @@ public final class FactoryRuntime {
             if (restart == StartResult.DEFERRED || restart == StartResult.CANCELLED) return false;
             if (lane.hasFullSearchPending()) {
                 searchAttemptsForTesting++;
+                var trace = FactorySearchTrace.of(controller);
+                if (trace != null) trace.searchStarted();
                 reserveStart(lane, lane.searchAndStartRecipe(context, List.of(), context.snapshot().structure().version()).ownsStart());
             }
             stopEmptyLanePrefetch(lane);
@@ -498,6 +502,7 @@ public final class FactoryRuntime {
         var trace = FactorySearchTrace.of(controller);
         long start = trace == null ? 0 : System.nanoTime();
         if (trace != null) {
+            trace.searchStarted();
             trace.count("asyncPrepare", 1);
             trace.count("restartBeforeSearch." + restart, 1);
             trace.count("asyncCandidates", candidates.size());
@@ -1732,10 +1737,19 @@ public final class FactoryRuntime {
         FactoryRecipeThread base = lanes.getFirst();
         LaneTickObservation before = acquireLaneTickObservation();
         try {
+            var timings = FactorySearchTrace.tickerOf(controller);
+            long from = timings == null ? 0 : System.nanoTime();
             refreshLaneAccounting(base);
+            if (timings != null) timings.elapsed(Phase.ACCOUNT_BEFORE, from);
             before.capture(base);
+            if (timings != null) from = System.nanoTime();
             CapabilityTickResult result = base.runtime().tickIdle();
+            if (timings != null) {
+                timings.elapsed(Phase.CAPABILITY_IDLE, from);
+                from = System.nanoTime();
+            }
             refreshLaneAccounting(base);
+            if (timings != null) timings.elapsed(Phase.ACCOUNT_AFTER, from);
             boolean changed = result.stateChanged() || !before.matches(base);
             if (changed) markLaneStateChanged();
             return currentTickResult(initialEpoch, changed);

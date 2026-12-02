@@ -1,14 +1,64 @@
 package cn.howxu.mmcr.internal.diagnostic;
 
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Group;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Phase;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /** @author HowXu {@literal <dev@howxu.cn>} */
 class FactorySearchTraceTest {
+    @Test
+    void nestedAndRepeatedPhasesReconcileWithTheActualTicker() {
+        var timings = new FactoryTickerTimings();
+        timings.begin(true);
+        timings.add(Phase.ACCOUNT_BEFORE, 5);
+        timings.add(Phase.CAPABILITY_IDLE, 10);
+        timings.add(Phase.FACTORY, 40);
+        timings.add(Phase.FACTORY, 20);
+        timings.add(Phase.CONTROLLER_WORK, 100);
+        timings.add(Phase.STRUCTURE_TICK, 15);
+        timings.finish(120, true);
+
+        var idle = timings.summary(Group.IDLE_NO_SEARCH);
+        assertEquals(45, idle.ns[Phase.FACTORY.ordinal()]);
+        assertEquals(2, idle.calls[Phase.FACTORY.ordinal()]);
+        assertEquals(40, idle.ns[Phase.CONTROLLER_WORK.ordinal()]);
+        assertEquals(5, idle.unclassified);
+        assertEquals(idle.total, Arrays.stream(idle.ns).sum() + idle.unclassified);
+    }
+
+    @Test
+    void lateSearchClassifiesTheWholeTickWithoutPollutingFollowingIdleTicks() {
+        var timings = new FactoryTickerTimings();
+        timings.begin(true);
+        timings.add(Phase.CAPABILITY_IDLE, 1);
+        timings.add(Phase.FACTORY, 5);
+        timings.add(Phase.CONTROLLER_WORK, 5);
+        timings.search();
+        timings.finish(6, true);
+        timings.search(); // A search outside the ticker is not part of the next real tick.
+        for (boolean initiallyIdle : new boolean[]{true, false, true}) {
+            timings.begin(initiallyIdle);
+            timings.add(Phase.CAPABILITY_IDLE, 2);
+            timings.add(Phase.FACTORY, 4);
+            timings.add(Phase.CONTROLLER_WORK, 4);
+            timings.finish(5, true);
+        }
+        timings.begin(true);
+        timings.finish(3, true); // No factory idle branch ran.
+        assertFalse(timings.recording());
+        assertEquals(6, timings.summary(Group.SEARCH).total);
+        assertEquals(2, timings.summary(Group.IDLE_NO_SEARCH).ticks);
+        assertEquals(10, timings.summary(Group.IDLE_NO_SEARCH).total);
+        assertEquals(4, timings.summary(Group.IDLE_NO_SEARCH).ns[Phase.CAPABILITY_IDLE.ordinal()]);
+        assertEquals(8, timings.summary(Group.OTHER_NO_SEARCH).total);
+    }
+
     @Test
     void preparationIsNotInheritedByWorkersOrRetainedBetweenControllers() {
         var trace = new FactorySearchTrace(null, null, "bulk");

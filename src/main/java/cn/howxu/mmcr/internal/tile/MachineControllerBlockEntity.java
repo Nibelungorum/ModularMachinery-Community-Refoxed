@@ -114,6 +114,7 @@ import cn.howxu.mmcr.internal.runtime.FactoryTickResult;
 import cn.howxu.mmcr.internal.runtime.JadeTextSnapshot;
 import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Phase;
 import cn.howxu.mmcr.internal.runtime.PatternStartReservation;
 import cn.howxu.mmcr.internal.runtime.PatternStartBatchReservation;
 import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier;
@@ -1970,7 +1971,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
         if (level instanceof ServerLevel serverLevel) {
             var trace = FactorySearchTrace.of(this);
-            long start = trace == null ? 0 : System.nanoTime();
+            long start = trace == null ? 0 : trace.beginTicker(runtime.factoryRuntime().activeLaneCount());
             SharedIoCoordinator sharedIo = SharedIoCoordinator.get(serverLevel);
             sharedIo.markControllerEligible(this, serverLevel.getGameTime());
             ServerLevel previousTickingLevel = tickingLevel;
@@ -1994,7 +1995,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
         if (level == null || level.isClientSide() || isRemoved()) {
             return;
         }
+        var timings = FactorySearchTrace.tickerOf(this);
+        long from = timings == null ? 0 : System.nanoTime();
         ControllerRuntimeSnapshot tickState = runtime.executionSnapshot();
+        if (timings != null) timings.elapsed(Phase.EXECUTION_SNAPSHOT, from);
         boolean structureStateChanged = runtime.structureStateChangedSincePublication();
         boolean tickMachine = hasTickBehavior(tickState.structure());
         boolean factoryController = !tickMachine && isFactoryController(tickState);
@@ -2008,7 +2012,9 @@ public class MachineControllerBlockEntity extends BlockEntity {
         try {
             if (!advanceBuildTask()) {
                 // 1.21+ exposes the old strong-power query through SignalGetter's direct signal helper.
+                if (timings != null) from = System.nanoTime();
                 boolean powered = level.getDirectSignalTo(directSignalPosition) > 0;
+                if (timings != null) timings.elapsed(Phase.REDSTONE, from);
                 if (powered) {
                     if (!redstonePaused) invalidateAsyncLifecycle(runtimeLevel);
                     redstonePaused = true;
@@ -2068,6 +2074,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             }
             applyControllerScreenText();
         } finally {
+            if (timings != null) from = System.nanoTime();
             if (hadActiveOperation && !hasActiveOperation()) runtime.clearOperationText();
             int finalFactoryActiveLaneCount = factoryTickResult == null
                     ? initialFactoryActiveLaneCount : factoryTickResult.activeLaneCount();
@@ -2084,6 +2091,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             }
             syncOpenControllerScreenText();
             runtime.acknowledgeTickStructureState();
+            if (timings != null) timings.elapsed(Phase.CONTROLLER_FINISH, from);
         }
     }
 
@@ -2134,7 +2142,16 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private @Nullable FactoryTickResult tickRecipeWork(ControllerRuntimeSnapshot tickState, boolean factoryController) {
-        if (factoryController) return tickFactoryRecipes();
+        if (factoryController) {
+            var timings = FactorySearchTrace.tickerOf(this);
+            if (timings == null) return tickFactoryRecipes();
+            long from = System.nanoTime();
+            try {
+                return tickFactoryRecipes();
+            } finally {
+                timings.elapsed(Phase.FACTORY, from);
+            }
+        }
         tickSingleActiveRecipe();
         return null;
     }

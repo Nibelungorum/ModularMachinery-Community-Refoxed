@@ -30,6 +30,7 @@ public final class FactorySearchTrace {
     private final Map<String, Long> events = new LinkedHashMap<>();
     private final Map<String, Measurement> phases = new LinkedHashMap<>();
     private Inventory largestInput;
+    private final FactoryTickerTimings tickerTimings = new FactoryTickerTimings();
 
     FactorySearchTrace(ServerLevel level, MachineControllerBlockEntity controller, String scenario) {
         this.level = level;
@@ -65,6 +66,18 @@ public final class FactorySearchTrace {
         return active != null && active.controller == target && active.level.getServer().isSameThread() ? active : null;
     }
 
+    public static FactoryTickerTimings tickerOf(MachineControllerBlockEntity target) {
+        var trace = of(target);
+        return trace != null && trace.tickerTimings.recording() ? trace.tickerTimings : null;
+    }
+
+    public long beginTicker(int activeLanes) {
+        tickerTimings.begin(activeLanes == 0);
+        return System.nanoTime();
+    }
+
+    public void searchStarted() { tickerTimings.search(); }
+
     public static void endTick(ServerLevel level) {
         if (active == null || active.level != level) return;
         active.ticks++;
@@ -90,7 +103,9 @@ public final class FactorySearchTrace {
         this.lanes = lanes;
         this.laneLimit = limit;
         this.activeLanes = activeLanes;
-        timing("controllerTick", from);
+        long elapsed = System.nanoTime() - from;
+        tickerTimings.finish(elapsed, activeLanes == 0);
+        sample("controllerTick", elapsed);
     }
 
     public void contextShape(long parallel, int types, int poolSize, int indexedSize) {
@@ -154,5 +169,7 @@ public final class FactorySearchTrace {
                 reason, scenario, level.dimension().location(), controller.getBlockPos().toShortString(), controller.currentRecipePoolId(),
                 controller.activeWorkMode(), activeLanes, lanes, laneLimit, parallelLimit, indexedTypes, poolSize, indexedSize, ticks, (System.nanoTime() - start) / 1_000_000, events, phases,
                 largestInput == null ? "not-observed" : largestInput);
+        if (!reason.equals("begin")) MMCR.LOG.info("[factory-ticker] {} pos={} exclusive[calls/totalUs/usPerGroupTick]={}",
+                reason, controller.getBlockPos().toShortString(), tickerTimings);
     }
 }
