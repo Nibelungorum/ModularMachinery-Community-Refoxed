@@ -24,6 +24,10 @@ import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.config.ServerConfig;
 import cn.howxu.mmcr.internal.capability.EnergyHatchCapability;
+import cn.howxu.mmcr.internal.capability.ItemBusCapability;
+import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
+import cn.howxu.mmcr.api.recipe.CraftingContext;
+import cn.howxu.mmcr.internal.storage.LongResourceStorage;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
@@ -539,6 +543,34 @@ class InstalledRecipeProgramTest {
     }
 
     @Test
+    void compilation_reads_item_contents_only_when_a_stage_needs_the_keys() {
+        var reads = new AtomicInteger();
+        var items = new LongResourceStorage<>(ItemResource.class, 1, 64L, ItemResource::isEmpty, null) {
+            @Override public ItemResource resource(int slot) {
+                reads.incrementAndGet();
+                return super.resource(slot);
+            }
+        };
+        items.setContents(0, ItemResource.of(Items.IRON_INGOT), 1L);
+        var context = new CraftingContext(new CapabilitySnapshot(List.of(new ItemBusCapability(items, IOType.INPUT))), List.of());
+        List<MachineRequirement> energy = List.of(new EnergyRequirement(7L));
+        var item = new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1,
+                ItemStack.EMPTY, 1F, List.of(), DataComponentPredicateSet.EMPTY, 1F);
+        reads.set(0);
+        var capture = new ProgramStartCapture(context);
+        var scalar = CraftingContext.describeStage(energy, 1L, capture, null);
+        assertThat(scalar.requirements()).hasSize(1);
+        assertThat(reads.get()).isZero();
+        var stage = CraftingContext.describeStage(List.of(item), 1L, capture, null);
+        int afterFirstRead = reads.get();
+        assertThat(CraftingContext.describeStage(List.of(item), 1L, capture, null)).isEqualTo(stage);
+        assertThat(reads.get()).isEqualTo(afterFirstRead);
+        assertThat(stage.requirements()).hasSize(1);
+        assertThat(stage.fallbackIndices()).isEmpty();
+        assertThat(reads.get()).isPositive();
+    }
+
+    @Test
     void restart_admits_the_current_single_recipe_maximum_for_increasing_and_decreasing_supply() {
         var energy = RuntimeTestFixtures.energyInput(new BlockPos(1, 0, 0));
         energy.getEnergyStorage().setAmount(21L);
@@ -560,6 +592,8 @@ class InstalledRecipeProgramTest {
             assertThat(runtime.active()).isFalse();
             assertThat(energy.getEnergyStorage().amount()).isZero();
         }
+        assertThat(runtime.startTopologyBuildsForTesting()).isOne();
+        assertThat(runtime.programCompileCountForTesting()).isEqualTo(3);
     }
 
     @ParameterizedTest

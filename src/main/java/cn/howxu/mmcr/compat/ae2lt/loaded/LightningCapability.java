@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.compat.ae2lt.loaded;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
+
 import cn.howxu.mmcr.compat.ae2lt.LightningResourceValues;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
@@ -39,7 +41,7 @@ import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 
 /** Internal ME-only lightning resource operations; deliberately exposes no adjacent transfer facet.
  * @author howxu <dev@howxu.cn> */
-public final class LightningCapability implements MachineCapability, ResourceFacet<LightningTier>, OperationFacet, FixedExecutionFacets {
+public final class LightningCapability implements FixedPlanningRoute, MachineCapability, ResourceFacet<LightningTier>, OperationFacet, FixedExecutionFacets {
     private final IOPortBlockEntity host;
     private final ResourceStorage<LightningTier> storage;
     private final IOType ioType;

@@ -636,7 +636,8 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                             BuiltinFailureReasons.MISSING_OUTPUT,
                             expectation.amount(requirement.ingredient().amount(), requestedParallelism));
                 }
-                OutputCapacity capacity = outputCapacity(matcher.exactHolder(), matchingPorts);
+                OutputCapacity capacity = outputCapacity(matcher.exactHolder(), matchingPorts,
+                        expectation.amount(requirement.ingredient().amount(), requestedParallelism));
                 maximum = expectation.maximum(requirement.ingredient().amount(), requestedParallelism,
                         capacity.amount(), allowPartialOutput);
                 if (maximum <= 0L) {
@@ -776,6 +777,7 @@ public final class LoadedMekanismBridge implements MekanismBridge {
 
         private long inputMaximum(ChemicalMatcher matcher, List<ChemicalPort> ports,
                                   long amount, long requested, boolean retained) {
+            long needed = retained ? amount : RequirementHandlerSupport.scaled(amount, requested);
             long available = 0L;
             for (ChemicalPort port : ports) {
                 ResourceStorage<ChemicalResource> storage = storage(port);
@@ -783,12 +785,13 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                 if (resource == null || resource.isEmpty() || !matcher.matches(resource.typeHolder())
                         || !port.chemicalTank().isCurrentValidForExtraction(AutomationType.INTERNAL)) continue;
                 available = RequirementHandlerSupport.saturatingAdd(available, storage.amount(0));
+                if (available >= needed) break;
             }
             if (retained) return available >= amount ? requested : 0L;
             return Math.min(requested, available / amount);
         }
 
-        private OutputCapacity outputCapacity(Holder<Chemical> holder, List<ChemicalPort> ports) {
+        private OutputCapacity outputCapacity(Holder<Chemical> holder, List<ChemicalPort> ports, long needed) {
             ChemicalResource resource = ChemicalResource.of(holder);
             long capacity = 0L;
             boolean rejected = false;
@@ -804,6 +807,7 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                 if (current != null && !current.isEmpty() && !current.equals(resource)) continue;
                 capacity = RequirementHandlerSupport.saturatingAdd(capacity,
                         Math.max(0L, tank.capacityAsLong(resource) - storage.amount(0)));
+                if (capacity >= needed) break;
             }
             return new OutputCapacity(capacity, rejected);
         }

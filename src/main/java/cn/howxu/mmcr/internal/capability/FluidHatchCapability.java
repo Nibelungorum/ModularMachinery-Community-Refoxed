@@ -48,7 +48,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class FluidHatchCapability implements MachineCapability, ResourceFacet<FluidResource>, TransferFacet,
+public final class FluidHatchCapability implements FixedPlanningRoute, MachineCapability, ResourceFacet<FluidResource>, TransferFacet,
         OperationFacet, PresentationFacet, SyncFacet {
     private final IOPortBlockEntity port;
     private final IOType ioType;

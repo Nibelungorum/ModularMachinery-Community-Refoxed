@@ -64,15 +64,18 @@ public final class LightningRequirementHandler implements RequirementHandler<Lig
         List<MachineCapability> ports = output
                 ? RequirementHandlerSupport.prioritizedOutputCapabilities(capabilities) : capabilities;
         boolean partial = output && context.outputPolicy() == OutputPolicy.ALLOW_PARTIAL;
+        long needed = output ? expectation.amount(requirement.amount(), requested)
+                : RequirementHandlerSupport.scaled(requirement.amount(), requested);
         long available = 0L;
         for (var capability : ports) {
+            if (available >= needed) break;
             var storage = storage(capability);
             if (storage == null) continue;
             if (output && storage instanceof OutputResourceStorage<LightningTier> dynamic) {
                 available = RequirementHandlerSupport.saturatingAdd(available, dynamic.outputCapacity(requirement.tier()));
                 continue;
             }
-            for (int slot = 0; slot < storage.size(); slot++) {
+            for (int slot = 0; available < needed && slot < storage.size(); slot++) {
                 var current = storage.resource(slot);
                 if (output ? current != null && current != requirement.tier() : current != requirement.tier()) continue;
                 long amount = output ? storage.isValid(slot, requirement.tier())

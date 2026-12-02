@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.compat.mekanism.loaded;
 
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
+
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -56,7 +58,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class ChemicalPortCapability implements LoadedMekanismBridge.ChemicalPort,
+public final class ChemicalPortCapability implements FixedPlanningRoute, LoadedMekanismBridge.ChemicalPort,
         ResourceFacet<ChemicalResource>, ChemicalViewFacet, TransferFacet, OperationFacet, PresentationFacet, SyncFacet {
     private static final CapabilityType TYPE = new CapabilityType(MekanismRecipeTypes.CHEMICAL);
 

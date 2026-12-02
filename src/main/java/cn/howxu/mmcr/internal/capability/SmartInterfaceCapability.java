@@ -31,7 +31,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class SmartInterfaceCapability implements MachineCapability, ValueFacet<FloatValueStorage>,
+public final class SmartInterfaceCapability implements FixedPlanningRoute, MachineCapability, ValueFacet<FloatValueStorage>,
         OperationFacet, PresentationFacet {
     private static final CapabilityType TYPE = new CapabilityType(MMCR.id("smart_interface"));
     private final FloatValueStorage storage;

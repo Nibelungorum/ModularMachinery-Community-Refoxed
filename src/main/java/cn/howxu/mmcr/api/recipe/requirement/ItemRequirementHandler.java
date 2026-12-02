@@ -165,7 +165,7 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
                     : RequirementHandlerSupport.blockedPlan(requirement, context, BuiltinFailureReasons.MISSING_INPUT,
                     Map.of("required", Long.toString(RequirementHandlerSupport.scaled(
                                     requirement.count(), requirement.consumeChance() <= 0F ? 1L : context.requestedParallelism())),
-                            "available", Long.toString(matchingItemAmount(requirement, capabilities))));
+                            "available", Long.toString(matchingItemAmount(requirement, capabilities, Long.MAX_VALUE))));
         }
         if (requirement.io() == RecipeModifier.IOType.INPUT && requirement.consumeChance() <= 0F) {
             return new RequirementPlan(context.requirementIndex(), maximum, List.of(), null);
@@ -200,7 +200,8 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
     private static long itemMaximum(ItemRequirement requirement, List<MachineCapability> capabilities,
                                     long requested, boolean allowPartialOutputs, OutputExpectation output) {
         if (requirement.io() == RecipeModifier.IOType.INPUT) {
-            long available = matchingItemAmount(requirement, capabilities);
+            long available = matchingItemAmount(requirement, capabilities, requirement.consumeChance() <= 0F
+                    ? requirement.count() : RequirementHandlerSupport.scaled(requirement.count(), requested));
             if (requirement.count() <= 0) return requested;
             if (requirement.consumeChance() <= 0F) return available >= requirement.count() ? requested : 0L;
             return Math.min(requested, available / requirement.count());
@@ -209,15 +210,17 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
         if (allowPartialOutputs && stack.isEmpty()) return 0;
         if (stack.isEmpty() || stack.getCount() <= 0) return requested;
         long capacity = 0L;
+        long needed = allowPartialOutputs ? 1L : output.amount(stack.getCount(), requested);
         ItemResource resource = ItemResource.of(stack);
         for (MachineCapability capability : capabilities) {
+            if (capacity >= needed) break;
             ResourceStorage<?> storage = RequirementHandlerSupport.resourceStorage(capability, ItemResource.class);
             if (storage == null) continue;
             if (storage instanceof OutputResourceStorage<?> outputStorage) {
                 capacity = RequirementHandlerSupport.saturatingAdd(capacity,
                         outputCapacity(outputStorage, resource));
             } else {
-                for (int slot = 0; slot < storage.size(); slot++) {
+                for (int slot = 0; capacity < needed && slot < storage.size(); slot++) {
                     Object current = storage.resource(slot);
                     if (current instanceof ItemResource existing && !existing.isEmpty() && !existing.equals(resource)) continue;
                     if (!storage.isValidResource(slot, resource)) continue;
@@ -354,12 +357,13 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
         return requirement.item().test(stack) && requirement.components().matches(stack);
     }
 
-    private static long matchingItemAmount(ItemRequirement requirement, List<MachineCapability> capabilities) {
+    private static long matchingItemAmount(ItemRequirement requirement, List<MachineCapability> capabilities, long needed) {
         long amount = 0;
         for (MachineCapability capability : capabilities) {
+            if (amount >= needed) break;
             ResourceStorage<?> storage = RequirementHandlerSupport.resourceStorage(capability, ItemResource.class);
             if (storage == null) continue;
-            for (int slot = 0; slot < storage.size(); slot++) {
+            for (int slot = 0; amount < needed && slot < storage.size(); slot++) {
                 if (storage.resource(slot) instanceof ItemResource resource
                         && !resource.isEmpty() && matchesItem(requirement, resource)) {
                     amount = RequirementHandlerSupport.saturatingAdd(amount, storage.amount(slot));

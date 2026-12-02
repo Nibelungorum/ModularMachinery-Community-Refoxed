@@ -321,6 +321,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
         return runtime.executionSnapshot();
     }
 
+    /** Effective recipe resolution also consumes the factory lane limit; version-only validation does not. */
+    public ControllerRuntimeSnapshot recipeExecutionSnapshot() {
+        ControllerRuntimeSnapshot snapshot = executionRuntimeSnapshot();
+        return snapshot.factory().laneLimit() == runtime.factoryRuntime().laneLimit() ? snapshot : currentRuntimeSnapshot();
+    }
+
     public ComponentRuntime componentRuntime() {
         return runtime.componentRuntime();
     }
@@ -4817,9 +4823,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     void playFinishSound() {
-        Machine matchedMachine = runtimeSnapshot().structure().machine();
-        if (!(level instanceof ServerLevel serverLevel) || matchedMachine == null) return;
-        MachineRegistration registration = MachineDefinitions.effectiveSnapshot().get(matchedMachine.registryName());
+        if (!(level instanceof ServerLevel serverLevel)) return;
+        Machine matchedMachine = runtime.currentStructureSnapshot().machine();
+        if (matchedMachine == null) return;
+        MachineRegistration registration = MachineDefinitions.getRegistration(matchedMachine.registryName());
         SoundEvent sound = registration == null ? null : MachineSoundRegistry.get(registration.finishSoundId());
         if (sound != null) {
             serverLevel.playSound(null, worldPosition, sound, SoundSource.BLOCKS, 1.0F, 1.0F);

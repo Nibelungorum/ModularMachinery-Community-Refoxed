@@ -17,6 +17,7 @@ import cn.howxu.mmcr.compat.appliedenergistics2.loaded.kind.PatternInterfaceKind
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.menu.AE2MenuTypes;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.menu.PatternInterfaceMenu;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.storage.PatternReturnInventory;
+import cn.howxu.mmcr.internal.recipe.PlanningReadScope;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.tile.PatternInterfaceBlockEntity;
 import cn.howxu.mmcr.compat.extendedae.loaded.kind.ExtendedPatternInterfaceKind;
 import cn.howxu.mmcr.registry.ModBlocks;
@@ -78,6 +79,26 @@ public class PatternReturnInventoryGameTest {
                     "Native network extraction returns the entire exact amount");
         }
         var iron = AEItemKey.of(Items.IRON_INGOT);
+        try (var scope = PlanningReadScope.open()) {
+            for (int slot = 0; slot < inventory.size(); slot++)
+                inventory.insert(slot, iron, Long.MAX_VALUE, Actionable.SIMULATE);
+            helper.assertTrue(scope.loadsForTesting() == 1, "All native and overflow probes share one physical inventory scan");
+            try (var nested = PlanningReadScope.open()) {
+                inventory.insert(9, iron, Long.MAX_VALUE - 2, Actionable.MODULATE);
+            }
+            helper.assertTrue(inventory.insert(0, iron, 64, Actionable.SIMULATE) == 2,
+                    "Nested writes invalidate all earlier shared-key capacity probes");
+            try (Transaction transaction = Transaction.openRoot()) {
+                inventory.updateSnapshots(transaction);
+                inventory.clear();
+                helper.assertTrue(inventory.insert(0, iron, 64, Actionable.SIMULATE) == 64,
+                        "Transaction sees the released capacity");
+            }
+            helper.assertTrue(inventory.insert(0, iron, 64, Actionable.SIMULATE) == 2,
+                    "Rollback also restores the budget seen by the enclosing planning scope");
+            inventory.clear();
+            helper.assertTrue(inventory.insert(0, iron, 64, Actionable.SIMULATE) == 64, "Clear releases the shared budget");
+        }
         inventory.insert(9, iron, 100L, Actionable.MODULATE);
         helper.assertTrue(inventory.insert(9, iron, Long.MAX_VALUE, Actionable.SIMULATE) == Long.MAX_VALUE - 100L
                         && inventory.getAmount(9) == 100L,

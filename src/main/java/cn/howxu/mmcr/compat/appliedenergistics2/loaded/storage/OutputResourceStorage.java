@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.compat.appliedenergistics2.loaded.storage;
 
 import appeng.api.config.Actionable;
+import cn.howxu.mmcr.internal.recipe.PlanningReadScope;
 import appeng.api.networking.IGridNode;
 import appeng.api.networking.security.IActionHost;
 import appeng.api.networking.security.IActionSource;
@@ -99,14 +100,15 @@ public final class OutputResourceStorage<R> extends SnapshotJournal<OutputResour
         AEKey key = keyOf(resource);
         MEStorage network = networkSupplier.get();
         long networkCapacity = network == null ? 0L : availableNetwork(network, key, Long.MAX_VALUE);
-        long capacity = 0L;
-        for (int slot = 0; slot < inventory.size(); slot++) {
-            capacity = saturatingAdd(capacity, localAvailable(slot, key));
+        if (networkCapacity == Long.MAX_VALUE) return networkCapacity;
+        try (var ignored = PlanningReadScope.openIfAbsent()) {
+            long limit = inventory instanceof PatternReturnInventory returns ? returns.remainingCapacity(key) : Long.MAX_VALUE;
+            long capacity = 0L;
+            for (int slot = 0; capacity < limit && slot < inventory.size(); slot++) {
+                capacity = saturatingAdd(capacity, localAvailable(slot, key));
+            }
+            return saturatingAdd(networkCapacity, Math.min(capacity, limit));
         }
-        if (inventory instanceof PatternReturnInventory returns) {
-            capacity = Math.min(capacity, returns.remainingCapacity(key));
-        }
-        return saturatingAdd(networkCapacity, capacity);
     }
 
     @Override
@@ -127,9 +129,9 @@ public final class OutputResourceStorage<R> extends SnapshotJournal<OutputResour
         }
 
         long remaining = amount - networkAmount;
-        long keyBudget = remainingKeyCapacity(key, reservations);
+        long keyBudget = remaining > 0L ? remainingKeyCapacity(key, reservations) : 0L;
         List<LocalPortion> localPortions = new ArrayList<>();
-        for (int slot = 0; slot < inventory.size() && remaining > 0L; slot++) {
+        for (int slot = 0; remaining > 0L && keyBudget > 0L && slot < inventory.size(); slot++) {
             long available = localAvailable(slot, key, reservations);
             long portion = Math.min(remaining, Math.min(available, keyBudget));
             if (portion > 0L && reservations.reserveInsert(this, slot, resource, portion)) {

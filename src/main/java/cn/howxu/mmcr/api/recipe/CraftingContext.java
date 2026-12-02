@@ -2,6 +2,8 @@ package cn.howxu.mmcr.api.recipe;
 
 import java.util.stream.Collectors;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
+import cn.howxu.mmcr.api.recipe.requirement.TickCapture;
+import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilityPlanner;
@@ -31,6 +33,9 @@ import net.minecraft.core.BlockPos;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -164,17 +169,22 @@ public final class CraftingContext {
         boolean unresolved = routing != null && scope == null && routing.scopes(materialInputs).size() > 1;
         List<AsyncRequirementPlanner.Requirement> preparedRequirements = new ArrayList<>();
         List<Integer> fallback = new ArrayList<>();
+        var resources = capturedResources(asyncCapabilities);
+        Set<Identifier> unknownInputs = new HashSet<>();
+        if (!unresolved && materialInputs && selected.kind() != InputScope.Kind.LEGACY) {
+            Set<Integer> known = new HashSet<>();
+            if (routing != null) for (var source : routing.sources()) known.add(source.capabilityIndex());
+            for (var port : asyncCapabilities) {
+                if (port.directions().contains(IOType.INPUT) && !known.contains(port.sourceCapabilityIndex()))
+                    unknownInputs.add(port.capabilityId());
+            }
+        }
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
-            boolean unknownSource = selected.kind() != InputScope.Kind.LEGACY
-                    && requirement.usesInputScope()
-                    && requirement.type().capabilityIds().stream().anyMatch(id -> asyncCapabilities.stream().anyMatch(capability -> capability.capabilityId().equals(id)
-                            && capability.directions().contains(IOType.INPUT)
-                            && (capability.sourceCapabilityIndex() < 0 || routing == null
-                            || routing.sources().stream().noneMatch(source -> source.capabilityIndex()
-                            == capability.sourceCapabilityIndex()))));
+            boolean unknownSource = requirement.usesInputScope()
+                    && requirement.type().capabilityIds().stream().anyMatch(unknownInputs::contains);
             AsyncRequirementPlanner.Requirement prepared = unresolved || unknownSource || !requirement.tags().isEmpty()
-                    ? null : prepareAsyncRequirement(index, requirement, parallelism, asyncCapabilities);
+                    ? null : prepareAsyncRequirement(index, requirement, parallelism, resources);
             if (prepared == null) fallback.add(index);
             else preparedRequirements.add(prepared);
         }
@@ -184,13 +194,18 @@ public final class CraftingContext {
     /** Captures pure stage rules on the main thread, discarding captured capability quantities. */
     public Stage captureCompiledStage(List<MachineRequirement> requirements, long parallelism,
                                       Map<Integer, OutputPolicy> outputPolicies) {
-        return prepareCompiledStage(requirements, parallelism, captureAsyncCapabilities(), outputPolicies);
+        return describeStage(requirements, parallelism, new ProgramStartCapture(this), outputPolicies);
     }
 
     /** Converts already captured values to persistent rules; probability sampling remains live. */
     public static Stage prepareCompiledStage(List<MachineRequirement> requirements, long parallelism,
                                              List<AsyncRequirementPlanner.Capability> asyncCapabilities,
                                              Map<Integer, OutputPolicy> outputPolicies) {
+        return describeStage(requirements, parallelism, capturedResources(asyncCapabilities), outputPolicies);
+    }
+
+    public static Stage describeStage(List<MachineRequirement> requirements, long parallelism, TickCapture resources,
+                                      Map<Integer, OutputPolicy> outputPolicies) {
         if (requirements == null || parallelism <= 0L) {
             throw new IllegalArgumentException("requirements must not be null and parallelism must be positive");
         }
@@ -200,7 +215,7 @@ public final class CraftingContext {
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
             AsyncRequirementPlanner.Requirement description = !requirement.tags().isEmpty() ? null
-                    : prepareAsyncRequirement(index, requirement, parallelism, asyncCapabilities);
+                    : prepareAsyncRequirement(index, requirement, parallelism, resources);
             if (description == null) fallback.add(index);
             else prepared.add(description);
             policies.add(outputPolicies == null ? OutputPolicy.REQUIRE_FULL
@@ -310,6 +325,15 @@ public final class CraftingContext {
                 List.of(), index);
     }
 
+    /** Preserve the restart's full feasibility check and the initial start's input-only payment plan. */
+    public PlanningResult planAdmission(RequirementPlanner planner, List<MachineRequirement> requirements,
+                                        long parallelism, boolean restart, boolean partialOutputs) {
+        List<Integer> indexes = indexes(requirements.size());
+        if (!restart) indexes.removeIf(i -> !requirements.get(i).io().isInput());
+        return planner.plan(indexes.stream().map(requirements::get).toList(), capabilities,
+                planningContext(parallelism, restart ? partialOutputPolicies(requirements, partialOutputs) : Map.of()), indexes);
+    }
+
     public PlanningResult planStartRequirements(List<MachineRequirement> requirements, long requestedParallelism,
                                                  boolean allowPartialOutputs) {
         return planRequirements(requirements, requestedParallelism,
@@ -373,9 +397,8 @@ public final class CraftingContext {
     private static AsyncRequirementPlanner.Requirement prepareAsyncRequirement(int index,
                                                                                 MachineRequirement requirement,
                                                                                 long parallelism,
-                                                                                List<AsyncRequirementPlanner.Capability> capabilities) {
-        var demand = RequirementHandlerRegistry.captureTick(requirement, parallelism,
-                (family, direction) -> resources(capabilities, family, direction));
+                                                                                TickCapture resources) {
+        var demand = RequirementHandlerRegistry.captureTick(requirement, parallelism, resources);
         if (demand == null) return null;
         var scoped = demand.requests().stream().map(AsyncCapabilityRequest::capabilityId)
                 .filter(requirement::usesInputScope).collect(Collectors.toUnmodifiableSet());
@@ -383,20 +406,20 @@ public final class CraftingContext {
                 demand.requests(), scoped);
     }
 
-    private static List<AsyncResourceValue> resources(List<AsyncRequirementPlanner.Capability> capabilities,
-                                                       Identifier capabilityId,
-                                                       IOType direction) {
-        List<AsyncResourceValue> values = new ArrayList<>();
-        for (AsyncRequirementPlanner.Capability capability : capabilities) {
-            if (!capability.directions().contains(direction)
-                    || !(capability.snapshot() instanceof AsyncCapabilitySnapshot.Resource(
-                    Identifier id, List<AsyncCapabilitySnapshot.ResourceSlot> slots
-            ))
-                    || !capabilityId.equals(id)) continue;
-            slots.stream().map(AsyncCapabilitySnapshot.ResourceSlot::resource)
-                    .flatMap(java.util.Optional::stream).filter(value -> !values.contains(value)).forEach(values::add);
-        }
-        return values;
+    /** Ordered distinct keys, scoped to one immutable set of snapshots. */
+    public static TickCapture capturedResources(List<AsyncRequirementPlanner.Capability> capabilities) {
+        record Route(Identifier family, IOType direction) {}
+        Map<Route, List<AsyncResourceValue>> cache = new HashMap<>();
+        return (family, direction) -> cache.computeIfAbsent(new Route(family, direction), route -> {
+            var values = new LinkedHashSet<AsyncResourceValue>();
+            for (var port : capabilities) {
+                if (port.directions().contains(direction) && port.snapshot() instanceof AsyncCapabilitySnapshot.Resource resource
+                        && family.equals(resource.capabilityId())) {
+                    for (var slot : resource.slots()) slot.resource().ifPresent(values::add);
+                }
+            }
+            return List.copyOf(values);
+        });
     }
 
     private PlanningResult plan(List<MachineRequirement> source, long parallelism, RecipeModifier.IOType direction,

@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.CapabilityType;
@@ -101,6 +102,39 @@ class CustomRequirementTest {
         }
     }
 
+    @Test
+    void restart_topology_skips_fixed_nonmatches_but_rechecks_unknown_routes_and_amounts() {
+        try (var ignored = RequirementHandlerRegistry.openTestScope()) {
+            RequirementHandlerRegistry.register(TYPE);
+            class Unrelated extends VirtualScalarCapability implements FixedPlanningRoute {
+                Unrelated() { super(1); }
+                @Override public CapabilityType type() { return new CapabilityType(TYPE_ID.withSuffix("_other")); }
+            }
+            var unrelated = new Unrelated();
+            var live = new VirtualScalarCapability(5);
+            var ports = List.<MachineCapability>of(unrelated, live);
+            var planner = new RequirementPlanner(ports);
+            var input = new TestRequirement(RecipeModifier.IOType.INPUT, 1, List.of("virtual"));
+            var requirements = List.<MachineRequirement>of(input, input);
+            var first = planner.plan(requirements, ports, new PlanningContext(3, 0));
+            assertThat(first.plan().parallelism()).isEqualTo(2);
+            assertThat(first.plan().commit()).isTrue();
+            var second = planner.plan(requirements, ports, new PlanningContext(3, 0));
+            assertThat(second.successful()).isFalse();
+            assertThat(live.storage.amount()).isOne();
+            assertThat(((VirtualScalarCapability) unrelated).viewReads).isOne();
+            assertThat(live.viewReads).isEqualTo(8);
+
+            var backup = new VirtualScalarCapability(10);
+            var mutablePorts = List.<MachineCapability>of(live, backup);
+            var rebound = new RequirementPlanner(mutablePorts);
+            live.input = false;
+            assertThat(rebound.plan(List.of(input), mutablePorts, new PlanningContext(2, 0)).plan().parallelism()).isEqualTo(2);
+            live.input = true;
+            assertThat(rebound.plan(List.of(input), mutablePorts, new PlanningContext(2, 0)).plan().parallelism()).isOne();
+        }
+    }
+
     private record TestRequirement(RecipeModifier.IOType io, long amount, List<String> tags)
             implements CustomRequirement {
         private TestRequirement {
@@ -125,8 +159,10 @@ class CustomRequirementTest {
         }
     }
 
-    private static final class VirtualScalarCapability implements MachineCapability {
+    private static class VirtualScalarCapability implements MachineCapability {
         private final LongValueStorage storage;
+        private int viewReads;
+        private boolean input = true;
 
         private VirtualScalarCapability(long amount) {
             storage = new LongValueStorage(amount, amount, null);
@@ -140,11 +176,12 @@ class CustomRequirementTest {
 
         @Override
         public CapabilityDirections directions() {
-            return CapabilityDirections.input();
+            return input ? CapabilityDirections.input() : CapabilityDirections.output();
         }
 
         @Override
         public CapabilityView view() {
+            viewReads++;
             return new CapabilityView() {
                 @Override
                 public CapabilityType type() {

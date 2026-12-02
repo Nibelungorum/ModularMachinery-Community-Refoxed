@@ -55,6 +55,8 @@ import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.ExecutionIdentity;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.VersionStamp;
 import cn.howxu.mmcr.internal.recipe.RecipeProgramCompiler;
+import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
+import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
 import cn.howxu.mmcr.internal.registration.MachineRecipeConverter;
@@ -124,6 +126,9 @@ public final class CraftingRuntime {
     private int cachedEffectiveLaneLimit;
     private @Nullable MachineRecipe restartRecipe;
     private @Nullable CompiledRecipeProgram.RestartRule restartRule;
+    private int startTopologyBuilds;
+    private List<MachineCapability> startPorts;
+    private RequirementPlanner startPlanner;
     private boolean restartProgramAuthorized;
     private long restartModifierVersion = Long.MIN_VALUE;
     private long restartStateVersion = Long.MIN_VALUE;
@@ -255,31 +260,34 @@ public final class CraftingRuntime {
 
     public @Nullable ProgramCompilation captureProgramCompilation() {
         if (!active() || errorPaused() || !versionsCurrent()) return null;
-        ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot snapshot = controller.recipeExecutionSnapshot();
         installedBehavior = recipeBehavior(snapshot);
         if (installedBehavior == null) return null;
         // Reloaded executions keep their paid effective snapshot; restart admission uses the current source definition.
         resolve(activeRecipe.getRecipe(), snapshot);
-        effectiveRequirements = MachineRequirement.copyList(activeRequirements());
+        effectiveRequirements = activeRecipe.hasEffectiveExecutionSnapshot()
+                ? activeRecipe.effectiveRequirements() : MachineRequirement.copyList(effectiveRequirements);
         CraftingContext context = context(snapshot);
         List<MachineRequirement> tickRequirements = perTickRequirements();
-        Stage start = context.captureCompiledStage(startRequirements(effectiveRequirements, prefetchFacets(List.of())),
-                parallelism(), Map.of());
-        Stage tick = context.captureCompiledStage(tickRequirements, parallelism(), tickOutputPolicies(tickRequirements));
+        var capture = new ProgramStartCapture(context);
+        Stage start = CraftingContext.describeStage(startRequirements(effectiveRequirements, prefetchFacets(List.of())),
+                parallelism(), capture, Map.of());
+        Stage tick = CraftingContext.describeStage(tickRequirements, parallelism(), capture, tickOutputPolicies(tickRequirements));
         installedFinishRequirements = null;
         if (!installedBehavior.hasBeforeFinish()) {
             // Output adapters are optional, and restored outputs may no longer be executable.
             // Defer only the finish to its existing validation/failure boundary, never omit an output.
             try {
-                effectiveOutputs = MachineOutput.copyList(activeOutputs());
-                installedFinishRequirements = compiledFinishRequirements(effectiveOutputs);
+                effectiveOutputs = activeRecipe.hasEffectiveExecutionSnapshot()
+                        ? activeRecipe.effectiveOutputs() : MachineOutput.copyList(effectiveOutputs);
+                installedFinishRequirements = compiledFinishRequirements(effectiveRequirements, effectiveOutputs);
             } catch (IllegalArgumentException | IllegalStateException exception) {
                 // The compatibility finish will report the cause if the output is still invalid.
             }
         }
         Stage finish = installedFinishRequirements == null
                 ? new Stage(List.of(), List.of(0), List.of(OutputPolicy.REQUIRE_FULL))
-                : context.captureCompiledStage(installedFinishRequirements, parallelism(), outputPolicies(installedFinishRequirements));
+                : CraftingContext.describeStage(installedFinishRequirements, parallelism(), capture, outputPolicies(installedFinishRequirements));
         StructureClaimRegistry.ResourceDomain domain = controller.resourceDomain();
         VersionStamp versions = new VersionStamp(catalogVersion(activeRecipe.getRecipe().recipePoolId()),
                 structureVersion, capabilityVersion, activeRecipe.effectiveExecutionRevision(),
@@ -316,7 +324,7 @@ public final class CraftingRuntime {
                 program.start(), program.tick(), program.finish());
         restartModifierVersion = components.modifierVersion();
         restartStateVersion = components.stateVersion();
-        restartUpgradeRevision = controller.currentRuntimeSnapshot().upgradeContentRevision();
+        restartUpgradeRevision = components.upgradeContentRevision();
         installedProgram = new InstalledRecipeProgram(identity, program, this);
         pendingCompilationIdentity = null;
         return installedProgram;
@@ -508,6 +516,7 @@ public final class CraftingRuntime {
     private boolean errorPaused() { return ledger.state().phase() == RecipeCommitLedger.Phase.ERROR_PAUSED; }
 
     int programCompileCountForTesting() { return programCompileCountForTesting; }
+    int startTopologyBuildsForTesting() { return startTopologyBuilds; }
 
     int installedPlanningContextBuildCountForTesting() { return installedPlanningContextBuildCountForTesting; }
 
@@ -565,12 +574,12 @@ public final class CraftingRuntime {
         return policies;
     }
 
-    private List<MachineRequirement> compiledFinishRequirements(List<MachineOutput> sourceOutputs) {
+    private List<MachineRequirement> compiledFinishRequirements(List<MachineRequirement> source, List<MachineOutput> sourceOutputs) {
         List<MachineRequirement> requirements = new ArrayList<>();
         List<MachineOutput> outputs = sourceOutputs.stream()
                 .filter(output -> output == null || output.outputType() == null || !isPerTickOutput(output)).toList();
         int outputIndex = 0;
-        for (MachineRequirement requirement : effectiveRequirements()) {
+        for (MachineRequirement requirement : source) {
             if (requirement.io() != IOType.OUTPUT || isPerTickOutput(requirement)) continue;
             if (!OutputRegistry.matchesOutputRequirement(requirement)) requirements.add(requirement);
             else if (outputIndex < outputs.size()) {
@@ -1064,7 +1073,7 @@ public final class CraftingRuntime {
     }
 
     private boolean preparedStartCurrent(PreparedStart prepared) {
-        ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot current = controller.executionRuntimeSnapshot();
         return prepared.runtime().structure().version() == current.structure().version()
                 && (prepared != pendingPatternStart || patternOwnerCurrent()
                 && pendingPatternLifecycle == controller.lifecycleEpoch()
@@ -1214,7 +1223,7 @@ public final class CraftingRuntime {
 
     private StartPreparation prepareStartAttempt(MachineRecipe recipe, long requestedParallelism,
                                                  long lifecycle, RecipeCommitLedger originalLedger) {
-        ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot runtime = controller.recipeExecutionSnapshot();
         if (!recipeBelongsToMachine(recipe)) {
             fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START,
                     Map.of("reason", "recipe_pool")));
@@ -1238,8 +1247,7 @@ public final class CraftingRuntime {
         List<MachineRequirement> requirements = effectiveRecipe.requirements();
         if (!behavior.hasBeforeStart()) {
             return new StartPreparation(PreparationResult.READY,
-                    new RecipeStartContext.ExecutionSnapshot(effectiveRecipe.duration(),
-                            MachineRequirement.copyList(requirements), effectiveRecipe.outputs()));
+                    new RecipeStartContext.ExecutionSnapshot(effectiveRecipe.duration(), requirements, effectiveRecipe.outputs()));
         }
         MachineBehaviorContext machineContext = behaviorContext();
         RecipeStartContext startContext = new RecipeStartContext(machineContext, recipe, requestedParallelism,
@@ -1297,7 +1305,7 @@ public final class CraftingRuntime {
         List<Allocation> prefetches = List.of();
         try {
             if (!reserveStartSlot()) return status;
-            ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+            ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
             if (!recipeBelongsToMachine(recipe)) {
                 return fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START,
                         Map.of("reason", "recipe_pool")));
@@ -1316,7 +1324,7 @@ public final class CraftingRuntime {
                 releaseStartSlot();
                 return status;
             }
-            runtime = controller.currentRuntimeSnapshot();
+            runtime = controller.recipeExecutionSnapshot();
             EffectiveRecipe effectiveRecipe = resolve(recipe, runtime);
             long effectiveParallelism = Math.max(1L, Math.min(requestedParallelism,
                     effectiveRecipe.parallelismLimit()));
@@ -1333,10 +1341,14 @@ public final class CraftingRuntime {
             if (restartProgramAuthorized) {
                 effectiveParallelism = Math.min(effectiveParallelism, restartRule.maximumParallelism());
             }
-            PlanningResult result = restarting
-                    ? context.planStartRequirements(startRequirements(requirements, facets), effectiveParallelism,
-                    recipe.allowPartialOutputs())
-                    : context.planInputs(startRequirements(requirements, facets), effectiveParallelism, Set.of(), Set.of());
+            var ports = context.capabilitySnapshot().capabilities();
+            if (!restartProgramAuthorized || startPorts != ports) {
+                startPorts = ports;
+                startPlanner = new RequirementPlanner(ports);
+                startTopologyBuilds++;
+            }
+            PlanningResult result = context.planAdmission(startPlanner, startRequirements(requirements, facets),
+                    effectiveParallelism, restarting, recipe.allowPartialOutputs());
             if (!startAttemptCurrent(lifecycle, originalLedger)) return status;
             CraftingPlan plan = result.plan();
             if (!result.successful() || plan == null) return fail(result.failure());
@@ -1758,7 +1770,7 @@ public final class CraftingRuntime {
         PlanningResult result;
         try {
             List<MachineRequirement> requirements = installedProgram == null ? null : installedProgram.finishRequirements();
-            if (requirements == null) requirements = compiledFinishRequirements(finishContext.outputs());
+            if (requirements == null) requirements = compiledFinishRequirements(effectiveRequirements(), finishContext.outputs());
             result = context.planFixedRequirements(requirements, activeRecipe.getParallelism(), outputPolicies(requirements),
                     IntStream.range(0, requirements.size()).boxed().toList());
         } catch (IllegalArgumentException exception) {
@@ -2186,6 +2198,8 @@ public final class CraftingRuntime {
         ledger = new RecipeCommitLedger();
         restartRecipe = null;
         restartRule = null;
+        startPlanner = null;
+        startPorts = null;
         restartProgramAuthorized = false;
         releasePatternStart();
         releaseActivePrefetches();

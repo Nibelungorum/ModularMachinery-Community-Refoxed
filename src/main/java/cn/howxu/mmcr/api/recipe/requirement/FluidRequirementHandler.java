@@ -140,7 +140,7 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
                     : RequirementHandlerSupport.blockedPlan(requirement, context, BuiltinFailureReasons.MISSING_INPUT,
                     Map.of("required", Long.toString(RequirementHandlerSupport.scaled(
                                     requirement.amount(), requirement.consumeChance() <= 0F ? 1L : context.requestedParallelism())),
-                            "available", Long.toString(matchingFluidAmount(requirement, capabilities))));
+                            "available", Long.toString(matchingFluidAmount(requirement, capabilities, Long.MAX_VALUE))));
         }
         if (requirement.io() == RecipeModifier.IOType.INPUT && requirement.consumeChance() <= 0F) {
             return new RequirementPlan(context.requirementIndex(), maximum, List.of(), null);
@@ -176,7 +176,8 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
                                      long requested, boolean allowPartialOutputs, OutputExpectation output) {
         if (requirement.io() == RecipeModifier.IOType.INPUT) {
             if (requirement.fluid() == null || requirement.amount() <= 0) return 0;
-            long available = matchingFluidAmount(requirement, capabilities);
+            long available = matchingFluidAmount(requirement, capabilities, requirement.consumeChance() <= 0F
+                    ? requirement.amount() : RequirementHandlerSupport.scaled(requirement.amount(), requested));
             if (requirement.consumeChance() <= 0F) return available >= requirement.amount() ? requested : 0L;
             return Math.min(requested, available / requirement.amount());
         }
@@ -185,14 +186,16 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
         if (stack.isEmpty() || stack.getAmount() <= 0) return requested;
         FluidResource resource = FluidResource.of(stack);
         long capacity = 0L;
+        long needed = allowPartialOutputs ? 1L : output.amount(stack.getAmount(), requested);
         for (MachineCapability capability : capabilities) {
+            if (capacity >= needed) break;
             ResourceStorage<?> storage = RequirementHandlerSupport.resourceStorage(capability, FluidResource.class);
             if (storage == null) continue;
             if (storage instanceof OutputResourceStorage<?> outputStorage) {
                 capacity = RequirementHandlerSupport.saturatingAdd(capacity,
                         outputCapacity(outputStorage, resource));
             } else {
-                for (int slot = 0; slot < storage.size(); slot++) {
+                for (int slot = 0; capacity < needed && slot < storage.size(); slot++) {
                     Object current = storage.resource(slot);
                     if (current instanceof FluidResource existing && !existing.isEmpty() && !existing.equals(resource)) continue;
                     if (!storage.isValidResource(slot, resource)) continue;
@@ -314,17 +317,19 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
         return ((OutputResourceStorage) storage).outputCapacity(resource);
     }
 
-    private static long matchingFluidAmount(FluidRequirement requirement, List<MachineCapability> capabilities) {
+    private static long matchingFluidAmount(FluidRequirement requirement, List<MachineCapability> capabilities, long needed) {
         if (requirement.fluid() == null) return 0L;
         long available = 0L;
         for (MachineCapability capability : capabilities) {
+            if (available >= needed) break;
             ResourceStorage<?> storage = RequirementHandlerSupport.resourceStorage(capability, FluidResource.class);
             if (storage == null) continue;
-            for (int slot = 0; slot < storage.size(); slot++) {
-                if (!(storage.resource(slot) instanceof FluidResource resource) || storage.amount(slot) <= 0L) continue;
-                if (requirement.fluid().test(resource.toStack(
-                        (int) Math.min(storage.amount(slot), Integer.MAX_VALUE)))) {
-                    available = RequirementHandlerSupport.saturatingAdd(available, storage.amount(slot));
+            for (int slot = 0; available < needed && slot < storage.size(); slot++) {
+                if (!(storage.resource(slot) instanceof FluidResource resource)) continue;
+                long stored = storage.amount(slot);
+                if (stored > 0L && requirement.fluid().test(resource.toStack(
+                        (int) Math.min(stored, Integer.MAX_VALUE)))) {
+                    available = RequirementHandlerSupport.saturatingAdd(available, stored);
                 }
             }
         }

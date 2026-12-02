@@ -38,6 +38,12 @@ import org.jetbrains.annotations.Nullable;
  * @author howxu <dev@howxu.cn>
  */
 public final class RequirementPlanner {
+    private final PlanningTopology bound;
+
+    public RequirementPlanner() { bound = null; }
+
+    /** Lane-owned planner over an immutable capability snapshot; reservations are still per call. */
+    public RequirementPlanner(List<MachineCapability> capabilities) { bound = new PlanningTopology(capabilities, true); }
     public PlanningResult plan(List<MachineRequirement> requirements,
                                List<MachineCapability> capabilities,
                                PlanningContext context) {
@@ -62,14 +68,22 @@ public final class RequirementPlanner {
                 || indexes == null || indexes.size() != requirements.size()) {
             throw new IllegalArgumentException("requirements, capabilities, context and matching indexes are required");
         }
-        InputRoutingIndex routing = context.inputRouting() == null ? null
-                : InputRoutingIndex.capture(context.inputRouting());
+        try (var ignored = PlanningReadScope.open()) {
+            return planInReadScope(requirements, capabilities, context, indexes, fixed);
+        }
+    }
+
+    private PlanningResult planInReadScope(List<MachineRequirement> requirements, List<MachineCapability> capabilities,
+                                           PlanningContext context, List<Integer> indexes, boolean fixed) {
+        PlanningTopology topology = bound != null && bound.capabilities == capabilities
+                ? bound : new PlanningTopology(capabilities, requirements.size() > 1);
+        InputRoutingIndex routing = topology.routing(context.inputRouting());
         if (context.inputScope() != null || routing == null) {
             IntPredicate allowed = context.inputScope() == null
                     || context.inputScope().kind() == InputScope.Kind.LEGACY ? ignored -> true
                     : routing == null ? ignored -> false : routing.allowed(context.inputScope());
-            return fixed ? planFixedSingle(requirements, capabilities, context, indexes, allowed)
-                    : planSingle(requirements, capabilities, context, indexes, allowed);
+            return fixed ? planFixedSingle(requirements, topology, context, indexes, allowed)
+                    : planSingle(requirements, topology, context, indexes, allowed);
         }
         boolean materialInputs = requirements.stream().anyMatch(MachineRequirement::usesInputScope);
         List<InputScope> scopes = context.inputRouting().scopes(materialInputs);
@@ -79,8 +93,8 @@ public final class RequirementPlanner {
         for (InputScope scope : scopes) {
             PlanningContext scoped = context.forScope(scope, sampling);
             IntPredicate allowed = routing.allowed(scope);
-            PlanningResult result = fixed ? planFixedSingle(requirements, capabilities, scoped, indexes, allowed)
-                    : planSingle(requirements, capabilities, scoped, indexes, allowed);
+            PlanningResult result = fixed ? planFixedSingle(requirements, topology, scoped, indexes, allowed)
+                    : planSingle(requirements, topology, scoped, indexes, allowed);
             if (result.successful()) return result;
             int progress = result.failureRequirementIndex() == null ? -1 : indexes.indexOf(result.failureRequirementIndex());
             if (bestFailure == null || progress > completed) {
@@ -92,9 +106,9 @@ public final class RequirementPlanner {
     }
 
     private PlanningResult planSingle(List<MachineRequirement> requirements,
-                                      List<MachineCapability> capabilities, PlanningContext context,
+                                      PlanningTopology topology, PlanningContext context,
                                       List<Integer> requirementIndexes, IntPredicate allowed) {
-        if (requirements == null || capabilities == null || context == null) {
+        if (requirements == null || topology == null || context == null) {
             throw new IllegalArgumentException("requirements, capabilities and context must not be null");
         }
         if (requirementIndexes == null || requirementIndexes.size() != requirements.size()) {
@@ -111,7 +125,7 @@ public final class RequirementPlanner {
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
             RequirementHandler<MachineRequirement> handler = handler(requirement.type());
-            List<MachineCapability> matching = matchingCapabilities(requirement, capabilities, allowed);
+            List<MachineCapability> matching = topology.matching(requirement, allowed);
             RequirementPlan requirementPlan = handler.plan(requirement, matching,
                     context.forRequirement(requirementIndexes.get(index), context.reservations()));
             if (!requirementPlan.successful()) {
@@ -183,9 +197,9 @@ public final class RequirementPlanner {
     }
 
     private PlanningResult planFixedSingle(List<MachineRequirement> requirements,
-                                           List<MachineCapability> capabilities, PlanningContext context,
+                                           PlanningTopology topology, PlanningContext context,
                                            List<Integer> requirementIndexes, IntPredicate allowed) {
-        if (requirements == null || capabilities == null || context == null) {
+        if (requirements == null || topology == null || context == null) {
             throw new IllegalArgumentException("requirements, capabilities and context must not be null");
         }
         if (requirementIndexes == null || requirementIndexes.size() != requirements.size()) {
@@ -198,7 +212,7 @@ public final class RequirementPlanner {
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
             int originalIndex = requirementIndexes.get(index);
-            List<MachineCapability> matching = matchingCapabilities(requirement, capabilities, allowed);
+            List<MachineCapability> matching = topology.matching(requirement, allowed);
             PlanningContext requirementContext = context.forRequirement(originalIndex, feasibilityReservations);
             // Include every preceding callback's budget, but exclude this requirement's own reservation.
             // Its factory may reserve again, or may only create operations; neither changes feasibility.
@@ -308,7 +322,7 @@ public final class RequirementPlanner {
         return matchingCapabilities(requirement, capabilities, allowed);
     }
 
-    private static List<MachineCapability> matchingCapabilities(MachineRequirement requirement,
+    static List<MachineCapability> matchingCapabilities(MachineRequirement requirement,
             List<MachineCapability> capabilities, IntPredicate allowed) {
         var capabilityIds = requirement.type().capabilityIds();
         IOType direction = IOType.valueOf(requirement.io().name());
