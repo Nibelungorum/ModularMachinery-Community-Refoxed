@@ -560,7 +560,7 @@
   "item.mmcr.upgrade_bus_ultimate": "Ultimate Upgrade Bus",
   "item.mmcr.terminal": "Terminal",
   "item.mmcr.thread_disperser": "Thread Ripper",
-  "itemGroup.mmcr": "Modular Machinery Community Refoxed",
+  "itemGroup.mmcr": "Modular Machinery CR",
 
   "jade.mmcr.source_port.amount": "Source: %s",
   "jei.mmcr.source": "Source",
