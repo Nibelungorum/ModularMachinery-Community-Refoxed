@@ -16,6 +16,7 @@ import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +29,7 @@ import java.util.function.DoubleSupplier;
  * @author howxu <dev@howxu.cn>
  */
 public final class RecipeSearchPlanner {
+    FactorySearchTrace.ConflictCost conflictCost;
     private final RecipeSearchSnapshot snapshot;
     private final DoubleSupplier random;
     private final State initial;
@@ -102,7 +104,16 @@ public final class RecipeSearchPlanner {
                 }
             }
             if (selected == null) return complete = new NoMatch(failures);
-            return resolveConflict();
+            if (conflictCost == null) return resolveConflict();
+            long start = System.nanoTime();
+            try {
+                return resolveConflict();
+            } finally {
+                long ns = System.nanoTime() - start;
+                conflictCost.calls++;
+                conflictCost.ns += ns;
+                conflictCost.maxNs = Math.max(conflictCost.maxNs, ns);
+            }
         } catch (RuntimeException exception) {
             return complete = new Failed(exception);
         }
@@ -154,6 +165,7 @@ public final class RecipeSearchPlanner {
     private Outcome resolveConflict() {
         Candidate chosen = snapshot.candidates().get(selected.candidateIndex());
         for (int index = 0; index < selected.candidateIndex(); index++) {
+            if (conflictCost != null) conflictCost.pairs++;
             Candidate earlier = snapshot.candidates().get(index);
             // The level gate precedes start planning, but conflict checks still inspect the blocked
             // recipe's inputs. Stage/module-ineligible recipes cannot delay a fallback.

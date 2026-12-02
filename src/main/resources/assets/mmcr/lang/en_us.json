@@ -124,6 +124,9 @@
   "block.mmcr.upgrade_bus_super": "Super Upgrade Bus",
   "block.mmcr.upgrade_bus_ultimate": "Ultimate Upgrade Bus",
 
+  "command.mmcr.searchtrace.controller": "Select a loaded machine controller.",
+  "command.mmcr.searchtrace.busy": "Another factory search capture is running.",
+  "command.mmcr.searchtrace.started": "Capturing %s (200 ticks or 30 seconds); look for [factory-search] in debug.log.",
   "command.mmcr.build.default": "(Default)",
   "command.mmcr.build.no_machine": "§4[DEBUG]§r No machine %s registered. Use /mmcr reload or check KubeJS bindings.",
   "command.mmcr.build.accepted": "MMCR build task accepted for %s blocks at %s%s",

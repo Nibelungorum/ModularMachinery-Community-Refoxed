@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.internal.recipe;
 
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
 import cn.howxu.mmcr.internal.async.AsyncContinuation;
 import cn.howxu.mmcr.internal.async.AsyncExecutionContext;
 import cn.howxu.mmcr.internal.async.MainThreadStep;
@@ -12,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class RecipeSearchContinuation implements AsyncContinuation {
     private final RecipeSearchSnapshot snapshot;
+    private final FactorySearchTrace.ConflictCost cost;
     private @Nullable RecipeSearchPlanner planner;
     private final String laneId;
     private final long catalogVersion;
@@ -20,16 +22,23 @@ public final class RecipeSearchContinuation implements AsyncContinuation {
 
     public RecipeSearchContinuation(RecipeSearchSnapshot snapshot, String laneId, long catalogVersion, long searchId) {
         this.snapshot = snapshot;
+        var trace = FactorySearchTrace.preparing();
+        cost = trace == null ? null : new FactorySearchTrace.ConflictCost(trace.windowId());
         this.laneId = laneId;
         this.catalogVersion = catalogVersion;
         this.searchId = searchId;
     }
 
+    public FactorySearchTrace.ConflictCost completedCost() { return outcome == null ? null : cost; }
+
     public @Nullable RecipeSearchPlanner.Outcome outcome() { return outcome; }
 
     @Override
     public Yield advance(AsyncExecutionContext context) {
-        if (planner == null) planner = new RecipeSearchPlanner(snapshot);
+        if (planner == null) {
+            planner = new RecipeSearchPlanner(snapshot);
+            planner.conflictCost = cost;
+        }
         RecipeSearchPlanner current = planner;
         RecipeSearchPlanner.Outcome result = current.advance();
         if (result instanceof RecipeSearchPlanner.NeedsProof needed) {

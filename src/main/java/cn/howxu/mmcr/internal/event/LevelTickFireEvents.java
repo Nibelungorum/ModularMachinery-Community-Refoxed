@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.internal.event;
 
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionCoordinator;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionRefreshQueue;
 import cn.howxu.mmcr.internal.multiblock.NetworkInterfaceBindingCoordinator;
@@ -58,6 +59,7 @@ public final class LevelTickFireEvents {
         async.pumpReceiptDrains();
         StatusBlockCoordinator.get(level).tick(level);
         if (level.getServer() != null) NetworkInterfaceBindingCoordinator.heartbeat(level);
+        FactorySearchTrace.endTick(level);
     }
 
     public static void onServerTick(ServerTickEvent.Post event) {
@@ -67,6 +69,7 @@ public final class LevelTickFireEvents {
 
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            FactorySearchTrace.unload(level);
             MachineAsyncCoordinator.discard(level);
             SharedIoCoordinator.discard(level);
             StatusBlockCoordinator.discard(level);

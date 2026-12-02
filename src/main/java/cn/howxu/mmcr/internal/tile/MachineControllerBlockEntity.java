@@ -113,6 +113,7 @@ import cn.howxu.mmcr.internal.runtime.FactorySnapshot;
 import cn.howxu.mmcr.internal.runtime.FactoryTickResult;
 import cn.howxu.mmcr.internal.runtime.JadeTextSnapshot;
 import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
 import cn.howxu.mmcr.internal.runtime.PatternStartReservation;
 import cn.howxu.mmcr.internal.runtime.PatternStartBatchReservation;
 import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier;
@@ -366,16 +367,31 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
     }
 
+    private void tracePatternRequest(String route) {
+        var trace = FactorySearchTrace.of(this);
+        if (trace != null) {
+            trace.count("patternRequest", 1);
+            trace.count(route, 1);
+        }
+    }
+
+    private PatternStartReservation tracePatternRejected(String reason) {
+        var trace = FactorySearchTrace.of(this);
+        if (trace != null) trace.count(reason, 1);
+        return PatternStartReservation.unavailable();
+    }
+
     /**
      * Admits one AE2 pattern request against this controller without creating an intermediate inventory.
      */
     public PatternStartReservation reservePatternStart(BlockPos sourcePort, List<MachineOutput> patternOutputs,
                                                        List<MachineCapability> requestCapabilities) {
+        tracePatternRequest("pattern.direct");
         ControllerRuntimeSnapshot snapshot = currentRuntimeSnapshot();
         if (sourcePort == null || patternOutputs == null || requestCapabilities == null
                 || !snapshot.structure().formed() || !snapshot.structure().structureAreaLoaded()
                 || redstonePaused || !snapshot.linkedPortPositions().contains(sourcePort)) {
-            return PatternStartReservation.unavailable();
+            return tracePatternRejected("patternReject.ineligible");
         }
         for (MachineRecipe recipe : recipesForMachine()) {
             if (!patternOutputsMatch(recipe, snapshot, patternOutputs)) continue;
@@ -397,7 +413,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return PatternStartReservation.reserved(recipe, lane.laneId(), lane.runtime(), lane.preparedStart(),
                     () -> factory.releasePatternStart(lane));
         }
-        return PatternStartReservation.unavailable();
+        return tracePatternRejected("patternReject.noAdmissibleMatch");
     }
 
     /** Reserves one runtime/lane for a pending prefix without requiring the whole request to fit. */
@@ -413,15 +429,16 @@ public class MachineControllerBlockEntity extends BlockEntity {
                                                                long requestedParallelism,
                                                                LongFunction<List<MachineCapability>> capabilitiesForParallelism,
                                                                BooleanSupplier preparationAllowed, PendingPatternCursor cursor) {
+        tracePatternRequest("pattern.pending");
         if (requestedParallelism <= 0L || capabilitiesForParallelism == null || preparationAllowed == null || cursor == null) {
-            return PatternStartReservation.unavailable();
+            return tracePatternRejected("patternReject.arguments");
         }
         ControllerRuntimeSnapshot snapshot = currentRuntimeSnapshot();
         if (sourcePort == null || patternOutputs == null || !snapshot.structure().formed()
                 || !snapshot.structure().structureAreaLoaded() || redstonePaused
-                || !snapshot.linkedPortPositions().contains(sourcePort)) return PatternStartReservation.unavailable();
+                || !snapshot.linkedPortPositions().contains(sourcePort)) return tracePatternRejected("patternReject.ineligible");
         List<MachineRecipe> candidates = recipesForMachine();
-        if (candidates.isEmpty()) return PatternStartReservation.unavailable();
+        if (candidates.isEmpty()) return tracePatternRejected("patternReject.emptyPool");
         long catalog = RecipeRegistry.catalogForPool(currentRecipePoolId()).version();
         if (cursor.catalog != catalog) {
             cursor.catalog = catalog;
@@ -432,7 +449,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             int index = (first + offset) % candidates.size();
             MachineRecipe recipe = candidates.get(index);
             if (!patternOutputsMatch(recipe, snapshot, patternOutputs)) continue;
-            if (!preparationAllowed.getAsBoolean()) return PatternStartReservation.unavailable();
+            if (!preparationAllowed.getAsBoolean()) return tracePatternRejected("patternReject.budget");
             cursor.next = (index + 1) % candidates.size();
             if (!hasFactoryController()) {
                 CraftingRuntime crafting = runtime.craftingRuntime();
@@ -458,7 +475,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return PatternStartReservation.reserved(recipe, lane.laneId(), lane.runtime(), lane.preparedStart(),
                     () -> factory.releasePatternStart(lane));
         }
-        return PatternStartReservation.unavailable();
+        return tracePatternRejected("patternReject.noAdmissibleMatch");
     }
 
     /** Progress belongs to one queued request search, never to every caller of a controller.
@@ -547,7 +564,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         if (reservation.status() == PatternStartReservation.Status.RESERVED
                 && !patternOutputsMatch(reservation.effectiveOutputs(), hints)) {
             reservation.close();
-            return PatternStartReservation.unavailable();
+            return tracePatternRejected("patternReject.outputHints");
         }
         return reservation;
     }
@@ -563,11 +580,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
     private PatternStartReservation reserveSelectedPatternStart(BlockPos sourcePort, ResourceLocation recipeId,
             List<MachineOutput> unitRecipeOutputs, long recipeParallelism, List<MachineCapability> requestCapabilities,
             boolean exact) {
+        tracePatternRequest(exact ? "pattern.exact" : "pattern.hosted");
         ControllerRuntimeSnapshot snapshot = currentRuntimeSnapshot();
         if (sourcePort == null || recipeId == null || unitRecipeOutputs == null || requestCapabilities == null
                 || recipeParallelism <= 0L || !snapshot.structure().formed() || !snapshot.structure().structureAreaLoaded()
                 || redstonePaused || isRemoved() || !snapshot.linkedPortPositions().contains(sourcePort)) {
-            return PatternStartReservation.unavailable();
+            return tracePatternRejected("patternReject.ineligible");
         }
         FactoryRuntime factory = runtime.factoryRuntime();
         if (hasFactoryController()) {
@@ -582,51 +600,58 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 : PatternStartReservation.RecipeSelection.LAST_RECIPE;
         if (recipe == null) recipe = RecipeRegistry.catalogForPool(currentRecipePoolId()).recipes().stream()
                 .filter(candidate -> recipeId.equals(candidate.id())).findFirst().orElse(null);
-        if (recipe == null || !supportsPatternRecipe(recipe)) return PatternStartReservation.unavailable();
+        if (recipe == null || !supportsPatternRecipe(recipe)) return tracePatternRejected("patternReject.unsupportedRecipe");
         EffectiveRecipe effective = effectivePatternRecipe(recipe);
         if (effective == null || recipeParallelism > effective.parallelismLimit()
                 || !(exact ? CraftingRuntime.samePromisedOutputs(unitRecipeOutputs, effective.outputs(), recipeParallelism)
                 : patternOutputsMatch(effective.outputs(), unitRecipeOutputs))) {
-            return PatternStartReservation.unavailable();
+            return tracePatternRejected("patternReject.limitsOrOutputs");
         }
         if (hasFactoryController()) {
             FactoryRuntime.PatternLane lane = factory.reserveSelectedPatternStart(recipe, recipeParallelism,
                     requestCapabilities, sourcePort, exact);
-            if (lane == null) return PatternStartReservation.unavailable();
+            if (lane == null) return tracePatternRejected("patternReject.noLane");
             return PatternStartReservation.reserved(recipe, lane.laneId(), lane.runtime(), lane.preparedStart(),
                     () -> factory.releasePatternStart(lane)).withRecipeSelection(selection)
                     .guard(() -> factory.patternStartCurrent(lane))
                     .afterCommit(() -> factory.rememberPatternStartedRecipe(lane));
         }
         if (hasPendingNormalThreadSearchOrStart()) {
-            return PatternStartReservation.unavailable();
+            return tracePatternRejected("patternReject.pendingSearch");
         }
         CraftingRuntime crafting = runtime.craftingRuntime();
         CraftingRuntime.PreparedStart prepared = exact
                 ? crafting.prepareExactPatternStart(recipe, recipeParallelism, requestCapabilities, sourcePort)
                 : crafting.prepareHostedPatternStart(recipe, recipeParallelism, requestCapabilities, sourcePort);
-        if (prepared == null) return PatternStartReservation.unavailable();
+        if (prepared == null) return tracePatternRejected("patternReject.prepare");
         if (!crafting.reservePatternStart()) {
             crafting.releasePatternStart(prepared);
-            return PatternStartReservation.unavailable();
+            return tracePatternRejected("patternReject.busy");
         }
         return PatternStartReservation.reserved(recipe, "", crafting, prepared,
                 () -> crafting.releasePatternStart(prepared)).withRecipeSelection(selection)
                 .guard(() -> supportsPatternRecipe(prepared.recipe().source()));
     }
 
+    private PatternStartBatchReservation traceBatchRejected(String reason) {
+        var trace = FactorySearchTrace.of(this);
+        if (trace != null) trace.count(reason, 1);
+        return PatternStartBatchReservation.unavailable();
+    }
+
     /** Admits as many pattern starts as this controller can reserve for a single external batch. */
     public PatternStartBatchReservation reservePatternStarts(BlockPos sourcePort, List<MachineOutput> patternOutputs,
                                                              long requestedParallelism,
                                                              LongFunction<List<MachineCapability>> capabilitiesForParallelism) {
+        tracePatternRequest("pattern.batch");
         if (requestedParallelism <= 0L || capabilitiesForParallelism == null) {
-            return PatternStartBatchReservation.unavailable();
+            return traceBatchRejected("patternReject.arguments");
         }
         ControllerRuntimeSnapshot snapshot = currentRuntimeSnapshot();
         if (sourcePort == null || patternOutputs == null || !snapshot.structure().formed()
                 || !snapshot.structure().structureAreaLoaded() || redstonePaused
                 || !snapshot.linkedPortPositions().contains(sourcePort)) {
-            return PatternStartBatchReservation.unavailable();
+            return traceBatchRejected("patternReject.ineligible");
         }
         for (MachineRecipe recipe : recipesForMachine()) {
             if (!patternOutputsMatch(recipe, snapshot, patternOutputs)) continue;
@@ -636,13 +661,13 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 CraftingRuntime.PreparedStart prepared = crafting.preparePatternStart(recipe, parallelism,
                         capabilitiesForParallelism.apply(parallelism), sourcePort);
                 if (prepared == null || !crafting.reservePatternStart()) {
-                    return PatternStartBatchReservation.unavailable();
+                    return traceBatchRejected("patternReject.prepareOrBusy");
                 }
                 PatternStartReservation reservation = PatternStartReservation.reserved(recipe, "", crafting, prepared,
                         () -> crafting.releasePatternStart(prepared));
                 return reservation.status() == PatternStartReservation.Status.RESERVED
                         ? PatternStartBatchReservation.reserved(List.of(reservation))
-                        : PatternStartBatchReservation.unavailable();
+                        : traceBatchRejected("patternReject.notReserved");
             }
             FactoryRecipeScheduler scheduler = factoryScheduler();
             scheduler.setThreadLimit(effectiveFactoryThreadLimit());
@@ -666,10 +691,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 releaseFailedPatternProposals(reservations, exception);
                 throw exception;
             }
-            return reservations.isEmpty() ? PatternStartBatchReservation.unavailable()
+            return reservations.isEmpty() ? traceBatchRejected("patternReject.noLane")
                     : PatternStartBatchReservation.reserved(reservations);
         }
-        return PatternStartBatchReservation.unavailable();
+        return traceBatchRejected("patternReject.noAdmissibleMatch");
     }
 
     /**
@@ -748,6 +773,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     public void onPatternStartCommitted() {
+        var trace = FactorySearchTrace.of(this);
+        if (trace != null) trace.count("patternActivated", 1);
         if (runtime.craftingRuntime().active()) normalRecipeThread.rememberStartedRecipe();
         setActiveState(true);
         syncRuntimeStateIfChanged();
@@ -1365,6 +1392,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
     public void notifyResourceAvailability(ResourceAvailabilityNotifier.Reason reason, @Nullable Object resource,
                                           @Nullable BlockPos sourcePos) {
         if (reason == null) return;
+        var trace = FactorySearchTrace.of(this);
+        if (trace != null) trace.count("wake." + reason, 1);
         runtime.componentRuntime().markCapabilityPresentationChanged(sourcePos);
         long gameTime = level == null ? Long.MIN_VALUE : level.getGameTime();
         if (lastResourceAvailabilityTick != gameTime) {
@@ -1940,6 +1969,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return;
         }
         if (level instanceof ServerLevel serverLevel) {
+            var trace = FactorySearchTrace.of(this);
+            long start = trace == null ? 0 : System.nanoTime();
             SharedIoCoordinator sharedIo = SharedIoCoordinator.get(serverLevel);
             sharedIo.markControllerEligible(this, serverLevel.getGameTime());
             ServerLevel previousTickingLevel = tickingLevel;
@@ -1952,6 +1983,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 }
             } finally {
                 tickingLevel = previousTickingLevel;
+                if (trace != null) trace.ticker(start, runtime.factoryRuntime().laneCount(),
+                        runtime.factoryRuntime().laneLimit(), runtime.factoryRuntime().activeLaneCount());
             }
         }
     }

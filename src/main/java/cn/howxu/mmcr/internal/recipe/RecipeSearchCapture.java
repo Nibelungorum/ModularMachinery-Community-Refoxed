@@ -39,6 +39,7 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Candidate;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Kind;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Overlap;
@@ -115,6 +116,7 @@ final class RecipeSearchCapture {
 
     private RecipeSearchSnapshot capture(ControllerRuntimeSnapshot runtime, long catalogVersion,
                                           long maximumParallelism, List<EffectiveRecipe> recipes, boolean routingOmitted) {
+        var trace = FactorySearchTrace.preparing();
         Set<ResourceLocation> needed = new HashSet<>();
         for (EffectiveRecipe recipe : recipes) {
             for (MachineRequirement declared : recipe.requirements()) {
@@ -136,7 +138,9 @@ final class RecipeSearchCapture {
                 if (!needed.contains(capability.view().type().id())) continue;
                 AsyncPlanningFacet facet = capability.facet(AsyncPlanningFacet.class).orElse(null);
                 if (facet == null) continue;
+                long readStart = trace == null ? 0 : System.nanoTime();
                 AsyncCapabilitySnapshot snapshot = facet.captureSnapshot();
+                if (trace != null) trace.timing("physicalSnapshot", readStart);
                 snapshots.put(index, snapshot);
                 Object storage = resourceStorage(capability);
                 var physical = storage instanceof ResourceSearch.Access custom ? custom.searchStorage() : storage;
@@ -144,19 +148,27 @@ final class RecipeSearchCapture {
                         || capability.facet(RecipeEnergyPrefetchFacet.class).isPresent()
                         || capability.facet(EnergyOutputAdmissionFacet.class).isPresent();
                 if (snapshot instanceof AsyncCapabilitySnapshot.Resource resource && storage != null) {
+                    ItemHandlerFacet items = capability.facet(ItemHandlerFacet.class).orElse(null);
+                    var view = trace != null && items != null && capability.view().directions().supports(IOType.INPUT)
+                            ? new FactorySearchTrace.Inventory(resource.slots().size()) : null;
                     int[] slotPools = new int[resource.slots().size()];
                     for (int slot = 0; slot < slotPools.length; slot++) {
+                        if (view != null) {
+                            var observed = resource.slots().get(slot);
+                            observed.resource().ifPresent(value -> view.slot(value.resourceId(), observed.amount()));
+                        }
                         int pool = resourceCell(storage, resource, slot);
                         slotPools[slot] = pool;
                         ((AsyncCapabilitySnapshot.Resource) pools.get(pool)).slots().getFirst().resource()
                                 .ifPresent(value -> resources.add(capability.view().type().id(), value));
                     }
-                    ItemHandlerFacet items = capability.facet(ItemHandlerFacet.class).orElse(null);
+                    if (view != null) trace.input(view);
                     resourcePorts[index] = new ResourcePort(storage, slotPools, items != null && items.supportsLargeStacks(),
                             outputCapacities.computeIfAbsent(storage, ignoredStorage -> new HashMap<>()));
                 }
             }
         }
+        long candidateStart = trace == null ? 0 : System.nanoTime();
         List<Candidate> candidates = new ArrayList<>(recipes.size());
         for (EffectiveRecipe recipe : recipes) {
             MachineRecipe source = recipe.source();
@@ -212,6 +224,7 @@ final class RecipeSearchCapture {
                     Math.min(maximumParallelism, recipe.parallelismLimit()), staticFailure == null ? null : staticFailure.id(),
                     rules, scopes, overlaps.computeIfAbsent(source, RecipeSearchCapture::overlap), proof, proofIndex));
         }
+        if (trace != null) trace.timing("candidateRulesAndOverlapDescriptors", candidateStart);
         return new RecipeSearchSnapshot(new RecipeSearchSnapshot.Stamp(catalogVersion, runtime.structure().version(),
                 runtime.capabilityVersion(), runtime.modifierVersion(), runtime.stateVersion(), runtime.upgradeContentRevision(),
                 routing == null ? -1L : routing.revision(), runtime.maxParallelism(), runtime.factory().laneLimit()), pools, candidates);

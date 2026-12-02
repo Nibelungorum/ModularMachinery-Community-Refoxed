@@ -30,6 +30,7 @@ import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.internal.async.MainThreadStep;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.util.IOType;
 import java.util.Collections;
@@ -408,7 +409,15 @@ public final class FactoryRuntime {
                                              List<MachineRecipe> candidates, long structureVersion) {
         SharedSearchKey key = sharedSearchKey(context, lane);
         if (!tryAcquireSharedSearch(key, lane, context.gameTime())) return StartResult.DEFERRED;
+        var trace = FactorySearchTrace.of(controller);
+        long start = trace == null ? 0 : System.nanoTime();
         FactoryRecipeThread.SearchStartOutcome outcome = lane.searchAndStartRecipeDetailed(context, candidates, structureVersion);
+        if (trace != null) {
+            trace.count("syncSearch", 1);
+            trace.count("syncCandidates", candidates.size());
+            trace.count("syncResult." + outcome.startResult(), 1);
+            trace.timing("syncSearch", start);
+        }
         shareEquivalentFailure(key, lane, context, candidates, outcome.searchResult(), outcome.startResult());
         completeSharedSearch(key, lane, outcome.startResult());
         return outcome.startResult();
@@ -423,6 +432,8 @@ public final class FactoryRuntime {
             if (!dueLanes.contains(lane) && !lane.hasFullSearchPending()) continue;
             if (finishedThisTick.contains(lane) && !dueLanes.contains(lane)
                     && !lane.hasFullSearchPending()) continue;
+            var trace = FactorySearchTrace.of(controller);
+            if (trace != null) trace.count(dueLanes.contains(lane) ? "schedule.due" : "schedule.pending", 1);
             scheduleAsyncSearch(context, lane, level);
         }
         if (activeCounts.isEmpty() && startReservations.isEmpty() && patternStartReservations.isEmpty()) return;
@@ -430,6 +441,8 @@ public final class FactoryRuntime {
             if (fullSearchCandidates(context, null).isEmpty()) break;
             FactoryRecipeThread lane = FactoryRecipeThread.simple(controller, "factory-" + nextFactoryLaneId++);
             addLane(lane);
+            var trace = FactorySearchTrace.of(controller);
+            if (trace != null) trace.count("schedule.newLane", 1);
             boolean scheduled = scheduleAsyncSearch(context, lane, level);
             SharedSearchState shared = sharedSearches.get(sharedSearchKey(context, lane));
             boolean equivalentPending = shared != null && shared.inFlight && shared.owner != lane;
@@ -482,6 +495,14 @@ public final class FactoryRuntime {
         long coreRecipeSetVersion = lane.coreRecipeSetVersion();
         long lifecycleEpoch = controller.lifecycleEpoch();
         long searchId = ++nextAsyncSearchId;
+        var trace = FactorySearchTrace.of(controller);
+        long start = trace == null ? 0 : System.nanoTime();
+        if (trace != null) {
+            trace.count("asyncPrepare", 1);
+            trace.count("restartBeforeSearch." + restart, 1);
+            trace.count("asyncCandidates", candidates.size());
+            trace.enterPreparation();
+        }
         try {
             workerRequest = captureWorkerSearch(context, candidates, lane.laneId(), searchId);
         } catch (RuntimeException exception) {
@@ -495,6 +516,11 @@ public final class FactoryRuntime {
             reserveStart(lane, started.ownsStart());
             completeSharedSearch(sharedKey, lane, started);
             return false;
+        } finally {
+            if (trace != null) {
+                trace.leavePreparation();
+                trace.timing("mainPrepare", start);
+            }
         }
         if (coreRecipeSetVersion != lane.coreRecipeSetVersion() || lifecycleEpoch != controller.lifecycleEpoch()) {
             cancelSharedSearch(sharedKey, lane);
@@ -567,7 +593,13 @@ public final class FactoryRuntime {
             return MainThreadStep.Result.failure(new IllegalStateException("Factory async search became stale"));
         }
         if (step instanceof MainThreadStep.RecipeSearchProofStep proof) {
+            var trace = FactorySearchTrace.of(controller);
+            long start = trace == null ? 0 : System.nanoTime();
             RecipeSearchProof.Result evidence = request.workerRequest().request.prove(proof.request(), lane.runtime());
+            if (trace != null) {
+                trace.count("mainProof", 1);
+                trace.timing("proof." + proof.request().reason(), start);
+            }
             if (!asyncSearchStillValid(lane, request, catalogVersion)) {
                 removePendingSearch(lane, request);
                 cancelSharedSearch(request.sharedKey(), lane);
@@ -576,6 +608,8 @@ public final class FactoryRuntime {
             return MainThreadStep.Result.value(evidence);
         }
         ServerLevel level = (ServerLevel) controller.getLevel();
+        var completedTrace = FactorySearchTrace.of(controller);
+        if (completedTrace != null) completedTrace.worker(request.workerRequest().continuation.completedCost());
         StructureClaimRegistry.ResourceDomain domain = controller.resourceDomain();
         if (domain == null) {
             removePendingSearch(lane, request);
@@ -601,6 +635,8 @@ public final class FactoryRuntime {
                     }
                     StartResult started = lane.startSearchResult(request.context(), available,
                             request.context().snapshot().structure().version(), result);
+                    var trace = FactorySearchTrace.of(controller);
+                    if (trace != null) trace.count("asyncOwnerResult." + started, 1);
                     reserveStart(lane, started.ownsStart());
                     admitEquivalentLanes(lane, request, result, started);
                     shareEquivalentFailure(lane, request, result, started);
@@ -1374,6 +1410,8 @@ public final class FactoryRuntime {
                                                     List<MachineRecipe> candidates,
                                                      long maxParallelism, long gameTime) {
         fullSearchContexts++;
+        var trace = FactorySearchTrace.of(controller);
+        long start = trace == null ? 0 : System.nanoTime();
         MachineRecipeCatalog catalog = RecipeRegistry.catalogForPool(controller.currentRecipePoolId());
         ResourceLocation recipePoolId = controller.currentRecipePoolId();
         if (!Objects.equals(cachedCandidateRecipePoolId, recipePoolId)) {
@@ -1382,9 +1420,20 @@ public final class FactoryRuntime {
         }
         List<MachineRecipe> candidateSnapshot = candidatesForPool(nonNullCandidates(candidates), recipePoolId);
         List<MachineRecipe> ordered = orderedCandidates(candidateSnapshot, catalog);
+        long readStart = trace == null ? 0 : System.nanoTime();
         Set<Item> inputItems = currentInputItems();
+        if (trace != null) trace.timing("inputIndexRead", readStart);
+        long filterStart = trace == null ? 0 : System.nanoTime();
         if (inputItems != null && candidatesBelongToCatalog(candidateSnapshot, catalog)) {
             ordered = filterIndexedCandidates(ordered, catalog, inputItems);
+        }
+        if (trace != null) {
+            trace.count("context", 1);
+            trace.count("poolCandidates", candidateSnapshot.size());
+            trace.count("indexedCandidates", ordered.size());
+            trace.timing("inputIndexFilter", filterStart);
+            trace.contextShape(maxParallelism, inputItems == null ? -1 : inputItems.size(), candidateSnapshot.size(), ordered.size());
+            trace.timing("context", start);
         }
         return new FactorySearchContext(snapshot, ordered, controller.componentRuntime().capabilitySnapshot(),
                 controller.componentRuntime().modifierList(), catalog.version(),

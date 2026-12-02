@@ -124,6 +124,9 @@
   "block.mmcr.upgrade_bus_super": "超级升级总线",
   "block.mmcr.upgrade_bus_ultimate": "究极升级总线",
 
+  "command.mmcr.searchtrace.controller": "请选择已加载的机器控制器。",
+  "command.mmcr.searchtrace.busy": "另一段工厂搜索采集尚未结束。",
+  "command.mmcr.searchtrace.started": "开始采集 %s（200 tick 或 30 秒）；在 debug.log 中搜索 [factory-search]。",
   "command.mmcr.build.default": "(默认)",
   "command.mmcr.build.no_machine": "§4[DEBUG]§r 未注册机器 %s。请使用 /mmcr reload 或检查 KubeJS 绑定。",
   "command.mmcr.build.accepted": "MMCR 已接受搭建任务，共 %s 个方块，位置 %s%s",

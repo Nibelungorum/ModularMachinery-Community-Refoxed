@@ -14,6 +14,7 @@ import cn.howxu.mmcr.publicapi.event.RegisterControllerUiProtocolsEvent;
 import cn.howxu.mmcr.config.ClientConfig;
 import cn.howxu.mmcr.config.CommonConfig;
 import cn.howxu.mmcr.config.ServerConfig;
+import cn.howxu.mmcr.internal.diagnostic.FactorySearchTrace;
 import cn.howxu.mmcr.internal.command.BuildCommand;
 import cn.howxu.mmcr.internal.command.ExportCommand;
 import cn.howxu.mmcr.internal.command.ReloadCommand;
@@ -166,6 +167,7 @@ public final class ModEventRegistration {
 
     static void registerCommands(RegisterCommandsEvent event) {
         ReloadCommand.register(event.getDispatcher());
+        FactorySearchTrace.register(event.getDispatcher());
         BuildCommand.register(event.getDispatcher());
         ExportCommand.register(event.getDispatcher());
     }
