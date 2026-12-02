@@ -116,13 +116,11 @@ public final class FactoryRuntime {
      */
     private static final class ExhaustedAdmission {
         final MachineRecipeCatalog catalog;
-        final List<MachineModifier> modifiers;
         final Map<ResourceLocation, Integer> limits;
         int recipesBelowLimit;
 
-        ExhaustedAdmission(MachineRecipeCatalog catalog, List<MachineModifier> modifiers, Map<ResourceLocation, Integer> limits) {
+        ExhaustedAdmission(MachineRecipeCatalog catalog, Map<ResourceLocation, Integer> limits) {
             this.catalog = catalog;
-            this.modifiers = modifiers;
             this.limits = limits;
         }
 
@@ -1599,17 +1597,16 @@ public final class FactoryRuntime {
 
     private boolean catalogQuotaExhausted(MachineRecipeCatalog catalog) {
         if (activeRecipeCounts.size() < catalog.recipes().size()) return false;
-        var modifiers = controller.componentRuntime().modifierList();
         var previous = exhaustedAdmission;
-        if (previous != null && previous.catalog == catalog && previous.modifiers == modifiers)
+        if (previous != null && previous.catalog == catalog)
             return previous.recipesBelowLimit == 0;
         Map<ResourceLocation, Integer> limits = new HashMap<>();
         for (MachineRecipe recipe : catalog.recipes()) {
-            int limit = EffectiveRecipeResolver.recipeThreadLimit(recipe, modifiers);
+            int limit = EffectiveRecipeResolver.recipeThreadLimit(recipe);
             if (activeRecipeCounts.getOrDefault(recipe.id(), 0) < limit) return false;
             limits.put(recipe.id(), limit);
         }
-        exhaustedAdmission = new ExhaustedAdmission(catalog, modifiers, limits);
+        exhaustedAdmission = new ExhaustedAdmission(catalog, limits);
         return true;
     }
 
@@ -2003,7 +2000,7 @@ public final class FactoryRuntime {
     }
 
     private int recipeThreadLimit(MachineRecipe recipe) {
-        return EffectiveRecipeResolver.recipeThreadLimit(recipe, controller.componentRuntime().modifierList());
+        return EffectiveRecipeResolver.recipeThreadLimit(recipe);
     }
 
     private void reserveStart(FactoryRecipeThread lane, boolean started) {

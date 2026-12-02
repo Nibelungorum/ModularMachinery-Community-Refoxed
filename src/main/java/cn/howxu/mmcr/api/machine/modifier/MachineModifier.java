@@ -27,7 +27,7 @@ public sealed interface MachineModifier permits MachineModifier.Numeric, Machine
 
     static double apply(Collection<MachineModifier> modifiers, ModifierTarget target, double value,
                         boolean affectsChance) {
-        if (modifiers == null || modifiers.isEmpty()) return value;
+        if (target == ModifierTarget.RECIPE_THREADS || modifiers == null || modifiers.isEmpty()) return value;
         return terms(modifiers, target, affectsChance, value).apply(value);
     }
 

@@ -187,7 +187,7 @@ class MachineRecipeJsonTest {
             assertThat(modifierValue.getOperation()).isEqualTo(RecipeModifier.Operation.MULTIPLY);
             assertThat(modifierValue.getModifier()).isEqualTo(2.0F);
         });
-        assertThat(recipe.maxThreads()).isEqualTo(4);
+        assertThat(recipe.maxThreads()).isOne();
         assertThat(recipe.isParallelized()).isTrue();
         assertThat(recipe.doesCancelRecipeOnPerTickFailure()).isTrue();
         assertThat(recipe.allowPartialOutputs()).isTrue();
@@ -396,12 +396,18 @@ class MachineRecipeJsonTest {
                     assertThat(error.path()).isEqualTo("requirements");
                     assertThat(error.getCause()).isNotNull();
                 });
+    }
 
-        var negativeThreads = recipeJson();
-        negativeThreads.addProperty("max_threads", -1);
-        assertThatThrownBy(() -> MachineRecipeJson.parse(id("negative_threads"), negativeThreads, registries))
-                .isInstanceOfSatisfying(MachineRecipeJson.RecipeJsonException.class, error ->
-                        assertThat(error.path()).isEqualTo("max_threads"));
+    @Test
+    void legacy_max_threads_is_ignored_by_both_datapack_readers() {
+        var json = recipeJson();
+        for (int legacy : List.of(-1, 0, 4)) {
+            json.addProperty("max_threads", legacy);
+            assertThat(MachineRecipeJson.parse(id("legacy_threads"), json, registries).maxThreads()).isOne();
+            var decoded = MachineRecipeSerializer.INSTANCE.codec().codec()
+                    .parse(registries.createSerializationContext(JsonOps.INSTANCE), json).getOrThrow();
+            assertThat(decoded.maxThreads()).isOne();
+        }
     }
 
     private static JsonObject recipeJson() {

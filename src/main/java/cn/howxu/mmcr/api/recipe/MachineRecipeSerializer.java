@@ -18,7 +18,7 @@ public final class MachineRecipeSerializer {
     public static final RecipeSerializer<MachineRecipe> INSTANCE = new RecipeSerializer<>() {
         @Override
         public MapCodec<MachineRecipe> codec() {
-            return MachineRecipe.CODEC;
+            return MachineRecipe.DATAPACK_CODEC;
         }
 
         @Override

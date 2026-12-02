@@ -269,8 +269,8 @@ class FactoryRuntimeTest {
         var item = new ItemStack(Items.DIAMOND);
         var effects = new ModifierDefinition(List.of(
                 MachineModifier.numeric("parallelism", "machine", 0.5, "add_ratio", false),
-                MachineModifier.numeric("factory_threads", "machine", 3, "add_ratio", false),
-                MachineModifier.numeric("recipe_threads", "recipe", -0.25, "add_ratio", false),
+                MachineModifier.numeric("factory_threads", "machine", 2, "add_ratio", false),
+                MachineModifier.numeric("recipe_threads", "recipe", -0.75, "add_ratio", false),
                 MachineModifier.numeric("duration", "input", -0.25, "add_ratio", false)));
         var vetoItem = new ItemStack(Items.REDSTONE);
         var singleBatch = new ModifierDefinition(List.of(MachineModifier.parallelized(false),
@@ -293,7 +293,7 @@ class FactoryRuntimeTest {
 
             setItem(bus.itemHandler(), 0, item);
             tickAttachedFactory(controller);
-            assertThat(factory.laneLimit()).isEqualTo(4);
+            assertThat(factory.laneLimit()).isEqualTo(3);
             assertThat(factory.activeRuntimes()).hasSize(3).contains(original).filteredOn(job -> job != original)
                     .allSatisfy(job -> {
                         assertThat(job.totalTick()).isEqualTo(75);

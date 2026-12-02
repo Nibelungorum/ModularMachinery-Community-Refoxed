@@ -43,7 +43,7 @@ class EffectiveRecipeResolverTest {
                 MachineModifier.parallelized(false)));
 
         assertThat(effective.duration()).isEqualTo(1);
-        assertThat(effective.recipeThreadLimit()).isEqualTo(10);
+        assertThat(effective.recipeThreadLimit()).isEqualTo(recipe.maxThreads());
         assertThat(effective.parallelized()).isFalse();
         assertThat(effective.parallelismLimit()).isEqualTo(1L);
         assertThat(effective.modifierVersion()).isEqualTo(3L);
@@ -65,7 +65,7 @@ class EffectiveRecipeResolverTest {
     }
 
     @Test
-    void zero_recipe_thread_limit_remains_unbounded_before_modifiers_are_applied() {
+    void zero_programmatic_recipe_thread_limit_remains_unbounded() {
         MachineRecipe recipe = MachineRecipe.fromCanonical(MMCR.id("unbounded_recipe_threads"), MMCR.id("pool"), 20,
                 List.of(), List.of(), List.of(), 0, 0, false, true, false, Set.of());
 
@@ -86,7 +86,7 @@ class EffectiveRecipeResolverTest {
     }
 
     @Test
-    void recipe_thread_ratio_is_re_evaluated_on_new_versions_without_scaling_parallelism_again() {
+    void recipe_thread_modifiers_are_ignored_while_parallelism_tracks_new_versions() {
         var recipe = MachineRecipe.fromCanonical(MMCR.id("thread_ratio"), MMCR.id("pool"), 100,
                 List.of(), List.of(), List.of(), 0, 10, false, true, false, Set.of());
         var cache = new EffectiveRecipeSet.Cache();
@@ -96,7 +96,7 @@ class EffectiveRecipeResolverTest {
         var first = cache.resolve(snapshot(3), 1, List.of(recipe), old).recipes().getFirst();
         var next = cache.resolve(snapshot(4), 1, List.of(recipe), List.of(MachineModifier.parallelized(false)))
                 .recipes().getFirst();
-        assertThat(first.recipeThreadLimit()).isEqualTo(6);
+        assertThat(first.recipeThreadLimit()).isEqualTo(recipe.maxThreads());
         assertThat(first.parallelismLimit()).isEqualTo(16);
         assertThat(next.recipeThreadLimit()).isEqualTo(10);
         assertThat(next.parallelismLimit()).isOne();
