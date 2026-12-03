@@ -16,6 +16,7 @@ import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.MachineControllerSpec;
 import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
+import cn.howxu.mmcr.api.machine.definition.RecipeStartContext;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
@@ -531,6 +532,8 @@ class InstalledRecipeProgramTest {
         var item = new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1,
                 ItemStack.EMPTY, 1F, List.of(), DataComponentPredicateSet.EMPTY, 1F);
         reads.set(0);
+        assertThat(ProgramStartCapture.independentOfContents(context.capabilitySnapshot().capabilities(), energy, energy)).isTrue();
+        assertThat(ProgramStartCapture.independentOfContents(context.capabilitySnapshot().capabilities(), energy, List.of(item))).isFalse();
         var scalar = ProgramStartCapture.prepare(context, energy, 1L, List.of(3), energy);
         assertThat(scalar.requirements().getFirst().index()).isEqualTo(3);
         assertThat(reads.get()).isZero();
@@ -539,6 +542,31 @@ class InstalledRecipeProgramTest {
         assertThat(stage.requirements()).hasSize(1);
         assertThat(stage.fallbackIndices()).isEmpty();
         assertThat(reads.get()).isPositive();
+    }
+
+    @Test
+    void same_recipe_and_parallelism_do_not_reuse_a_changed_paid_tick_requirement() {
+        var energy = RuntimeTestFixtures.energyInput(new BlockPos(1, 0, 0));
+        energy.energyStorage().setAmount(100L);
+        var controller = RuntimeTestFixtures.controller(MACHINE, energy);
+        var runtime = new CraftingRuntime(controller, controller.componentRuntime());
+        var recipe = recipe("restart_edited_energy", 1, List.of(new EnergyRequirement(7L)));
+        assertThat(runtime.start(recipe, 1L).isCrafting()).isTrue();
+        var first = runtime.ensureInstalledProgram();
+        assertThat(first).isNotNull();
+        LevelStub.setGameTime(controller.getLevel(), 1L);
+        runtime.tick();
+        runtime.finish();
+        long afterFirst = energy.energyStorage().getAmountAsLong();
+        var edited = new RecipeStartContext.ExecutionSnapshot(1, List.of(new EnergyRequirement(13L)), List.of());
+        assertThat(runtime.start(recipe, 1L, edited).isCrafting()).isTrue();
+        var next = runtime.ensureInstalledProgram();
+        assertThat(next).isNotNull();
+        assertThat(next.program()).isNotSameAs(first.program());
+        LevelStub.setGameTime(controller.getLevel(), 2L);
+        runtime.tick();
+        runtime.finish();
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(afterFirst - 13L);
     }
 
     @Test
@@ -551,11 +579,23 @@ class InstalledRecipeProgramTest {
         var recipe = RecipeTestSupport.create(MMCR.id("installed_restart_supply"), MACHINE, 1,
                 List.of(new EnergyRequirement(7L)), List.of(), List.of(), 0, 1, false, true, List.of(), false, Set.of());
         long gameTime = 0L;
-        for (long supply : new long[] {21L, 70L, 14L}) {
+        InstalledRecipeProgram previous = null;
+        // The equal-supply restart reuses only descriptors; changed parallelism needs different amounts.
+        for (long supply : new long[] {21L, 21L, 70L, 14L}) {
             energy.energyStorage().setAmount(supply);
             assertThat(runtime.start(recipe, 16L).isCrafting()).isTrue();
             assertThat(runtime.parallelism()).isEqualTo(supply / 7L);
-            runtime.ensureInstalledProgram();
+            var installed = runtime.ensureInstalledProgram();
+            assertThat(installed).isNotNull();
+            if (previous != null) {
+                assertThat(installed.ledger()).isNotSameAs(previous.ledger());
+                if (installed.program().parallelism() == previous.program().parallelism()) {
+                    assertThat(installed.program()).isSameAs(previous.program());
+                } else {
+                    assertThat(installed.program()).isNotSameAs(previous.program());
+                }
+            }
+            previous = installed;
             assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(supply);
             LevelStub.setGameTime(controller.getLevel(), ++gameTime);
             runtime.tick();

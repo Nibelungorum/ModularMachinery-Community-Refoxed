@@ -1018,6 +1018,8 @@ class MachineWorkModeIntegrationTest {
         assertThat(controller.runtimeSnapshot().crafting().status().isCrafting()).isTrue();
         assertThat(starts).hasValue(1);
         assertThat(finishes).hasValue(0);
+        var firstProgram = thread.runtime().installedProgram();
+        assertThat(firstProgram).isNotNull();
         for (int tick = 0; tick < 6 && starts.get() < 2; tick++) {
             RuntimeTestFixtures.advanceGameTime(level);
             RuntimeTestFixtures.beginLevelTick(level, true);
@@ -1035,6 +1037,12 @@ class MachineWorkModeIntegrationTest {
 
         assertThat(starts).hasValue(2);
         assertThat(finishes).hasValue(1);
+        var restarted = thread.runtime().installedProgram();
+        assertThat(restarted).isNotNull().isNotSameAs(firstProgram);
+        assertThat(restarted.program()).isSameAs(firstProgram.program());
+        assertThat(restarted.identity()).isNotEqualTo(firstProgram.identity());
+        assertThat(restarted.ledger()).isNotSameAs(firstProgram.ledger());
+        assertThat(firstProgram.current()).isFalse();
         assertThat(RuntimeTestFixtures.craftingRuntime(controller).tickCount()).isZero();
         assertThat(thread.isStartPending()).isFalse();
         completeAsyncLevelTick(level);

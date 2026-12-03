@@ -1627,8 +1627,15 @@ public final class FactoryRuntime {
             }
         }
         // A submitted restart is not a committed restart. Failed, pending and explicitly woken work stays queued.
-        if (!readyLanes.isEmpty()) readyLanes.removeIf(lane -> lane.runtime().active()
-                && !lane.isStartPending() && !lane.hasFullSearchPending());
+        if (!readyLanes.isEmpty()) readyLanes.removeIf(lane -> {
+            if (!lane.runtime().active() || lane.isStartPending() || lane.hasFullSearchPending()) return false;
+            // A committed restart already in the ticking set needs no local schedule refresh.
+            // Leave deadline/search cleanup and global invalidations to refreshLaneSchedules.
+            if (lane.runtime().installedProgram() != null && tickingLanes.contains(lane)
+                    && !scheduledDeadlines.containsKey(lane) && !searchWaitingLanes.contains(lane)
+                    && !pendingAsyncSearches.containsKey(lane)) dirtyLaneSchedules.remove(lane);
+            return true;
+        });
     }
 
     private boolean usesWholeCatalog(MachineRecipeCatalog catalog) {

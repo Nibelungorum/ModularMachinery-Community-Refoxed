@@ -53,7 +53,8 @@ public final class MachineRecipeThread extends RecipeThread {
 
     @Override
     protected void onStarted() {
-        rememberStartedRecipe();
+        // RecipeThread.completeStartCommit installs once after this notification.
+        rememberRecipe();
         if (controlsControllerRuntime) controller.onNormalRecipeThreadStarted();
     }
 
@@ -103,6 +104,12 @@ public final class MachineRecipeThread extends RecipeThread {
     }
 
     public void rememberStartedRecipe() {
+        if (runtime.recipe() == null) return;
+        rememberRecipe();
+        installStartedProgram();
+    }
+
+    private void rememberRecipe() {
         MachineRecipe recipe = runtime.recipe();
         if (recipe == null) return;
         lastRecipe = recipe;
@@ -110,7 +117,6 @@ public final class MachineRecipeThread extends RecipeThread {
         lastRecipeRequiresPatternRequest = runtime.requiresPatternRequest();
         restartPending = false;
         clearFullSearchRequest();
-        installStartedProgram();
     }
 
     public void markRecipeFinished() {
