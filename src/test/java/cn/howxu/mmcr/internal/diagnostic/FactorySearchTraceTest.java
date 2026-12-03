@@ -25,9 +25,14 @@ class FactorySearchTraceTest {
         timings.add(Phase.FACTORY, 20);
         timings.add(Phase.CONTROLLER_WORK, 100);
         timings.add(Phase.STRUCTURE_TICK, 15);
+        timings.add(Phase.RUNTIME, 115);
         timings.finish(120, true);
 
         var idle = timings.summary(Group.IDLE_NO_SEARCH);
+        long[] inclusive = idle.inclusive();
+        assertEquals(60, inclusive[Phase.FACTORY.ordinal()]);
+        assertEquals(100, inclusive[Phase.CONTROLLER_WORK.ordinal()]);
+        assertEquals(115, inclusive[Phase.RUNTIME.ordinal()]);
         assertEquals(37, idle.ns[Phase.FACTORY.ordinal()]);
         assertEquals(4, idle.ns[Phase.WAIT_CHECK.ordinal()]);
         assertEquals(2, idle.calls[Phase.FACTORY.ordinal()]);
@@ -75,7 +80,7 @@ class FactorySearchTraceTest {
         timings.finish(5, true);
 
         assertEquals(2, timings.summary(Group.SEARCH).entries[Method.structureSnapshot.ordinal()]);
-        assertEquals(1, timings.summary(Group.IDLE_NO_SEARCH).entries[Method.structureSnapshot.ordinal()]);
+        assertEquals(1, timings.summary(Group.WAIT_HIT).entries[Method.structureSnapshot.ordinal()]);
     }
 
     @Test

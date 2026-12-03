@@ -124,6 +124,10 @@ public final class ControllerScreenTextState implements ControllerScreenText {
         dirty = false;
     }
 
+    public boolean hasPendingReplacements() {
+        return !pendingReplacements.isEmpty();
+    }
+
     public void flushReplacements() {
         if (pendingReplacements.isEmpty()) return;
         Map<Key, ControllerScreenTextSnapshot.Line> candidate = new LinkedHashMap<>(lines);

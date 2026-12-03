@@ -18,7 +18,8 @@ import java.util.Objects;
  * @author howxu <dev@howxu.cn>
  */
 public final class ControllerScreenTextRegistry {
-    private static final Map<ResourceLocation, List<Entry>> HANDLERS = new LinkedHashMap<>();
+    // Publish immutable per-machine handler lists on registration, not on every controller tick.
+    private static volatile Map<ResourceLocation, List<Entry>> handlersByMachine = Map.of();
 
     private ControllerScreenTextRegistry() {
     }
@@ -29,12 +30,13 @@ public final class ControllerScreenTextRegistry {
         return add(machineId, handler);
     }
 
+    public static boolean hasHandlers(ResourceLocation machineId) {
+        return handlersByMachine.containsKey(machineId);
+    }
+
     public static void apply(ControllerRuntimeContext context) {
         Objects.requireNonNull(context, "context");
-        List<Entry> handlers;
-        synchronized (ControllerScreenTextRegistry.class) {
-            handlers = List.copyOf(HANDLERS.getOrDefault(context.machineId(), List.of()));
-        }
+        List<Entry> handlers = handlersByMachine.getOrDefault(context.machineId(), List.of());
         for (Entry entry : handlers) {
             if (!entry.isRegistered()) continue;
             try {
@@ -47,16 +49,25 @@ public final class ControllerScreenTextRegistry {
 
     /** Test-only helper. Never call from production code. */
     static synchronized void clearForTesting() {
-        HANDLERS.values().stream().flatMap(List::stream).toList().forEach(Entry::deactivateInternal);
-        HANDLERS.clear();
+        handlersByMachine.values().forEach(list -> list.forEach(Entry::deactivateInternal));
+        handlersByMachine = Map.of();
     }
 
     private static Registration add(ResourceLocation machineId, ControllerScreenTextHandler handler) {
         Objects.requireNonNull(machineId, "machineId");
         Objects.requireNonNull(handler, "handler");
         Entry entry = new Entry(machineId, handler);
-        HANDLERS.computeIfAbsent(machineId, ignored -> new ArrayList<>()).add(entry);
+        List<Entry> entries = new ArrayList<>(handlersByMachine.getOrDefault(machineId, List.of()));
+        entries.add(entry);
+        publish(machineId, entries);
         return entry;
+    }
+
+    private static void publish(ResourceLocation machineId, List<Entry> entries) {
+        var next = new LinkedHashMap<>(handlersByMachine);
+        if (entries.isEmpty()) next.remove(machineId);
+        else next.put(machineId, List.copyOf(entries));
+        handlersByMachine = Map.copyOf(next);
     }
 
     private static void requireMutationThread(String operation) {
@@ -88,7 +99,7 @@ public final class ControllerScreenTextRegistry {
     private static final class Entry implements Registration {
         private final ResourceLocation machineId;
         private final ControllerScreenTextHandler handler;
-        private boolean registered = true;
+        private volatile boolean registered = true;
 
         private Entry(ResourceLocation machineId, ControllerScreenTextHandler handler) {
             this.machineId = machineId;
@@ -115,11 +126,9 @@ public final class ControllerScreenTextRegistry {
         private void unregisterInternal() {
             if (!registered) return;
             deactivateInternal();
-            List<Entry> entries = HANDLERS.get(machineId);
-            if (entries != null) {
-                entries.remove(this);
-                if (entries.isEmpty()) HANDLERS.remove(machineId);
-            }
+            var entries = new ArrayList<>(handlersByMachine.get(machineId));
+            entries.remove(this);
+            publish(machineId, entries);
         }
 
         private void deactivateInternal() {
@@ -127,9 +136,7 @@ public final class ControllerScreenTextRegistry {
         }
 
         private boolean isRegistered() {
-            synchronized (ControllerScreenTextRegistry.class) {
-                return registered;
-            }
+            return registered;
         }
     }
 }

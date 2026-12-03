@@ -700,13 +700,6 @@ public final class StructureRuntime {
                     mismatchDiagnostic, lastStructureError, checkReason, componentRefreshRequired, chunkStateEpoch);
         }
 
-        StructureWorkSnapshot withCheckCounter(int value) {
-            return new StructureWorkSnapshot(dirty, value, nextCheckTick, scan, scanMachine, scanCandidate,
-                    previousMismatch, previousMismatchPattern, pendingInvalidation, scanSteppedTick, scanStartedTick,
-                    checkActive, diagnosticRequested, diagnosticPlayerId, diagnosticDimension, formationFailure,
-                    mismatchDiagnostic, lastStructureError, checkReason, componentRefreshRequired, chunkStateEpoch);
-        }
-
         StructureWorkSnapshot withNextCheckTick(long value) {
             return new StructureWorkSnapshot(dirty, checkCounter, value, scan, scanMachine, scanCandidate,
                     previousMismatch, previousMismatchPattern, pendingInvalidation, scanSteppedTick, scanStartedTick,

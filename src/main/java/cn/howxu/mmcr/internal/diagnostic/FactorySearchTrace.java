@@ -26,6 +26,11 @@ public final class FactorySearchTrace {
     private final String scenario;
     private final long start = System.nanoTime();
     private int ticks;
+    private long lastTickerTime = Long.MIN_VALUE, verifiedUntil = Long.MIN_VALUE;
+    private boolean predictedWait, sawPower;
+    private int correctSkips, unsafeSkips, missedSkips, correctRuns;
+    private int powerReads, poweredReads, powerEdges, predictedPowerEdges, noPowerReadOnPrediction;
+    private final StringBuilder unsafeTimes = new StringBuilder();
     private int lanes = -1, laneLimit = -1, activeLanes = -1, indexedTypes = -1, poolSize = -1, indexedSize = -1;
     private long parallelLimit = -1;
     private final Map<String, Long> events = new LinkedHashMap<>();
@@ -83,9 +88,26 @@ public final class FactorySearchTrace {
         return trace != null && trace.tickerTimings.recording() ? trace.tickerTimings : null;
     }
 
-    public long beginTicker(int activeLanes) {
+    public long beginTicker(int activeLanes, long gameTime) {
+        // Only the preceding tick's verified wait; do not poll a lane or port for this prediction.
+        predictedWait = activeLanes == 0 && gameTime == lastTickerTime + 1 && gameTime < verifiedUntil;
+        lastTickerTime = gameTime;
+        verifiedUntil = Long.MIN_VALUE;
+        sawPower = false;
         tickerTimings.begin(activeLanes == 0);
         return System.nanoTime();
+    }
+
+    public void verifiedWait(long until) { verifiedUntil = until; }
+
+    public void recordPower(boolean powered, boolean previouslyPowered) {
+        sawPower = true;
+        powerReads++;
+        if (powered) poweredReads++;
+        if (powered != previouslyPowered) {
+            powerEdges++;
+            if (predictedWait) predictedPowerEdges++;
+        }
     }
 
     public void searchStarted() { tickerTimings.search(); }
@@ -117,6 +139,16 @@ public final class FactorySearchTrace {
         this.activeLanes = activeLanes;
         long elapsed = System.nanoTime() - from;
         tickerTimings.finish(elapsed, activeLanes == 0);
+        boolean actualWait = verifiedUntil != Long.MIN_VALUE;
+        if (predictedWait) {
+            if (actualWait) correctSkips++;
+            else {
+                unsafeSkips++;
+                if (unsafeSkips <= 5) unsafeTimes.append(' ').append(lastTickerTime);
+            }
+            if (!sawPower) noPowerReadOnPrediction++;
+        } else if (actualWait) missedSkips++;
+        else correctRuns++;
         sample("controllerTick", elapsed);
     }
 
@@ -183,5 +215,19 @@ public final class FactorySearchTrace {
                 largestInput == null ? "not-observed" : largestInput);
         if (!reason.equals("begin")) MMCR.LOG.info("[factory-ticker] {} pos={} exclusive[calls/totalUs/usPerGroupTick]={}",
                 reason, controller.getBlockPos().toShortString(), tickerTimings);
+        if (reason.equals("end")) {
+            MMCR.LOG.info("[factory-shadow] pos={} factoryDispatchOnly[skipHit={} skipWrong={} ranButWaited={} runNeeded={}] wrongSkipGameTimes=[{}] redstone[reads={} powered={} edges={} edgesOnPredictedSkip={} notReadOnPredictedSkip={}]",
+                    controller.getBlockPos().toShortString(), correctSkips, unsafeSkips, missedSkips, correctRuns,
+                    unsafeTimes, powerReads, poweredReads, powerEdges, predictedPowerEdges, noPowerReadOnPrediction);
+            MMCR.LOG.info("[factory-redstone] pos={} directFaces[lastState reads/stateChanges/signalChangesWithoutStateChange]={}",
+                    controller.getBlockPos().toShortString(), tickerTimings.signalSources());
+            for (var check : tickerTimings.safetyChecks())
+                MMCR.LOG.info("[factory-safety] pos={} exclusiveUs {}", controller.getBlockPos().toShortString(), check);
+            for (var group : FactoryTickerTimings.Group.values()) {
+                if (tickerTimings.summary(group).ticks > 0)
+                    MMCR.LOG.info("[factory-tree] pos={} group={} path calls inclusiveUs/t selfUs/t {}",
+                            controller.getBlockPos().toShortString(), group, tickerTimings.tree(group));
+            }
+        }
     }
 }

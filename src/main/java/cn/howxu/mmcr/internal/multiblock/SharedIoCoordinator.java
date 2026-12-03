@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.internal.multiblock;
 
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings;
+import cn.howxu.mmcr.internal.diagnostic.FactoryTickerTimings.Phase;
+
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
@@ -246,7 +249,12 @@ public final class SharedIoCoordinator {
     }
 
     public void markControllerEligible(MachineControllerBlockEntity controller, long gameTime) {
+        markControllerEligible(controller, gameTime, null, false);
+    }
+
+    public void markControllerEligible(MachineControllerBlockEntity controller, long gameTime, FactoryTickerTimings timings, boolean after) {
         if (controller.isRemoved()) return;
+        long from = timings == null ? 0 : System.nanoTime();
         BlockPos controllerPos = controller.getBlockPos();
         ControllerPermit permit = controllerPermits.get(controllerPos.asLong());
         if (permit == null || permit.controller == null || permit.controller.get() != controller) {
@@ -255,13 +263,16 @@ public final class SharedIoCoordinator {
             permit.controller = new WeakReference<>(controller);
             controllerPermits.put(controllerPos.asLong(), permit);
         }
+        if (timings != null) from = timings.lap(after ? Phase.AFTER_PERMIT : Phase.BEFORE_PERMIT, from);
         markControllerEligible(controllerPos, permit, gameTime);
+        if (timings != null) from = timings.lap(after ? Phase.AFTER_ROUND : Phase.BEFORE_ROUND, from);
         Set<ExecutionSlot> waiting = waitingByController.get(controllerPos);
         if (waiting != null) for (ExecutionSlot slot : List.copyOf(waiting)) {
             if (slot.execution != null && slot.execution.ledger().state().phase() != RecipeCommitLedger.Phase.ERROR_PAUSED
                     && (slot.retryAt <= gameTime
                     || slot.sourceRevision != controller.componentRuntime().capabilityContentRevision())) wakeExecution(slot);
         }
+        if (timings != null) timings.elapsed(after ? Phase.AFTER_WAITERS : Phase.BEFORE_WAITERS, from);
         // A returning ticker (including the first resumed round) had no previous-round hint.
         if (controller.activeWorkMode() == MachineWorkMode.SYNC && executionRunning
                 && permit.eligible(executionRoundId, gameTime, true)

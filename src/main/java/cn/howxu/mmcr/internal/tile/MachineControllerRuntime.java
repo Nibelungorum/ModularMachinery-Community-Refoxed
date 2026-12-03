@@ -11,6 +11,7 @@ import cn.howxu.mmcr.api.machine.StructureMatcher;
 import cn.howxu.mmcr.api.controller.ControllerRuntimeContext;
 import cn.howxu.mmcr.api.controller.ControllerScreenText;
 import cn.howxu.mmcr.api.controller.ControllerScreenTextScope;
+import cn.howxu.mmcr.api.controller.ControllerScreenTextRegistry;
 import cn.howxu.mmcr.api.controller.JadeText;
 import cn.howxu.mmcr.api.machine.definition.MachineBehaviorContext;
 import cn.howxu.mmcr.api.machine.definition.MachineIoView;
@@ -165,6 +166,24 @@ public final class MachineControllerRuntime {
 
     public JadeTextSnapshot jadeTextSnapshot() {
         return JadeTextSupport.snapshot(jadeText);
+    }
+
+    void applyControllerScreenText(@Nullable FactoryTickerTimings timings) {
+        Machine machine = structure.machine();
+        if (machine == null || !structure.formed()) return;
+        if (ControllerScreenTextRegistry.hasHandlers(machine.registryName())) {
+            long from = timings == null ? 0 : System.nanoTime();
+            var context = runtimeContext();
+            if (timings != null) from = timings.lap(Phase.TEXT_CONTEXT, from);
+            ControllerScreenTextRegistry.apply(context);
+            if (timings != null) timings.elapsed(Phase.TEXT_HANDLERS, from);
+        }
+        // Scripts (including the handler above) may have queued a replacement even without a viewer.
+        if (screenText.hasPendingReplacements()) {
+            long from = timings == null ? 0 : System.nanoTime();
+            screenText.flushReplacements();
+            if (timings != null) timings.elapsed(Phase.TEXT_FLUSH, from);
+        }
     }
 
     public ControllerRuntimeContext runtimeContext() {
@@ -658,6 +677,17 @@ public final class MachineControllerRuntime {
 
     void markStructureScanStepped(long gameTime) {
         structure.setScanSteppedTick(gameTime);
+    }
+
+    void scheduleNextStructureCheck(long nextCheckTick, boolean clearFailure) {
+        structure.setDirty(false);
+        structure.setCheckCounter(0);
+        structure.setNextCheckTick(nextCheckTick);
+        if (clearFailure) structure.setFormationFailure(null);
+    }
+
+    StructureRuntime.CheckReason currentCheckReason() {
+        return structure.scan() != null ? StructureRuntime.CheckReason.SCAN_CONTINUATION : structure.checkReason();
     }
 
     void setStructureCheckActive(boolean active) {
