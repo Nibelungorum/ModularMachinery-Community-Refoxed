@@ -348,6 +348,13 @@ public final class CraftingContext {
                 planningContext(parallelism, outputPolicies), requirementIndexes);
     }
 
+    /** Shares only installed route matching; each attempt still owns fresh reservations and operations. */
+    public PlanningResult planInstalledTick(RequirementPlanner planner, List<MachineRequirement> requirements,
+                                            long parallelism, Map<Integer, OutputPolicy> outputPolicies,
+                                            List<Integer> requirementIndexes) {
+        return planner.planInstalledTick(requirements, snapshot, planningContext(parallelism, outputPolicies), requirementIndexes);
+    }
+
     public PlanningResult planRequirements(List<MachineRequirement> requirements, long parallelism,
                                            Map<Integer, OutputPolicy> outputPolicies) {
         return plan(requirements, parallelism, null, Set.of(), Set.of(), outputPolicies);

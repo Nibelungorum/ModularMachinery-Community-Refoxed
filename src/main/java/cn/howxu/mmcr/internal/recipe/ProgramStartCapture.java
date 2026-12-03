@@ -1,6 +1,8 @@
 package cn.howxu.mmcr.internal.recipe;
 
+import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.AsyncPlanningFacet;
+import org.jetbrains.annotations.Nullable;
 import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.requirement.TickCapture;
@@ -21,19 +23,33 @@ public final class ProgramStartCapture implements TickCapture {
     private final CraftingContext context;
     private final Map<Identifier, TickCapture> captures = new HashMap<>();
     private Boolean filterByFamily;
+    private boolean readSnapshots;
 
     public ProgramStartCapture(CraftingContext context) { this.context = context; }
 
     @Override
     public List<AsyncResourceValue> resources(Identifier family, IOType direction) {
-        if (filterByFamily == null) filterByFamily = hasIndependentFamilies();
-        return captures.computeIfAbsent(filterByFamily ? family : null, id -> CraftingContext.capturedResources(
-                context.captureAsyncCapabilities(id == null ? null : Set.of(id)))).resources(family, direction);
+        if (filterByFamily == null) filterByFamily = hasIndependentFamilies(context.capabilitySnapshot().capabilities());
+        return captures.computeIfAbsent(filterByFamily ? family : null, id -> {
+            var captured = context.captureAsyncCapabilities(id == null ? null : Set.of(id));
+            if (!captured.isEmpty()) readSnapshots = true;
+            return CraftingContext.capturedResources(captured);
+        }).resources(family, direction);
     }
 
-    private boolean hasIndependentFamilies() {
+    /** Null if this capture used physical descriptors or had to inspect unfiltered ports. */
+    public @Nullable Set<Identifier> unreadFamilies() {
+        return readSnapshots || captures.containsKey(null) ? null : Set.copyOf(captures.keySet());
+    }
+
+    public static boolean stillUnread(List<MachineCapability> ports, Set<Identifier> families) {
+        return families.isEmpty() || hasIndependentFamilies(ports) && ports.stream().noneMatch(port ->
+                families.contains(port.type().id()) && port.facet(AsyncPlanningFacet.class).isPresent());
+    }
+
+    private static boolean hasIndependentFamilies(List<MachineCapability> ports) {
         var identities = new IdentityHashMap<Object, Identifier>();
-        for (var port : context.capabilitySnapshot().capabilities()) {
+        for (var port : ports) {
             if (!(port instanceof FixedPlanningRoute)) return false;
             var facet = port.facet(AsyncPlanningFacet.class).orElse(null);
             if (facet == null) continue;

@@ -30,6 +30,7 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import com.mojang.serialization.MapCodec;
 import cn.howxu.mmcr.internal.capability.EnergyHatchCapability;
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.internal.capability.FluidHatchCapability;
 import cn.howxu.mmcr.internal.capability.ItemBusCapability;
 import cn.howxu.mmcr.internal.storage.LongEnergyStorage;
@@ -64,6 +65,73 @@ class FixedRequirementPlannerTest {
     static void bootstrap() throws Exception {
         TestBootstrap.bootstrap();
         TestBootstrap.bootstrapCapabilities();
+    }
+
+    @Test
+    void installed_energy_route_survives_new_attempts_but_not_replacement_or_reordering() {
+        var planner = new RequirementPlanner();
+        var requirement = new EnergyRequirement(RecipeModifier.IOType.OUTPUT, 1L);
+        class FixedNonmatch extends AdmissionCapability implements FixedPlanningRoute {
+            final CapabilityView inputView = input(storage(1, 1, 0)).view();
+            int reads;
+            FixedNonmatch() { super(1); }
+            @Override public CapabilityView view() { reads++; return inputView; }
+        }
+        var ignored = new FixedNonmatch();
+        var a = storage(1, 1, 0);
+        var b = storage(1, 1, 0);
+        var c = storage(1, 1, 0);
+        var first = output(a);
+        var second = output(b);
+        var ports = new CapabilitySnapshot(List.of(ignored, first, second));
+        assertThat(installed(planner, ports, requirement).plan().commit()).isTrue();
+        int coldReads = ignored.reads;
+        assertThat(coldReads).isPositive();
+        assertThat(a.amount()).isOne();
+        try (var transaction = Transaction.openRoot()) {
+            assertThat(installed(planner, ports, requirement).plan().commit(transaction)).isTrue();
+            assertThat(b.amount()).isOne();
+        }
+        assertThat(b.amount()).isZero();
+        assertThat(installed(planner, ports, requirement).plan().commit()).isTrue();
+        assertThat(b.amount()).isOne();
+        assertThat(installed(planner, ports, requirement).successful()).isFalse();
+        assertThat(ignored.reads).isEqualTo(coldReads);
+
+        a.setAmount(0);
+        b.setAmount(0);
+        assertThat(installed(planner, new CapabilitySnapshot(List.of(second, first, ignored)), requirement).plan().commit()).isTrue();
+        assertThat(a.amount()).isZero();
+        assertThat(b.amount()).isOne();
+        var replacement = new CapabilitySnapshot(List.of(output(c), first, ignored));
+        assertThat(installed(planner, replacement, requirement).plan().commit()).isTrue();
+        assertThat(c.amount()).isOne();
+        int beforeTagged = ignored.reads;
+        var tagged = new EnergyRequirement(RecipeModifier.IOType.OUTPUT, 1L, List.of("other"));
+        var taggedResult = installed(planner, replacement, tagged);
+        assertThat(ignored.reads).isGreaterThan(beforeTagged);
+        assertThat(taggedResult.successful()).isEqualTo(fixed(List.of(tagged), replacement.capabilities(), 1L, List.of(0), Map.of()).successful());
+    }
+
+    @Test
+    void unmatched_dynamic_port_can_become_an_output_on_the_same_installed_snapshot() {
+        class ChangingPort extends AdmissionCapability {
+            boolean enabled;
+            final CapabilityView inputView = input(storage(1, 1, 0)).view();
+            ChangingPort() { super(1); }
+            @Override public CapabilityView view() { return enabled ? super.view() : inputView; }
+        }
+        var dynamic = new ChangingPort();
+        var ports = new CapabilitySnapshot(List.of(dynamic));
+        var planner = new RequirementPlanner();
+        var requirement = new EnergyRequirement(RecipeModifier.IOType.OUTPUT, 1L);
+        assertThat(installed(planner, ports, requirement).successful()).isFalse();
+        dynamic.enabled = true;
+        assertThat(installed(planner, ports, requirement).plan().commit()).isTrue();
+    }
+
+    private static PlanningResult installed(RequirementPlanner planner, CapabilitySnapshot snapshot, EnergyRequirement requirement) {
+        return new CraftingContext(snapshot).planInstalledTick(planner, List.of(requirement), 1L, Map.of(), List.of(0));
     }
 
     @Test
@@ -564,7 +632,7 @@ class FixedRequirementPlannerTest {
         }
     }
 
-    private static final class AdmissionCapability implements MachineCapability, EnergyOutputAdmissionFacet {
+    private static class AdmissionCapability implements MachineCapability, EnergyOutputAdmissionFacet {
         private final LongValueStorage destination;
         private final MachineCapability delegate;
         private int capacityCalls;

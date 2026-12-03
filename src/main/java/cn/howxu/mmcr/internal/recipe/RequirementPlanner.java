@@ -1,6 +1,9 @@
 package cn.howxu.mmcr.internal.recipe;
 
 import cn.howxu.mmcr.api.capability.MachineCapability;
+import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
@@ -39,6 +42,9 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class RequirementPlanner {
     private final PlanningTopology bound;
+    private List<MachineCapability> installedPorts;
+    private boolean fixedRoutes;
+    private List<MachineCapability> energyOutputs;
 
     public RequirementPlanner() { bound = null; }
 
@@ -188,6 +194,18 @@ public final class RequirementPlanner {
         return new PlanningResult(craftingPlan(materialized, selectedParallelism, directions, context), null);
     }
 
+    /** Lane-owned across installed attempts. The immutable list identity includes replacements and order. */
+    public PlanningResult planInstalledTick(List<MachineRequirement> requirements, CapabilitySnapshot snapshot,
+                                            PlanningContext context, List<Integer> requirementIndexes) {
+        var ports = snapshot.capabilities();
+        if (installedPorts != ports) {
+            energyOutputs = null;
+            fixedRoutes = ports.stream().allMatch(port -> port instanceof FixedPlanningRoute);
+            installedPorts = ports;
+        }
+        return planFixed(requirements, ports, context, requirementIndexes);
+    }
+
     /** Resolves one atomic requirement set at the requested parallelism, without reducing it. */
     public PlanningResult planFixed(List<MachineRequirement> requirements,
                                     List<MachineCapability> capabilities,
@@ -212,7 +230,15 @@ public final class RequirementPlanner {
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
             int originalIndex = requirementIndexes.get(index);
-            List<MachineCapability> matching = topology.matching(requirement, allowed);
+            boolean cacheable = installedPorts == topology.capabilities && fixedRoutes && requirement instanceof EnergyRequirement
+                    && requirement.io() == RecipeModifier.IOType.OUTPUT && requirement.tags().isEmpty();
+            List<MachineCapability> matching;
+            if (cacheable && energyOutputs != null) {
+                matching = energyOutputs;
+            } else {
+                matching = topology.matching(requirement, allowed);
+                if (cacheable && installedPorts == topology.capabilities) energyOutputs = matching;
+            }
             PlanningContext requirementContext = context.forRequirement(originalIndex, feasibilityReservations);
             // Include every preceding callback's budget, but exclude this requirement's own reservation.
             // Its factory may reserve again, or may only create operations; neither changes feasibility.

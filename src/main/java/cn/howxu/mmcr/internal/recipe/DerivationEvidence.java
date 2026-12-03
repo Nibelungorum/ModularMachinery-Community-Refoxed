@@ -14,18 +14,18 @@ import java.util.Map;
 /** Identity tokens of the converters and handlers actually used to derive a cached view.
  * @author howxu <dev@howxu.cn>
  */
-final class DerivationEvidence {
+public final class DerivationEvidence {
     private final Map<OutputType<?>, Object> outputs = new IdentityHashMap<>();
     private final Map<RequirementType<?>, Object> handlers = new IdentityHashMap<>();
 
-    DerivationEvidence(MachineRecipe source) { source.machineOutputs().forEach(this::record); }
+    public DerivationEvidence(MachineRecipe source) { source.machineOutputs().forEach(this::record); }
 
     void record(MachineOutput output) {
         var type = output.outputType();
         if (!outputs.containsKey(type)) outputs.put(type, OutputRegistry.isCanonical(output) ? type.conversionToken() : null);
     }
 
-    void record(MachineRequirement requirement) {
+    public void record(MachineRequirement requirement) {
         var type = requirement.type();
         if (!handlers.containsKey(type)) handlers.put(type, token(type));
     }
@@ -35,7 +35,7 @@ final class DerivationEvidence {
         return handler == null ? null : handler.derivationToken();
     }
 
-    boolean current() {
+    public boolean current() {
         for (var dependency : handlers.entrySet()) {
             if (dependency.getValue() == null || token(dependency.getKey()) != dependency.getValue()) return false;
         }

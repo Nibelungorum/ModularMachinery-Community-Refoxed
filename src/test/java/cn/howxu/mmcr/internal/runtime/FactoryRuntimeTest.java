@@ -396,6 +396,39 @@ class FactoryRuntimeTest {
     }
 
     @Test
+    void committed_one_tick_factory_restarts_progress_without_reentering_full_search() throws Exception {
+        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
+        var controller = attachedFactoryController(RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0)));
+        var level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            var recipe = RecipeTestSupport.create(MMCR.id("factory_one_tick_warm_restart"),
+                    controller.currentRecipePoolId(), 1, List.of(), List.of(), List.of(), 0, 1);
+            RecipeRegistry.registerStatic(recipe);
+            var factory = controllerFactoryRuntime(controller);
+            tickAttachedFactory(controller);
+            tickAttachedFactory(controller);
+            var lane = factoryBaseRuntime(factory);
+            var previous = lane.installedProgram();
+            assertThat(previous).isNotNull();
+            long contexts = factory.fullSearchContextsForTesting();
+            long scheduleChecks = factory.schedulingChecksForTesting();
+            for (int tick = 0; tick < 4; tick++) {
+                tickAttachedFactory(controller);
+                var next = lane.installedProgram();
+                assertThat(next).isNotNull().isNotSameAs(previous);
+                assertThat(next.program()).isSameAs(previous.program());
+                assertThat(previous.ledger().state().outputPaid()).isTrue();
+                previous = next;
+            }
+            assertThat(factory.fullSearchContextsForTesting()).isEqualTo(contexts);
+            assertThat(factory.schedulingChecksForTesting()).isEqualTo(scheduleChecks);
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
+    @Test
     void warm_installed_lanes_recheck_the_binding_after_an_earlier_lane_callback() throws Exception {
         ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
         AtomicInteger calls = new AtomicInteger();
