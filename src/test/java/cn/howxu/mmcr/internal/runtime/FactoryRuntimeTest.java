@@ -753,9 +753,11 @@ class FactoryRuntimeTest {
             var factory = controllerFactoryRuntime(controller);
             long next = level.getGameTime() + 1;
             assertThat(factory.tryWaitForBaseRetry(next)).isNotNull();
+            assertThat(factory.reuseVerifiedBaseWait(next, id)).isTrue();
             long version = controller.componentRuntime().stateVersion();
             parallel.setCurrentParallelism(3);
             assertThat(controller.componentRuntime().stateVersion()).isEqualTo(version);
+            assertThat(factory.reuseVerifiedBaseWait(next, id)).isFalse();
             assertThat(factory.tryWaitForBaseRetry(next)).isNull();
             parallel.setCurrentParallelism(2);
             assertThat(factory.tryWaitForBaseRetry(next)).isNotNull();
