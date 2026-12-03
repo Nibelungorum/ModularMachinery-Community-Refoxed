@@ -10,6 +10,8 @@ import cn.howxu.mmcr.api.capability.facet.RecipeEnergyPrefetchFacet;
 import cn.howxu.mmcr.api.capability.plan.CapabilityRequests;
 import cn.howxu.mmcr.api.capability.plan.OutputPolicy;
 import cn.howxu.mmcr.api.capability.plan.PlanningContext;
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
 import cn.howxu.mmcr.api.capability.plan.PlanningReservations;
 import cn.howxu.mmcr.api.capability.plan.RequirementPlan;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
@@ -258,11 +260,17 @@ final class NativeRequirementPlanning {
             EnergyOutputAdmissionFacet admission = insert
                     ? capability.facet(EnergyOutputAdmissionFacet.class).orElse(null) : null;
             if (admission != null) {
-                long available = Math.max(0L, admission.outputCapacity(reservations));
+                long available;
+                try (var timing = MachinePerfCapture.child(Phase.IO_FIXED_HANDLER, reservations, Phase.IO_OUTPUT_CAPACITY)) {
+                    available = Math.max(0L, admission.outputCapacity(reservations));
+                }
                 if (available < remaining && !admission.supportsSplitOutput()) continue;
                 long moved = Math.min(remaining, available);
                 if (moved <= 0L) continue;
-                EnergyOutputAdmissionFacet.OutputPlan planned = admission.planOutput(moved, reservations, materialize);
+                EnergyOutputAdmissionFacet.OutputPlan planned;
+                try (var timing = MachinePerfCapture.child(Phase.IO_FIXED_HANDLER, reservations, Phase.IO_OUTPUT_RESERVE)) {
+                    planned = admission.planOutput(moved, reservations, materialize);
+                }
                 if (planned.accepted() != moved) continue;
                 if (materialize && planned.operation() != null) operations.add(planned.operation());
                 remaining -= moved;

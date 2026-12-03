@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.tile;
 
 import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
 
 
 import cn.howxu.mmcr.MMCR;
@@ -936,6 +937,13 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private void publishRuntimeState(@Nullable FactoryTickResult factoryTickResult,
+                                     @Nullable Integer activeFactoryLaneCount) {
+        try (var timing = MachinePerfCapture.phase(this, Phase.PUBLICATION)) {
+            publishRuntimeStateBody(factoryTickResult, activeFactoryLaneCount);
+        }
+    }
+
+    private void publishRuntimeStateBody(@Nullable FactoryTickResult factoryTickResult,
                                      @Nullable Integer activeFactoryLaneCount) {
         if (level != null && level.isClientSide()) return;
         StructureSnapshot structure = runtime.currentStructureSnapshot();
@@ -1938,6 +1946,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     public void serverTick() {
+        try (var timing = MachinePerfCapture.phase(this, Phase.TICKER)) {
+            serverTickBody();
+        }
+    }
+
+    private void serverTickBody() {
         if (level == null || level.isClientSide() || isRemoved() || chunkUnloaded) {
             return;
         }
@@ -1962,6 +1976,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     public void tickRuntimeWork(ServerLevel runtimeLevel, BlockPos controllerPos) {
+        try (var timing = MachinePerfCapture.phase(this, Phase.CONTROLLER_WORK)) {
+            tickRuntimeWorkBody(runtimeLevel, controllerPos);
+        }
+    }
+
+    private void tickRuntimeWorkBody(ServerLevel runtimeLevel, BlockPos controllerPos) {
         validateRuntimeBoundary(runtimeLevel, controllerPos);
         if (level == null || level.isClientSide() || isRemoved()) {
             return;
@@ -2025,7 +2045,9 @@ public class MachineControllerBlockEntity extends BlockEntity {
                                     if (recipeBehavior != null && idleBefore && recipeBehavior.hasIdleStart()) {
                                         invokeIdleCallback("idleStart", recipeBehavior.idleStart(), tickState);
                                     }
-                                factoryTickResult = dispatchRuntimeRecipeWork(runtimeLevel, tickState, factoryController);
+                                try (var timing = MachinePerfCapture.phase(this, Phase.DISPATCH)) {
+                                    factoryTickResult = dispatchRuntimeRecipeWork(runtimeLevel, tickState, factoryController);
+                                }
                                 if (recipeBehavior != null && !hasActiveOperation() && recipeBehavior.hasIdleEnd()) {
                                     invokeIdleCallback("idleEnd", recipeBehavior.idleEnd(), tickState);
                                 }
@@ -2265,19 +2287,17 @@ public class MachineControllerBlockEntity extends BlockEntity {
     private void tickSingleAsyncRecipe() {
         boolean startedThisTick = false;
         if (!runtime.craftingRuntime().active() && !hasPendingNormalThreadSearchOrStart()) {
-            ControllerRuntimeSnapshot snapshot = currentRuntimeSnapshot();
+            long structureVersion = currentStructureVersion();
             StartResult restart = normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(),
-                    snapshot.structure().version());
+                    structureVersion);
             startedThisTick = restart.ownsStart();
             if (!startedThisTick && restart != StartResult.DEFERRED && restart != StartResult.CANCELLED
                     && (normalRecipeThread.hasFullSearchPending() || shouldSearchRecipe())) {
                 recipeSearchAttemptCounter++;
                 long epoch = lifecycleEpoch();
                 StartResult searched = activeWorkMode() == MachineWorkMode.ASYNC
-                        ? normalRecipeThread.searchAndStartAsyncRecipe(recipesForMachine(), getMaxParallelism(),
-                        snapshot.structure().version())
-                        : normalRecipeThread.searchAndStartRecipe(recipesForMachine(), getMaxParallelism(),
-                        snapshot.structure().version());
+                        ? normalRecipeThread.searchAndStartAsyncRecipe(recipesForMachine(), getMaxParallelism(), structureVersion)
+                        : normalRecipeThread.searchAndStartRecipe(recipesForMachine(), getMaxParallelism(), structureVersion);
                 if (epoch == lifecycleEpoch()) normalRecipeThread.onFullSearchResult(searched);
                 startedThisTick = searched.ownsStart();
             }
@@ -2290,6 +2310,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private FactoryTickResult tickFactoryRecipes() {
+        try (var timing = MachinePerfCapture.phase(this, Phase.FACTORY)) {
+            return tickFactoryRecipesBody();
+        }
+    }
+
+    private FactoryTickResult tickFactoryRecipesBody() {
         ControllerRuntimeSnapshot current = runtime.executionSnapshot();
         StructureSnapshot structure = current.structure();
         long maxParallelism = runtime.maxParallelism(structure.machine());
@@ -2317,6 +2343,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private void runStructureCheckPass() {
+        try (var timing = MachinePerfCapture.phase(this, Phase.STRUCTURE)) {
+            runStructureCheckPassBody();
+        }
+    }
+
+    private void runStructureCheckPassBody() {
         var capture = MachinePerfCapture.forController(this);
         long start = capture == null ? 0 : System.nanoTime();
         runtime.setStructureCheckActive(true);
@@ -4424,18 +4456,22 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     /** Keeps legacy shared SYNC starts under the same arbiter as a full candidate search. */
     public StartResult tryRestartNormalRecipe() {
+        try (var timing = MachinePerfCapture.phase(this, Phase.RESTART)) {
+            return tryRestartNormalRecipeBody();
+        }
+    }
+
+    private StartResult tryRestartNormalRecipeBody() {
         if (runtime.craftingRuntime().active() || sharedStartPending || normalRecipeThread.isStartPending()) {
             return StartResult.PENDING;
         }
         if (!usesSharedIoCoordinator()) {
-            return normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(),
-                    currentRuntimeSnapshot().structure().version());
+            return normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(), currentStructureVersion());
         }
         if (!normalRecipeThread.hasRestartPending() || normalRecipeThread.hasFullSearchPending()) {
             return StartResult.NO_MATCH;
         }
-        MachineRecipe candidate = normalRecipeThread.peekRestartRecipe(recipesForMachine(), getMaxParallelism(),
-                currentRuntimeSnapshot().structure().version());
+        MachineRecipe candidate = normalRecipeThread.peekRestartRecipe(recipesForMachine(), getMaxParallelism(), currentStructureVersion());
         if (candidate == null) {
             normalRecipeThread.reportLastRecipeStartResult(StartResult.NO_MATCH);
             return StartResult.NO_MATCH;

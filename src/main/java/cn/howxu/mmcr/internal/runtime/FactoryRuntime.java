@@ -25,6 +25,8 @@ import cn.howxu.mmcr.internal.recipe.RecipeSearchContinuation;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchProof;
 import cn.howxu.mmcr.internal.recipe.RecipeThread;
 import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.ScheduleEvent;
 import cn.howxu.mmcr.internal.recipe.RecipeThread.StartResult;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchContextKey;
 import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
@@ -212,8 +214,13 @@ public final class FactoryRuntime {
         if (paused || controller == null) return currentTickResult(initialEpoch, false);
         currentFinishCallback = onFinished == null ? NO_FINISH_CALLBACK : onFinished;
         currentFinishCandidates = candidates == null ? List.of() : candidates;
+        reconcileCommittedRestarts();
         refreshLaneSchedules(snapshot, maxParallelism, gameTime);
-        if (canTickInstalledLanes(maxParallelism, gameTime)) {
+        boolean installed;
+        try (var timing = MachinePerfCapture.phase(controller, Phase.INSTALLED_GATE)) {
+            installed = canTickInstalledLanes(maxParallelism, gameTime);
+        }
+        if (installed) {
             for (FactoryRecipeThread lane : scheduledLaneSnapshot(Set.of())) {
                 tickLane(lane, snapshot);
                 lane.tickIdle(gameTime);
@@ -1374,6 +1381,13 @@ public final class FactoryRuntime {
     public FactorySearchContext createSearchContext(ControllerRuntimeSnapshot snapshot,
                                                     List<MachineRecipe> candidates,
                                                      long maxParallelism, long gameTime) {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.SEARCH_CONTEXT)) {
+            return buildSearchContext(snapshot, candidates, maxParallelism, gameTime);
+        }
+    }
+
+    private FactorySearchContext buildSearchContext(ControllerRuntimeSnapshot snapshot, List<MachineRecipe> candidates,
+                                                    long maxParallelism, long gameTime) {
         fullSearchContexts++;
         var capture = MachinePerfCapture.forController(controller);
         long start = capture == null ? 0 : System.nanoTime();
@@ -1510,6 +1524,29 @@ public final class FactoryRuntime {
                 lane.coreRecipeSetVersion());
     }
 
+    private void reconcileCommittedRestarts() {
+        // Finish runs in Post; PENDING at that point is not proof the replacement actually started.
+        if (readyLanes.isEmpty() || cachedActiveLaneCount != lanes.size() || laneAdmissionPending) return;
+        if (lanes.size() < laneLimit) {
+            // Keep discovery live if another recipe (or another copy) could use the free capacity.
+            if (currentFinishCandidates.isEmpty()) return;
+            for (MachineRecipe recipe : currentFinishCandidates) {
+                if (recipe == null || activeRecipeCounts.getOrDefault(recipe.id(), 0) < effectiveRecipe(recipe).recipeThreadLimit()) return;
+            }
+        }
+        readyLanes.removeIf(lane -> {
+            if (!lane.runtime().active() || lane.isStartPending() || lane.hasFullSearchPending()
+                    || lane.runtime().installedProgram() == null) return false;
+            // Finish and start both marked this lane. Its final active schedule is already installed;
+            // leave any deadline, pending search or waiting-set cleanup to refreshLaneSchedule.
+            if (tickingLanes.contains(lane) && !scheduledDeadlines.containsKey(lane)
+                    && !searchWaitingLanes.contains(lane) && !pendingAsyncSearches.containsKey(lane)) {
+                dirtyLaneSchedules.remove(lane);
+            }
+            return true;
+        });
+    }
+
     private boolean requiresFullTick(long maxParallelism, long gameTime) {
         return laneAdmissionPending || perThreadParallelLimit != maxParallelism
                 || !startReservations.isEmpty() || !readyLanes.isEmpty()
@@ -1529,6 +1566,12 @@ public final class FactoryRuntime {
     }
 
     private void refreshLaneSchedules(ControllerRuntimeSnapshot snapshot, long maxParallelism, long gameTime) {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.SCHEDULE)) {
+            refreshLaneSchedulesBody(snapshot, maxParallelism, gameTime);
+        }
+    }
+
+    private void refreshLaneSchedulesBody(ControllerRuntimeSnapshot snapshot, long maxParallelism, long gameTime) {
         MachineWorkMode workMode = controller.activeWorkMode();
         if (schedulingWorkMode != workMode) {
             pendingAsyncSearches.clear();
@@ -1539,44 +1582,67 @@ public final class FactoryRuntime {
         List<MachineRecipe> candidates = currentFinishCandidates;
         boolean candidatesMayEnableSearch = schedulingCandidateSource != candidates
                 && schedulingCandidates.isEmpty() && !candidates.isEmpty();
-        RecipeSearchContextKey contextKey = new RecipeSearchContextKey(snapshot.structure().version(),
-                snapshot.capabilityVersion(), snapshot.modifierVersion(), snapshot.stateVersion(),
-                currentCatalogVersion(), 0L, 0L);
-        int idleTimeout = ServerConfig.factoryIdleTimeoutTicks();
+        RecipeSearchContextKey contextKey;
+        try (var timing = MachinePerfCapture.phase(controller, Phase.SCHEDULE_CATALOG)) {
+            contextKey = new RecipeSearchContextKey(snapshot.structure().version(), snapshot.capabilityVersion(),
+                    snapshot.modifierVersion(), snapshot.stateVersion(), currentCatalogVersion(), 0L, 0L);
+        }
+        int idleTimeout;
+        try (var timing = MachinePerfCapture.phase(controller, Phase.SCHEDULE_TIMEOUT)) {
+            idleTimeout = ServerConfig.factoryIdleTimeoutTicks();
+        }
         if (allLaneSchedulesDirty || schedulingIdleTimeout != idleTimeout || schedulingLaneLimit != laneLimit
                 || schedulingMaxParallelism != maxParallelism || !Objects.equals(schedulingContextKey, contextKey)
-                || !Objects.equals(schedulingRecipePoolId, controller.currentRecipePoolId())
+                || !Objects.equals(schedulingRecipePoolId, schedulingPoolId())
                 || candidatesMayEnableSearch) {
-            dirtyLaneSchedules.addAll(lanes);
-            allLaneSchedulesDirty = false;
-            schedulingIdleTimeout = idleTimeout;
-            schedulingLaneLimit = laneLimit;
-            schedulingMaxParallelism = maxParallelism;
-            schedulingContextKey = contextKey;
-            schedulingRecipePoolId = controller.currentRecipePoolId();
-            schedulingCandidates = new ArrayList<>(candidates);
-            schedulingCandidateSource = candidates;
+            try (var timing = MachinePerfCapture.phase(controller, Phase.SCHEDULE_RESET)) {
+                dirtyLaneSchedules.addAll(lanes);
+                allLaneSchedulesDirty = false;
+                schedulingIdleTimeout = idleTimeout;
+                schedulingLaneLimit = laneLimit;
+                schedulingMaxParallelism = maxParallelism;
+                schedulingContextKey = contextKey;
+                schedulingRecipePoolId = schedulingPoolId();
+                schedulingCandidates = new ArrayList<>(candidates);
+                schedulingCandidateSource = candidates;
+            }
         }
-        if (dirtyLaneSchedules.isEmpty()) return;
-        for (FactoryRecipeThread lane : List.copyOf(dirtyLaneSchedules)) {
-            if (laneIndices.containsKey(lane)) refreshLaneSchedule(lane, snapshot, gameTime);
-            dirtyLaneSchedules.remove(lane);
+        if (dirtyLaneSchedules.isEmpty()) {
+            MachinePerfCapture.scheduleEvent(controller, ScheduleEvent.CLEAN);
+            return;
+        }
+        try (var timing = MachinePerfCapture.phase(controller, Phase.SCHEDULE_DIRTY)) {
+            for (FactoryRecipeThread lane : List.copyOf(dirtyLaneSchedules)) {
+                if (laneIndices.containsKey(lane)) refreshLaneSchedule(lane, snapshot, gameTime);
+                dirtyLaneSchedules.remove(lane);
+            }
+        }
+    }
+
+    private @Nullable ResourceLocation schedulingPoolId() {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.SCHEDULE_POOL)) {
+            return controller.currentRecipePoolId();
         }
     }
 
     private void refreshLaneSchedule(FactoryRecipeThread lane, ControllerRuntimeSnapshot snapshot, long gameTime) {
         schedulingChecksForTesting++;
-        removeLaneDeadline(lane);
-        searchWaitingLanes.remove(lane);
+        boolean hadDeadline = removeLaneDeadline(lane);
+        boolean wasWaiting = searchWaitingLanes.remove(lane);
         AsyncSearchRequest pending = pendingAsyncSearches.get(lane);
-        if (pending != null && pending.coreRecipeSetVersion() != lane.coreRecipeSetVersion()) {
+        boolean staleSearch = pending != null && pending.coreRecipeSetVersion() != lane.coreRecipeSetVersion();
+        if (staleSearch) {
             pendingAsyncSearches.remove(lane, pending);
             cancelSharedSearch(pending.sharedKey(), lane);
         }
         if (!lane.isIdle() || lane.isStartPending() || lane.runtime().active() || readyLanes.contains(lane)) {
-            if (tickingLanes.add(lane)) orderedTickingLanes = null;
+            boolean added = tickingLanes.add(lane);
+            if (added) orderedTickingLanes = null;
+            MachinePerfCapture.scheduleEvent(controller, added || hadDeadline || wasWaiting || staleSearch
+                    ? ScheduleEvent.TICKING_UPDATED : ScheduleEvent.TICKING_UNCHANGED);
             return;
         }
+        MachinePerfCapture.scheduleEvent(controller, ScheduleEvent.IDLE_DEADLINE);
         if (tickingLanes.remove(lane)) orderedTickingLanes = null;
         long idleDeadline = lane.idleTimeoutTick(gameTime);
         SharedSearchKey key = sharedSearchKey(currentSearchContextKey(snapshot, lane), lane);
@@ -1623,9 +1689,10 @@ public final class FactoryRuntime {
         return laneDeadlines.isEmpty() ? null : laneDeadlines.first();
     }
 
-    private void removeLaneDeadline(FactoryRecipeThread lane) {
+    private boolean removeLaneDeadline(FactoryRecipeThread lane) {
         LaneDeadline previous = scheduledDeadlines.remove(lane);
         if (previous != null) laneDeadlines.remove(previous);
+        return previous != null;
     }
 
     private void markLaneScheduleChanged(FactoryRecipeThread lane) {
@@ -1673,7 +1740,7 @@ public final class FactoryRuntime {
     private void tickLane(FactoryRecipeThread lane, ControllerRuntimeSnapshot snapshot) {
         laneTicksForTesting++;
         LaneTickObservation before = acquireLaneTickObservation();
-        try {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.LANE)) {
             refreshLaneAccounting(lane);
             before.capture(lane);
             lane.tick(snapshot);
@@ -1761,6 +1828,12 @@ public final class FactoryRuntime {
     }
 
     private void refreshLaneAccounting(FactoryRecipeThread lane) {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.ACCOUNTING)) {
+            refreshLaneAccountingBody(lane);
+        }
+    }
+
+    private void refreshLaneAccountingBody(FactoryRecipeThread lane) {
         ExecutionStatus failure = lane.runtime().failure();
         if (!Objects.equals(laneFailures.get(lane), failure)) {
             if (failure == null) laneFailures.remove(lane);
@@ -1773,6 +1846,7 @@ public final class FactoryRuntime {
         if (!active || previous == null || !previous.active()) {
             if (active) activeLanes.add(lane);
             else activeLanes.remove(lane);
+            MachinePerfCapture.scheduleEvent(controller, ScheduleEvent.ACCOUNTING_MARK);
             markLaneScheduleChanged(lane);
             if (lane.isIdle()) searchWaitingLanes.add(lane);
             else searchWaitingLanes.remove(lane);
@@ -1784,7 +1858,10 @@ public final class FactoryRuntime {
                 : lane.getStatus() == RecipeThread.Status.FAILED ? null : startReservations.get(lane);
         ResourceLocation patternId = patternStartReservations.contains(lane) ? lane.runtime().pendingPatternRecipeId() : null;
         dirtySnapshotLanes.add(lane);
-        if (previous != null && !Objects.equals(previous.recipeId(), recipeId)) dirtyLaneSchedules.addAll(lanes);
+        if (previous != null && !Objects.equals(previous.recipeId(), recipeId)) {
+            MachinePerfCapture.scheduleEvent(controller, ScheduleEvent.RECIPE_CHANGE_MARK_ALL);
+            dirtyLaneSchedules.addAll(lanes);
+        }
         if (previous != null && previous.active() == active && Objects.equals(previous.recipeId(), recipeId)
                 && Objects.equals(previous.patternRecipeId(), patternId)) return;
         if (previous != null) {
@@ -1888,6 +1965,7 @@ public final class FactoryRuntime {
 
     private void bindStartEligibility(FactoryRecipeThread lane) {
         lane.setSearchScheduleChanged(() -> {
+            MachinePerfCapture.scheduleEvent(controller, ScheduleEvent.THREAD_NOTIFICATION);
             markLaneScheduleChanged(lane);
             LaneAccounting previous = laneAccounting.get(lane);
             if (laneIndices.containsKey(lane) && (previous == null || previous.active() != lane.runtime().active())) {

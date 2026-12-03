@@ -38,6 +38,13 @@ public final class ProgramStartCapture {
                 .withIndexes(indexes);
     }
 
+    /** Recheck descriptor sources, including mixed native/compatibility families, without sampling balances. */
+    public static boolean independentOfContents(List<MachineCapability> ports, List<MachineRequirement> starts,
+                                                List<MachineRequirement> ticks) {
+        var wanted = families(ports, starts, ticks);
+        return !CraftingContext.hasAsyncCaptureSource(ports, wanted);
+    }
+
     private static @Nullable Set<ResourceLocation> families(List<MachineCapability> ports,
             List<MachineRequirement> starts, List<MachineRequirement> ticks) {
         Set<ResourceLocation> families = new HashSet<>();

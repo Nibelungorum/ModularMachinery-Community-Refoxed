@@ -1,6 +1,8 @@
 package cn.howxu.mmcr.api.capability.plan;
 
 import cn.howxu.mmcr.internal.recipe.InputValidationOperation;
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
 
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.recipe.InputScope;
@@ -124,7 +126,11 @@ public final class CraftingPlan {
                     nativeExecutedRequirements.add(requirement.requirementIndex());
                     beforeNativeExecution.run();
                 }
-                CapabilityResult result = operation.commit();
+                CapabilityResult result;
+                try (var timing = MachinePerfCapture.child(Phase.IO_FIXED_COMMIT, this, operation instanceof InputValidationOperation
+                        ? Phase.IO_VALIDATE_OPERATION : Phase.IO_EFFECT_OPERATION)) {
+                    result = operation.commit();
+                }
                 if (!executionValid.getAsBoolean()) return false;
                 if (result == null || !result.success()) {
                     failure = result == null || result.status() == null

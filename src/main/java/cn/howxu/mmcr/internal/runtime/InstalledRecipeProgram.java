@@ -2,6 +2,8 @@ package cn.howxu.mmcr.internal.runtime;
 
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
 import cn.howxu.mmcr.api.capability.plan.OutputPolicy;
 import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
 import net.neoforged.neoforge.energy.IEnergyStorage;
@@ -159,11 +161,21 @@ public final class InstalledRecipeProgram {
 
     /** Executes resource operations only. Caller owns payment journaling, commit and phase advancement. */
     public ExecutionStatus executeContinuous() {
-        if (!current() || owner.finishPending() || ledger.state().phase() != RecipeCommitLedger.Phase.READY) {
-            return owner.invalidInstalledStatus();
+        try (var timing = MachinePerfCapture.child(Phase.CONTINUOUS_IO, this, Phase.IO_BINDING_CHECK)) {
+            if (!current() || owner.finishPending() || ledger.state().phase() != RecipeCommitLedger.Phase.READY) {
+                return owner.invalidInstalledStatus();
+            }
         }
         if (energyRules == null) return owner.executeFixedTick(planningContext, continuousRequirements,
                 continuousIndexes, continuousPolicies);
+        try (var timing = MachinePerfCapture.child(Phase.CONTINUOUS_IO, this, Phase.IO_NATIVE_BUDGET)) {
+            var failure = allocateEnergyAmounts();
+            if (failure != null) return failure;
+        }
+        return commitEnergyAmounts();
+    }
+
+    private ExecutionStatus allocateEnergyAmounts() {
         for (int index = 0; index < storages.length; index++) virtualAmounts[index] = amount(storages[index]);
         for (EnergyRule rule : energyRules) {
             Arrays.fill(rule.amounts(), 0L);
@@ -184,20 +196,33 @@ public final class InstalledRecipeProgram {
                 return owner.resourceFailure(rule.insert(), rule.index(), rule.required(), rule.required() - remaining);
             }
         }
+        return null;
+    }
+
+    private ExecutionStatus commitEnergyAmounts() {
         ledger.beginNativeExecution();
         for (EnergyRule rule : energyRules) {
             for (int candidate = 0; candidate < rule.ids().length; candidate++) {
                 long amount = rule.amounts()[candidate];
                 if (amount == 0L) continue;
                 IEnergyStorage storage = storages[rule.ids()[candidate]];
-                if (!current()) return owner.invalidInstalledStatus();
-                long moved = move(storage, amount, rule.insert());
+                if (!continuousBindingCurrent()) return owner.invalidInstalledStatus();
+                long moved;
+                try (var timing = MachinePerfCapture.child(Phase.CONTINUOUS_IO, this, Phase.IO_NATIVE_MOVE)) {
+                    moved = move(storage, amount, rule.insert());
+                }
                 // Native hatches use one operation per candidate, even at parallelism > 1.
-                if (!current()) return owner.invalidInstalledStatus();
+                if (!continuousBindingCurrent()) return owner.invalidInstalledStatus();
                 if (moved != amount) return owner.resourceCommitFailure(rule.insert(), rule.index(), amount, moved);
             }
         }
         return null;
+    }
+
+    private boolean continuousBindingCurrent() {
+        try (var timing = MachinePerfCapture.child(Phase.CONTINUOUS_IO, this, Phase.IO_BINDING_CHECK)) {
+            return current();
+        }
     }
 
     /** One already-qualified, already-charged attempt; never calls tryAttempt again. */

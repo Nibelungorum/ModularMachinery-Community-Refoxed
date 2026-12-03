@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.recipe;
 
 import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
 
 import java.util.function.BooleanSupplier;
 
@@ -493,6 +494,12 @@ public abstract class RecipeThread {
     }
 
     protected final void installStartedProgram() {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.INSTALL)) {
+            installStartedProgramBody();
+        }
+    }
+
+    private void installStartedProgramBody() {
         if (!(controller.getLevel() instanceof ServerLevel level)) return;
         SharedIoCoordinator coordinator = SharedIoCoordinator.get(level);
         if (coordinator.executionRoundId() == 0L || !qualifiedInstalledTick(level, coordinator)) return;
@@ -880,6 +887,12 @@ public abstract class RecipeThread {
     }
 
     public void tick(@Nullable ControllerRuntimeSnapshot tickSnapshot) {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.RECIPE_TICK)) {
+            tickBody(tickSnapshot);
+        }
+    }
+
+    private void tickBody(@Nullable ControllerRuntimeSnapshot tickSnapshot) {
         if (startPending && !isPendingStart(pendingStartToken, pendingStartRecipe)) {
             clearPendingStart(pendingStartToken, pendingStartRecipe);
             clearLaneScreenText();
@@ -1420,6 +1433,12 @@ public abstract class RecipeThread {
     }
 
     private void completeIfFinished(boolean wasActive) {
+        try (var timing = MachinePerfCapture.phase(controller, Phase.COMPLETION)) {
+            completeIfFinishedBody(wasActive);
+        }
+    }
+
+    private void completeIfFinishedBody(boolean wasActive) {
         clearPendingTick();
         if (wasActive && !runtime.active()) {
             if (runtime.failure() == null && runtime.ledger().state().outputPaid()) {

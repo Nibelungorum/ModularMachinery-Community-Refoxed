@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.internal.recipe;
 
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
+
 import cn.howxu.mmcr.MMCR;
 
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
@@ -488,7 +491,9 @@ public final class FactoryRecipeThread extends RecipeThread {
 
     @Override public void onRecipeFinished() {
         restartPending = true;
-        finishContinuation.run();
+        try (var timing = MachinePerfCapture.phase(controller, Phase.RESTART)) {
+            finishContinuation.run();
+        }
     }
 
     @Override

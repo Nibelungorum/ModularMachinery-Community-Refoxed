@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.internal.recipe;
 
+import cn.howxu.mmcr.internal.diagnostic.MachinePerfCapture;
+import cn.howxu.mmcr.internal.diagnostic.RecipePhaseTimings.Phase;
+
 import cn.howxu.mmcr.MMCR;
 
 import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
@@ -53,7 +56,8 @@ public final class MachineRecipeThread extends RecipeThread {
 
     @Override
     protected void onStarted() {
-        rememberStartedRecipe();
+        // RecipeThread.completeStartCommit installs once after this notification.
+        rememberRecipe();
         if (controlsControllerRuntime) controller.onNormalRecipeThreadStarted();
     }
 
@@ -71,18 +75,24 @@ public final class MachineRecipeThread extends RecipeThread {
             controller.tryRestartNormalRecipe();
             return;
         }
+        try (var timing = MachinePerfCapture.phase(controller, Phase.RESTART)) {
+            restartFinishedRecipe();
+        }
+    }
+
+    private void restartFinishedRecipe() {
         MachineRecipe restartRecipe = peekRestartRecipe(currentRecipeCatalog().recipes(),
-                controller.getMaxParallelism(), controller.currentRuntimeSnapshot().structure().version());
+                controller.getMaxParallelism(), controller.currentStructureVersion());
         if (restartRecipe == null) {
             if (restartPending || hasFullSearchPending()) reportLastRecipeStartResult(StartResult.NO_MATCH);
             return;
         }
         if (controller.activeWorkMode() == MachineWorkMode.ASYNC) {
             enqueueAsyncFinishRestart(restartRecipe, controller.getMaxParallelism(),
-                    controller.currentRuntimeSnapshot().structure().version(), null, StartOrigin.LAST_RECIPE);
+                    controller.currentStructureVersion(), null, StartOrigin.LAST_RECIPE);
         } else {
             startRecipe(restartRecipe, controller.getMaxParallelism(),
-                    controller.currentRuntimeSnapshot().structure().version(), null, StartOrigin.LAST_RECIPE);
+                    controller.currentStructureVersion(), null, StartOrigin.LAST_RECIPE);
         }
     }
 
@@ -103,6 +113,12 @@ public final class MachineRecipeThread extends RecipeThread {
     }
 
     public void rememberStartedRecipe() {
+        if (runtime.recipe() == null) return;
+        rememberRecipe();
+        installStartedProgram();
+    }
+
+    private void rememberRecipe() {
         MachineRecipe recipe = runtime.recipe();
         if (recipe == null) return;
         lastRecipe = recipe;
@@ -110,7 +126,6 @@ public final class MachineRecipeThread extends RecipeThread {
         lastRecipeRequiresPatternRequest = runtime.requiresPatternRequest();
         restartPending = false;
         clearFullSearchRequest();
-        installStartedProgram();
     }
 
     public void markRecipeFinished() {
@@ -154,7 +169,7 @@ public final class MachineRecipeThread extends RecipeThread {
             return StartResult.NO_MATCH;
         }
         return startRecipe(retryRecipe, availableParallelism,
-                controller.currentRuntimeSnapshot().structure().version(), null, StartOrigin.LAST_RECIPE);
+                controller.currentStructureVersion(), null, StartOrigin.LAST_RECIPE);
     }
 
     @Override
@@ -214,7 +229,7 @@ public final class MachineRecipeThread extends RecipeThread {
                                                          long structureVersion) {
         if (lastRecipeRequiresPatternRequest || runtime.requiresPatternRequest() || !restartPending || hasFullSearchPending()) return null;
         MachineRecipe retryRecipe = resolveCurrentLastRecipe(candidatesForMachine(candidates));
-        ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot snapshot = controller.executionRuntimeSnapshot();
         boolean canRestart = retryRecipe != null && availableParallelism > 0
                 && snapshot.structure().formed() && snapshot.structure().structureAreaLoaded()
                 && snapshot.moduleConnectionStatus().canRunRecipe(retryRecipe.requiredHostIds())
@@ -290,6 +305,7 @@ public final class MachineRecipeThread extends RecipeThread {
     private List<MachineRecipe> candidatesForMachine(List<MachineRecipe> candidates) {
         ResourceLocation recipePoolId = controller.currentRecipePoolId();
         if (recipePoolId == null || candidates == null) return List.of();
+        if (candidates == RecipeRegistry.catalogForPool(recipePoolId).recipes()) return candidates;
         return candidates.stream().filter(recipe -> recipe != null && recipePoolId.equals(recipe.recipePoolId())).toList();
     }
 

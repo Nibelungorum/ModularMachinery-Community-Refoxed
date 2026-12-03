@@ -11,6 +11,8 @@ import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
 import cn.howxu.mmcr.internal.recipe.RecipeThread.StartResult;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
@@ -38,28 +40,69 @@ public final class MachinePerfCapture {
     private final ProgramSnapshotStats snapshots = new ProgramSnapshotStats();
     private final int[] restartResults = new int[StartResult.values().length];
 
-    private MachinePerfCapture(ServerLevel level, MachineControllerBlockEntity controller) {
+    private final RecipePhaseTimings phases;
+    private final Thread serverThread = Thread.currentThread();
+    private int previousBatches;
+    private long previousUnits;
+
+    private MachinePerfCapture(ServerLevel level, MachineControllerBlockEntity controller, boolean deep) {
+        phases = deep ? new RecipePhaseTimings() : null;
         this.level = level;
         this.controller = controller;
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("mmcr").then(Commands.literal("perf").requires(s -> s.hasPermission(2))
-                .then(Commands.argument("controller", BlockPosArgument.blockPos()).executes(ctx -> {
-                    var source = ctx.getSource();
-                    var pos = BlockPosArgument.getLoadedBlockPos(ctx, "controller");
-                    if (!(source.getLevel().getBlockEntity(pos) instanceof MachineControllerBlockEntity target)) {
-                        source.sendFailure(Component.translatable("command.mmcr.perf.not_controller"));
-                        return 0;
-                    }
-                    if (active != null) {
-                        source.sendFailure(Component.translatable("command.mmcr.perf.busy"));
-                        return 0;
-                    }
-                    active = new MachinePerfCapture(source.getLevel(), target);
-                    source.sendSuccess(() -> Component.translatable("command.mmcr.perf.started", pos.toShortString()), false);
-                    return 1;
-                }))));
+                .then(Commands.argument("controller", BlockPosArgument.blockPos())
+                        .executes(ctx -> start(ctx, false))
+                        .then(Commands.literal("deep").executes(ctx -> start(ctx, true))))));
+    }
+
+    private static int start(CommandContext<CommandSourceStack> ctx, boolean deep) throws CommandSyntaxException {
+        var source = ctx.getSource();
+        var pos = BlockPosArgument.getLoadedBlockPos(ctx, "controller");
+        if (!(source.getLevel().getBlockEntity(pos) instanceof MachineControllerBlockEntity target)) {
+            source.sendFailure(Component.translatable("command.mmcr.perf.not_controller"));
+            return 0;
+        }
+        if (active != null) {
+            source.sendFailure(Component.translatable("command.mmcr.perf.busy"));
+            return 0;
+        }
+        active = new MachinePerfCapture(source.getLevel(), target, deep);
+        source.sendSuccess(() -> Component.translatable("command.mmcr.perf.started", pos.toShortString()), false);
+        return 1;
+    }
+
+    public static RecipePhaseTimings phase(MachineControllerBlockEntity target, RecipePhaseTimings.Phase phase) {
+        return phase(target, phase, null);
+    }
+
+    public static RecipePhaseTimings phase(MachineControllerBlockEntity target, RecipePhaseTimings.Phase phase, Object subject) {
+        var timings = deepTimings(target);
+        return timings == null ? null : timings.enter(phase, System.nanoTime(), subject);
+    }
+
+    /** Only attribute a shared planner/operation call to the exact enclosing controller attempt. */
+    public static RecipePhaseTimings child(RecipePhaseTimings.Phase parent, Object subject, RecipePhaseTimings.Phase phase) {
+        return child(parent, subject, phase, subject);
+    }
+
+    public static RecipePhaseTimings child(RecipePhaseTimings.Phase parent, Object subject, RecipePhaseTimings.Phase phase, Object childSubject) {
+        var capture = active;
+        if (capture == null || capture.phases == null || capture.serverThread != Thread.currentThread()
+                || !capture.recording || !capture.phases.measuring(parent, subject)) return null;
+        return capture.phases.enter(phase, System.nanoTime(), childSubject);
+    }
+
+    public static void scheduleEvent(MachineControllerBlockEntity target, RecipePhaseTimings.ScheduleEvent event) {
+        var timings = deepTimings(target);
+        if (timings != null) timings.scheduleEvent(event);
+    }
+
+    private static RecipePhaseTimings deepTimings(MachineControllerBlockEntity target) {
+        var capture = forController(target);
+        return capture == null || capture.phases == null || capture.serverThread != Thread.currentThread() ? null : capture.phases;
     }
 
     public static void beginTick(ServerLevel level) {
@@ -104,7 +147,7 @@ public final class MachinePerfCapture {
         CraftingContext previous = programContext;
         programContext = context;
         long start = System.nanoTime();
-        try {
+        try (var timing = phase(controller, RecipePhaseTimings.Phase.START_STAGE)) {
             return ProgramStartCapture.prepare(context, starts, parallelism, indexes, ticks);
         } finally {
             planStartNs += System.nanoTime() - start;
@@ -118,9 +161,11 @@ public final class MachinePerfCapture {
 
     public AsyncCapabilitySnapshot snapshot(AsyncPlanningFacet facet) {
         long start = System.nanoTime();
-        var result = facet.captureSnapshot();
-        snapshots.captured(result, System.nanoTime() - start);
-        return result;
+        try (var timing = phase(controller, RecipePhaseTimings.Phase.PHYSICAL_SNAPSHOT)) {
+            var result = facet.captureSnapshot();
+            snapshots.captured(result, System.nanoTime() - start);
+            return result;
+        }
     }
 
     public void snapshotPass(long start, int ports, int descriptors) {
@@ -151,6 +196,7 @@ public final class MachinePerfCapture {
     public void endTick(long start) {
         postNs += System.nanoTime() - start;
         recording = false;
+        if (phases != null) phases.endTick();
         if (++ticks % 200 != 0) return;
         MMCR.LOG.info("[machine-perf] dim={} pos={} gameTime={} mode={} cumulativeTicks={} tickerCalls={} "
                         + "batches={} units={} parallelMin={} parallelMax={} contexts={} candidatesTotal={} "
@@ -169,6 +215,14 @@ public final class MachinePerfCapture {
                 captures, captureNs / 1000, planStartNs / 1000, snapshotPassNs / 1000, portsConsidered, descriptorsCaptured,
                 startFallbacks, tickFallbacks, finishFallbacks,
                 snapshots, poolOrderNs / 1000, inputItemsNs / 1000, indexedFilterNs / 1000);
+        if (phases != null) {
+            MMCR.LOG.info("[machine-perf-phases] pos={} ticks={}-{} batches={} units={} tickerNs[mean/p95/max]={} calls/inclusiveNs/selfNs ticker=[{}] outsideTicker=[{}] scheduleEvents=[{}] energyOutputRoutes=[{}]",
+                    controller.getBlockPos().toShortString(), ticks - 199, ticks, batches - previousBatches,
+                    units - previousUnits, phases.tickerDistribution(), phases.report(true), phases.report(false), phases.scheduleReport(), phases.routeReport());
+            previousBatches = batches;
+            previousUnits = units;
+            phases.resetWindow();
+        }
         if (ticks == 1200) active = null;
     }
 }

@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.Set;
 
 /**
@@ -162,17 +163,10 @@ public final class CraftingContext {
         var capture = MachinePerfCapture.forProgramContext(this);
         List<AsyncRequirementPlanner.Capability> asyncCapabilities = new ArrayList<>();
         Map<Object, AsyncCapabilitySnapshot> snapshots = new IdentityHashMap<>();
-        boolean chemicalFallback = (capabilityIds == null || capabilityIds.contains(MekanismRecipeTypes.CHEMICAL))
-                && ProgramStartCapture.chemicalFallback(capabilities);
-        boolean energyFallback = (capabilityIds == null || capabilityIds.contains(BuiltinCapabilityDefinitions.ENERGY_TYPE.id()))
-                && capabilities.stream().anyMatch(capability ->
-                capability.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE)
-                        && capability.facet(AsyncPlanningFacet.class).isEmpty());
+        var selected = asyncCaptureFilter(capabilities, capabilityIds);
         for (int index = 0; index < capabilities.size(); index++) {
             MachineCapability capability = capabilities.get(index);
-            if (capabilityIds != null && !capabilityIds.contains(capability.type().id())) continue;
-            if (chemicalFallback && capability.type().id().equals(MekanismRecipeTypes.CHEMICAL)) continue;
-            if (energyFallback && capability.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE)) continue;
+            if (!selected.test(capability)) continue;
             AsyncPlanningFacet facet = capability.facet(AsyncPlanningFacet.class).orElse(null);
             if (facet == null) continue;
             AsyncCapabilitySnapshot snapshot = snapshots.computeIfAbsent(facet.planningIdentity(),
@@ -182,6 +176,25 @@ public final class CraftingContext {
                     capability.directions().values(), index));
         }
         return List.copyOf(asyncCapabilities);
+    }
+
+    /** Same family fallback as a real capture, but a descriptor-cache check must not read storage. */
+    public static boolean hasAsyncCaptureSource(List<MachineCapability> ports, @Nullable Set<ResourceLocation> families) {
+        if (families != null && families.isEmpty()) return false;
+        var selected = asyncCaptureFilter(ports, families);
+        return ports.stream().anyMatch(port -> selected.test(port) && port.facet(AsyncPlanningFacet.class).isPresent());
+    }
+
+    private static Predicate<MachineCapability> asyncCaptureFilter(List<MachineCapability> ports,
+                                                                   @Nullable Set<ResourceLocation> families) {
+        boolean chemicalFallback = (families == null || families.contains(MekanismRecipeTypes.CHEMICAL))
+                && ProgramStartCapture.chemicalFallback(ports);
+        boolean energyFallback = (families == null || families.contains(BuiltinCapabilityDefinitions.ENERGY_TYPE.id()))
+                && ports.stream().anyMatch(port -> port.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE)
+                        && port.facet(AsyncPlanningFacet.class).isEmpty());
+        return port -> (families == null || families.contains(port.type().id()))
+                && !(chemicalFallback && port.type().id().equals(MekanismRecipeTypes.CHEMICAL))
+                && !(energyFallback && port.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE));
     }
 
     public static AsyncRequirementPlanner.PreparedPlan prepareAsyncPlan(List<MachineRequirement> requirements,
@@ -374,6 +387,13 @@ public final class CraftingContext {
                                                 List<Integer> requirementIndexes) {
         return new RequirementPlanner().planFixed(requirements, capabilities,
                 planningContext(parallelism, outputPolicies), requirementIndexes);
+    }
+
+    /** Shares only installed route matching; each attempt still owns fresh reservations and operations. */
+    public PlanningResult planInstalledTick(RequirementPlanner planner, List<MachineRequirement> requirements,
+                                            long parallelism, Map<Integer, OutputPolicy> outputPolicies,
+                                            List<Integer> requirementIndexes) {
+        return planner.planInstalledTick(requirements, snapshot, planningContext(parallelism, outputPolicies), requirementIndexes);
     }
 
     public PlanningResult planRequirements(List<MachineRequirement> requirements, long parallelism,
