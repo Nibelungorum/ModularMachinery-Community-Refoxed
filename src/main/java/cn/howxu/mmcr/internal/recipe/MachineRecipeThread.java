@@ -72,17 +72,17 @@ public final class MachineRecipeThread extends RecipeThread {
             return;
         }
         MachineRecipe restartRecipe = peekRestartRecipe(currentRecipeCatalog().recipes(),
-                controller.getMaxParallelism(), controller.currentRuntimeSnapshot().structure().version());
+                controller.getMaxParallelism(), controller.currentStructureVersion());
         if (restartRecipe == null) {
             if (restartPending || hasFullSearchPending()) reportLastRecipeStartResult(StartResult.NO_MATCH);
             return;
         }
         if (controller.activeWorkMode() == MachineWorkMode.ASYNC) {
             enqueueAsyncFinishRestart(restartRecipe, controller.getMaxParallelism(),
-                    controller.currentRuntimeSnapshot().structure().version(), null, StartOrigin.LAST_RECIPE);
+                    controller.currentStructureVersion(), null, StartOrigin.LAST_RECIPE);
         } else {
             startRecipe(restartRecipe, controller.getMaxParallelism(),
-                    controller.currentRuntimeSnapshot().structure().version(), null, StartOrigin.LAST_RECIPE);
+                    controller.currentStructureVersion(), null, StartOrigin.LAST_RECIPE);
         }
     }
 
@@ -150,7 +150,7 @@ public final class MachineRecipeThread extends RecipeThread {
             return StartResult.NO_MATCH;
         }
         return startRecipe(retryRecipe, availableParallelism,
-                controller.currentRuntimeSnapshot().structure().version(), null, StartOrigin.LAST_RECIPE);
+                controller.currentStructureVersion(), null, StartOrigin.LAST_RECIPE);
     }
 
     @Override
@@ -173,12 +173,14 @@ public final class MachineRecipeThread extends RecipeThread {
         ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
         Machine machine = currentMachine();
         if (machine == null || availableParallelism <= 0L) return StartResult.NO_MATCH;
-        long catalogVersion = currentRecipeCatalog().version();
+        Identifier poolId = controller.currentRecipePoolId();
+        long catalogVersion = RecipeRegistry.catalogForPool(poolId).version();
         AsyncRequirementPlanner.RecipeSearchRequest request;
         try {
-            request = AsyncRequirementPlanner.captureRecipeSearch(snapshot, candidatesForMachine(candidates), availableParallelism,
+            request = AsyncRequirementPlanner.captureOrderedRecipeSearch(snapshot,
+                    RecipeRegistry.orderedCandidatesForPool(poolId, candidates), availableParallelism,
                     controller.componentRuntime().capabilitySnapshot(),
-                    controller.componentRuntime().modifierList(), catalogVersion, effectiveRecipeCache);
+                    controller.componentRuntime().modifierList(), catalogVersion, effectiveRecipeCache, false);
         } catch (RuntimeException exception) {
             controller.clearPendingConflictStart();
             MMCR.LOG.warn("Async recipe capture failed: controller={}", controller.getBlockPos(), exception);
@@ -210,7 +212,7 @@ public final class MachineRecipeThread extends RecipeThread {
                                                          long structureVersion) {
         if (lastRecipeRequiresPatternRequest || !restartPending || hasFullSearchPending()) return null;
         MachineRecipe retryRecipe = resolveCurrentLastRecipe(candidatesForMachine(candidates));
-        ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot snapshot = controller.executionRuntimeSnapshot();
         boolean canRestart = retryRecipe != null && availableParallelism > 0
                 && snapshot.structure().formed() && snapshot.structure().structureAreaLoaded()
                 && snapshot.moduleConnectionStatus().canRunRecipe(retryRecipe.requiredHostIds())
@@ -285,6 +287,7 @@ public final class MachineRecipeThread extends RecipeThread {
     private List<MachineRecipe> candidatesForMachine(List<MachineRecipe> candidates) {
         Identifier recipePoolId = controller.currentRecipePoolId();
         if (recipePoolId == null || candidates == null) return List.of();
+        if (candidates == RecipeRegistry.catalogForPool(recipePoolId).recipes()) return candidates;
         return candidates.stream().filter(recipe -> recipe != null && recipePoolId.equals(recipe.recipePoolId())).toList();
     }
 

@@ -252,6 +252,24 @@ class RecipeRegistryTest {
     }
 
     @Test
+    void onlyTheCurrentPoolDirectoryReusesPublishedSearchOrder() {
+        var pool = recipe("mmcr:catalog_a", "mmcr:test_machine_name");
+        var second = recipe("mmcr:catalog_b", pool.recipePoolId().toString());
+        var foreign = recipe("mmcr:catalog_other", "mmcr:controller_tick");
+        var poolId = pool.recipePoolId();
+        RecipeRegistry.replaceDynamic(Map.of(pool.id(), pool, second.id(), second, foreign.id(), foreign));
+        var catalog = RecipeRegistry.catalogForPool(poolId);
+        assertThat(RecipeRegistry.orderedCandidatesForPool(poolId, catalog.recipes())).isSameAs(catalog.orderedRecipes());
+        assertThat(RecipeRegistry.orderedCandidatesForPool(poolId, List.of(foreign, second))).containsExactly(second);
+        assertThat(RecipeRegistry.orderedCandidatesForPool(poolId, List.of(second, foreign, pool))).containsExactly(pool, second);
+
+        RecipeRegistry.replaceDynamic(Map.of(second.id(), second));
+        var current = RecipeRegistry.catalogForPool(poolId);
+        assertThat(RecipeRegistry.orderedCandidatesForPool(poolId, current.recipes())).isSameAs(current.orderedRecipes());
+        assertThat(RecipeRegistry.orderedCandidatesForPool(poolId, catalog.recipes())).containsExactly(pool, second);
+    }
+
+    @Test
     void replacingRecipeContentPublishesNewMachineCatalogVersion() {
         Identifier machineA = Identifier.parse("mmcr:test_machine_name");
         MachineRecipe first = recipe("mmcr:catalog_recipe_a", machineA.toString(), 20);

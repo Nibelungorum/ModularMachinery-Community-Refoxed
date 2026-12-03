@@ -37,6 +37,9 @@ public final class RecipeRegistry {
     private static long reloadVersion;
     private static long registryVersion;
     private static long catalogGeneration;
+    private static final Comparator<MachineRecipe> SEARCH_ORDER = Comparator.comparingInt(MachineRecipe::priority)
+            .thenComparing(Comparator.comparingInt(MachineRecipe::inputRequirementCount).reversed())
+            .thenComparing(MachineRecipe::id);
     private static final MachineRecipeCatalog EMPTY_CATALOG = new MachineRecipeCatalog(0L, List.of(), List.of(), RecipeCandidateIndex.empty());
 
     private RecipeRegistry() {
@@ -114,6 +117,19 @@ public final class RecipeRegistry {
     public static MachineRecipeCatalog catalogForPool(Identifier recipePoolId) {
         if (recipePoolId == null) return EMPTY_CATALOG;
         return STATE.poolCatalogs().getOrDefault(recipePoolId, EMPTY_CATALOG);
+    }
+
+    /** Reuse the published search order only for this pool's current immutable directory. */
+    public static List<MachineRecipe> orderedCandidatesForPool(Identifier poolId, List<MachineRecipe> candidates) {
+        if (poolId == null || candidates == null || candidates.isEmpty()) return List.of();
+        MachineRecipeCatalog catalog = catalogForPool(poolId);
+        if (candidates == catalog.recipes() || candidates == catalog.orderedRecipes()) return catalog.orderedRecipes();
+        if (candidates.size() == 1) {
+            MachineRecipe only = candidates.getFirst();
+            return only != null && poolId.equals(only.recipePoolId()) ? List.of(only) : List.of();
+        }
+        return candidates.stream().filter(recipe -> recipe != null && poolId.equals(recipe.recipePoolId()))
+                .sorted(SEARCH_ORDER).toList();
     }
 
     public static List<MachineRecipe> recipes() {
@@ -439,11 +455,7 @@ public final class RecipeRegistry {
                     .sorted(Comparator.comparingInt(MachineRecipe::priority)
                             .thenComparing(MachineRecipe::id))
                     .toList();
-            List<MachineRecipe> orderedRecipes = poolRecipes.stream()
-                    .sorted(Comparator.comparingInt(MachineRecipe::priority)
-                            .thenComparing(Comparator.comparingInt(MachineRecipe::inputRequirementCount).reversed())
-                            .thenComparing(MachineRecipe::id))
-                    .toList();
+            List<MachineRecipe> orderedRecipes = poolRecipes.stream().sorted(SEARCH_ORDER).toList();
             MachineRecipeCatalog previous = STATE.poolCatalogs().get(poolId);
             if (previous != null && previous.recipes().equals(poolRecipes)
                     && previous.orderedRecipes().equals(orderedRecipes)) {

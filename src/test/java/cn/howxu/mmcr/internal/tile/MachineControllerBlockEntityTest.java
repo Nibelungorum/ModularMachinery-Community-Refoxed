@@ -820,6 +820,26 @@ class MachineControllerBlockEntityTest {
     }
 
     @Test
+    void ordinary_restart_checks_execution_state_without_refreshing_presentation() throws Exception {
+        var controller = textController(MMCR.id("test_cube"));
+        var thread = normalRecipeThreadOf(controller);
+        var recipe = RecipeTestSupport.create(MMCR.id("restart_projection"), controller.currentRecipePoolId(),
+                1, List.of(), List.of());
+        assertThat(thread.runtime().start(recipe, 1).isCrafting()).isTrue();
+        thread.rememberStartedRecipe();
+        thread.markRecipeFinished();
+        controller.currentRuntimeSnapshot();
+        var runtime = runtimeOf(controller);
+        int captures = runtime.projectionBuildCountForTesting();
+        thread.runtime().invalidate();
+
+        assertThat(thread.peekRestartRecipe(List.of(recipe), 1, controller.currentStructureVersion())).isSameAs(recipe);
+        assertThat(runtime.projectionBuildCountForTesting()).isEqualTo(captures);
+        controller.setFormed(false);
+        assertThat(thread.peekRestartRecipe(List.of(recipe), 1, controller.currentStructureVersion())).isNull();
+    }
+
+    @Test
     void port_dirty_notifications_only_capture_once_when_an_api_observes() throws Exception {
         Identifier machineId = MMCR.id("lazy_port_capture");
         MachineControllerBlockEntity controller = textController(machineId);
