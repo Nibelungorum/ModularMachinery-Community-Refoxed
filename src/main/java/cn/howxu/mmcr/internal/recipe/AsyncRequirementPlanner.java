@@ -98,9 +98,6 @@ public final class AsyncRequirementPlanner {
                                                             long catalogVersion,
                                                             EffectiveRecipeSet.Cache effectiveRecipeCache,
                                                             boolean routingOmitted) {
-        Machine machine = snapshot.structure().machine() == null
-                ? snapshot.structure().configuredMachine() : snapshot.structure().machine();
-        if (machine == null) throw new IllegalStateException("Recipe search has no machine");
         List<MachineRecipe> orderedCandidates;
         if (candidates == null || candidates.isEmpty()) orderedCandidates = List.of();
         else if (candidates.size() == 1) {
@@ -112,6 +109,18 @@ public final class AsyncRequirementPlanner {
                             .thenComparing(Comparator.comparingInt(MachineRecipe::inputRequirementCount).reversed())
                             .thenComparing(MachineRecipe::id)).toList();
         }
+        return captureOrderedRecipeSearch(snapshot, orderedCandidates, maxParallelism, capabilities, modifiers,
+                catalogVersion, effectiveRecipeCache, routingOmitted);
+    }
+
+    static RecipeSearchRequest captureOrderedRecipeSearch(ControllerRuntimeSnapshot snapshot,
+                                                         List<MachineRecipe> orderedCandidates, long maxParallelism,
+                                                         CapabilitySnapshot capabilities, List<MachineModifier> modifiers,
+                                                         long catalogVersion, EffectiveRecipeSet.Cache effectiveRecipeCache,
+                                                         boolean routingOmitted) {
+        Machine machine = snapshot.structure().machine() == null
+                ? snapshot.structure().configuredMachine() : snapshot.structure().machine();
+        if (machine == null) throw new IllegalStateException("Recipe search has no machine");
         EffectiveRecipeSet effectiveRecipes = effectiveRecipeCache.resolve(snapshot, catalogVersion,
                 orderedCandidates, modifiers);
         RecipeSearchSnapshot values = RecipeSearchCapture.capture(snapshot, catalogVersion, Math.max(1L, maxParallelism),

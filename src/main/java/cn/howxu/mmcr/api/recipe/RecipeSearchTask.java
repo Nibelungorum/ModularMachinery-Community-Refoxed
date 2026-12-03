@@ -25,7 +25,6 @@ import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -49,68 +48,64 @@ public final class RecipeSearchTask {
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, long structureVersion,
                             long maxParallelism, List<MachineRecipe> candidates, CapabilitySnapshot capabilities) {
         this(snapshot, machineId, MachineRegistry.recipePoolForMachine(machineId), structureVersion,
-                maxParallelism, orderedCandidates(candidates), capabilities, flattenModifiers(snapshot), null);
+                maxParallelism, candidates, capabilities, flattenModifiers(snapshot));
     }
 
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, ResourceLocation recipePoolId,
                             long structureVersion, long maxParallelism, List<MachineRecipe> candidates,
                             CapabilitySnapshot capabilities) {
-        this(snapshot, machineId, recipePoolId, structureVersion, maxParallelism, orderedCandidates(candidates),
-                capabilities, flattenModifiers(snapshot), null);
+        this(snapshot, machineId, recipePoolId, structureVersion, maxParallelism, candidates, capabilities, flattenModifiers(snapshot));
     }
 
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, long structureVersion,
                             long maxParallelism, List<MachineRecipe> candidates, CapabilitySnapshot capabilities,
                             List<RecipeModifier> modifiers) {
         this(snapshot, machineId, MachineRegistry.recipePoolForMachine(machineId), structureVersion,
-                maxParallelism, orderedCandidates(candidates), capabilities, modifiers, null);
+                maxParallelism, candidates, capabilities, modifiers);
     }
 
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, ResourceLocation recipePoolId,
                             long structureVersion, long maxParallelism, List<MachineRecipe> candidates,
                             CapabilitySnapshot capabilities, List<RecipeModifier> modifiers) {
-        this(snapshot, machineId, recipePoolId, structureVersion, maxParallelism, orderedCandidates(candidates), capabilities, modifiers, null);
+        this(snapshot, machineId, structureVersion, maxParallelism, RecipeRegistry.orderedCandidatesForPool(recipePoolId, candidates),
+                capabilities, modifiers, null);
     }
 
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, long structureVersion,
                             long maxParallelism, List<MachineRecipe> candidates, List<MachineCapability> capabilities) {
         this(snapshot, machineId, MachineRegistry.recipePoolForMachine(machineId), structureVersion,
-                maxParallelism, orderedCandidates(candidates),
-                capabilities, flattenModifiers(snapshot));
+                maxParallelism, candidates, capabilities);
     }
 
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, ResourceLocation recipePoolId,
                             long structureVersion, long maxParallelism, List<MachineRecipe> candidates, List<MachineCapability> capabilities) {
-        this(snapshot, machineId, recipePoolId, structureVersion, maxParallelism, orderedCandidates(candidates),
-                capabilities, flattenModifiers(snapshot));
+        this(snapshot, machineId, recipePoolId, structureVersion, maxParallelism, candidates,
+                new CapabilitySnapshot(capabilities == null ? List.of() : capabilities));
     }
 
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, long structureVersion,
                             long maxParallelism, List<MachineRecipe> orderedCandidates, List<MachineCapability> capabilities,
                             List<RecipeModifier> modifiers) {
         this(snapshot, machineId, MachineRegistry.recipePoolForMachine(machineId), structureVersion,
-                maxParallelism, orderedCandidates,
-                new CapabilitySnapshot(capabilities == null ? List.of() : capabilities), modifiers, null);
+                maxParallelism, orderedCandidates, capabilities, modifiers);
     }
 
     public RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, ResourceLocation recipePoolId,
                             long structureVersion, long maxParallelism, List<MachineRecipe> orderedCandidates, List<MachineCapability> capabilities,
                             List<RecipeModifier> modifiers) {
-        this(snapshot, machineId, recipePoolId, structureVersion, maxParallelism, orderedCandidates,
+        this(snapshot, machineId, structureVersion, maxParallelism, poolCandidates(recipePoolId, orderedCandidates),
                 new CapabilitySnapshot(capabilities == null ? List.of() : capabilities), modifiers, null);
     }
 
     private RecipeSearchTask(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId,
-                             @Nullable ResourceLocation recipePoolId, long structureVersion,
-                             long maxParallelism, List<MachineRecipe> orderedCandidates, CapabilitySnapshot capabilities,
+                             long structureVersion, long maxParallelism, List<MachineRecipe> orderedCandidates, CapabilitySnapshot capabilities,
                              List<RecipeModifier> modifiers, @Nullable List<PlanningValue> planningValues) {
         if (snapshot == null || machineId == null) throw new IllegalArgumentException("snapshot and machineId are required");
         this.snapshot = snapshot;
         this.machineId = machineId;
         this.structureVersion = structureVersion;
         this.maxParallelism = Math.max(1L, maxParallelism);
-        this.candidates = planningValues == null ? poolCandidates(recipePoolId, orderedCandidates)
-                : List.copyOf(orderedCandidates == null ? List.of() : orderedCandidates);
+        this.candidates = orderedCandidates;
         this.capabilities = capabilities;
         this.modifiers = List.copyOf(modifiers == null ? List.of() : modifiers);
         this.planningValues = planningValues == null ? null : List.copyOf(planningValues);
@@ -121,8 +116,8 @@ public final class RecipeSearchTask {
                                                        long structureVersion, long maxParallelism,
                                                        List<MachineRecipe> candidates,
                                                        List<PlanningValue> planningValues) {
-        return new RecipeSearchTask(snapshot, machineId, null, structureVersion, maxParallelism, candidates,
-                new CapabilitySnapshot(List.of()), List.of(), planningValues);
+        return new RecipeSearchTask(snapshot, machineId, structureVersion, maxParallelism,
+                List.copyOf(candidates == null ? List.of() : candidates), new CapabilitySnapshot(List.of()), List.of(), planningValues);
     }
 
     public RecipeSearchResult compute() {
@@ -245,14 +240,6 @@ public final class RecipeSearchTask {
             }
         }
         return null;
-    }
-
-    private static List<MachineRecipe> orderedCandidates(List<MachineRecipe> values) {
-        return (values == null ? List.<MachineRecipe>of() : values).stream()
-                .sorted(Comparator.comparingInt(MachineRecipe::priority)
-                        .thenComparing(Comparator.comparingInt(MachineRecipe::inputRequirementCount).reversed())
-                        .thenComparing(MachineRecipe::id))
-                .toList();
     }
 
     private static List<MachineRecipe> poolCandidates(@Nullable ResourceLocation recipePoolId,

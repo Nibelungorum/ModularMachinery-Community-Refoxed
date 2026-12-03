@@ -112,11 +112,10 @@ public abstract class RecipeThread {
         ResourceLocation machineId = machine == null ? null : machine.registryName();
         if (runtime.active() || isStartPending()) return StartResult.DEFERRED;
         if (machineId == null || availableParallelism <= 0) return StartResult.NO_MATCH;
-        List<MachineRecipe> machineCandidates = candidatesForPool(candidates, controller.currentRecipePoolId());
         RecipeSearchResult result;
         try {
             result = new RecipeSearchTask(snapshot, machineId, controller.currentRecipePoolId(), structureVersion,
-                    availableParallelism, machineCandidates, controller.componentRuntime().capabilitySnapshot()).compute(runtime);
+                    availableParallelism, candidates, controller.componentRuntime().capabilitySnapshot()).compute(runtime);
         } catch (RuntimeException exception) {
             controller.clearPendingConflictStart();
             onStartSearchFailed(null);
@@ -141,11 +140,10 @@ public abstract class RecipeThread {
                 ? snapshot.structure().configuredMachine() : snapshot.structure().machine();
         ResourceLocation machineId = machine == null ? null : machine.registryName();
         if (machineId == null || context.maxParallelism() <= 0) return StartResult.NO_MATCH;
-        List<MachineRecipe> machineCandidates = candidatesForPool(candidates, controller.currentRecipePoolId());
         RecipeSearchResult result;
         try {
             result = new RecipeSearchTask(snapshot, machineId, controller.currentRecipePoolId(), structureVersion,
-                    context.maxParallelism(), machineCandidates,
+                    context.maxParallelism(), candidates,
                     context.capabilitySnapshot(), MachineModifier.recipeModifiers(context.modifiers())).compute(runtime);
         } catch (RuntimeException exception) {
             controller.clearPendingConflictStart();
@@ -262,13 +260,6 @@ public abstract class RecipeThread {
 
     private record AsyncRecipeSearch(AsyncRequirementPlanner.RecipeSearchRequest request,
                                      RecipeSearchContinuation continuation) {}
-
-    private static List<MachineRecipe> candidatesForPool(List<MachineRecipe> candidates, ResourceLocation recipePoolId) {
-        if (candidates == null || candidates.isEmpty()) return List.of();
-        if (recipePoolId == null) return List.of();
-        return candidates.stream().filter(recipe -> recipe != null
-                && recipePoolId.equals(recipe.recipePoolId())).toList();
-    }
 
     protected StartResult startRecipe(MachineRecipe next, long requestedParallelism, long structureVersion) {
         return startRecipe(next, requestedParallelism, structureVersion, null, StartOrigin.SEARCH);

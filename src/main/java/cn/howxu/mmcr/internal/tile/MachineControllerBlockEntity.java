@@ -4423,7 +4423,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(), structureForCheck().version());
         }
         MachineRecipe candidate = normalRecipeThread.peekRestartRecipe(recipesForMachine(), getMaxParallelism(),
-                currentRuntimeSnapshot().structure().version());
+                currentStructureVersion());
         if (candidate == null) {
             normalRecipeThread.reportLastRecipeStartResult(StartResult.NO_MATCH);
             return StartResult.NO_MATCH;
