@@ -1926,6 +1926,7 @@ public final class CraftingRuntime {
     }
 
     public CapabilityTickResult tickIdle() {
+        if (idleTickKnownEmpty()) return CapabilityTickResult.empty();
         if (!components.hasTickFacets()) {
             return handleCapabilityTickResult(CapabilityTickResult.empty());
         }

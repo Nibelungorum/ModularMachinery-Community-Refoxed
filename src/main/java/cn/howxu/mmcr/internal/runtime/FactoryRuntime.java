@@ -12,6 +12,7 @@ import cn.howxu.mmcr.api.capability.status.FailureReason;
 import cn.howxu.mmcr.api.machine.FactoryThreadSpec;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.machine.Machine;
+import cn.howxu.mmcr.api.machine.MachineRegistry;
 import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.machine.MachineStructureStage;
@@ -133,6 +134,7 @@ public final class FactoryRuntime {
     }
     private long perThreadParallelLimit = 1L;
     private @Nullable BaseRetryCapacity checkedRetryCapacity;
+    private @Nullable VerifiedBaseWait verifiedBaseWait;
     private boolean paused;
     private long nextFactoryLaneId;
     private long coreCatalogVersion = Long.MIN_VALUE;
@@ -178,6 +180,7 @@ public final class FactoryRuntime {
 
     /** Drops deferred lane work when the owning controller changes execution lifecycle. */
     public void cancelAsyncState() {
+        verifiedBaseWait = null;
         releaseStressContributions();
         for (FactoryRecipeThread lane : lanes) {
             lane.cancelAsyncState();
@@ -192,6 +195,7 @@ public final class FactoryRuntime {
     }
 
     public void discardForRecipePoolChange() {
+        verifiedBaseWait = null;
         boolean changed = !startReservations.isEmpty()
                 || !patternStartReservations.isEmpty() || !readyLanes.isEmpty() || !pendingAsyncSearches.isEmpty();
         for (FactoryRecipeThread lane : lanes) {
@@ -231,6 +235,7 @@ public final class FactoryRuntime {
 
     public FactoryTickResult tick(ControllerRuntimeSnapshot snapshot, List<MachineRecipe> candidates,
                                   long maxParallelism, long gameTime, Runnable onFinished) {
+        verifiedBaseWait = null;
         long initialEpoch = factoryStateEpoch;
         if (paused || controller == null) return currentTickResult(initialEpoch, false);
         currentFinishCallback = onFinished == null ? NO_FINISH_CALLBACK : onFinished;
@@ -259,6 +264,7 @@ public final class FactoryRuntime {
     }
 
     private FactoryTickResult tick(FactorySearchContext context, Runnable onFinished, List<MachineRecipe> allCandidates) {
+        verifiedBaseWait = null;
         if (context == null) throw new IllegalArgumentException("context must not be null");
         long initialEpoch = factoryStateEpoch;
         if (paused || controller == null) return currentTickResult(initialEpoch, false);
@@ -500,6 +506,7 @@ public final class FactoryRuntime {
                 coreRecipeSetVersion, sharedKey, workerRequest);
         MachineAsyncCoordinator.TaskKey taskKey = new MachineAsyncCoordinator.TaskKey(controller.getBlockPos(),
                 level.getGameTime(), MachineWorkMode.ASYNC, "factory-search/" + lane.laneId(), lifecycleEpoch);
+        verifiedBaseWait = null;
         pendingAsyncSearches.put(lane, request);
         MachineAsyncCoordinator.SubmissionResult submission = MachineAsyncCoordinator.get(level).submitDetailed(taskKey,
                 workerRequest.continuation,
@@ -1278,6 +1285,7 @@ public final class FactoryRuntime {
         schedulingCandidateSource = null;
         syncedCoreMachine = null;
         checkedRetryCapacity = null;
+        verifiedBaseWait = null;
         syncedCoreRecipePoolId = null;
         clearCandidateCaches();
         if (changed && lanes.isEmpty()) markLaneStateChanged();
@@ -1513,6 +1521,7 @@ public final class FactoryRuntime {
 
     /** Reuse an installed retry deadline, never a cached answer about available inputs. */
     public @Nullable FactoryTickResult tryWaitForBaseRetry(long gameTime) {
+        verifiedBaseWait = null;
         if (controller == null || paused || laneLimit != 1 || lanes.size() != 1 || failureDirty
                 || allLaneSchedulesDirty || !dirtyLaneSchedules.isEmpty() || cachedActiveLaneCount != 0
                 || !pendingAsyncSearches.isEmpty() || !patternPreparations.isEmpty() || !patternStartReservations.isEmpty()
@@ -1543,7 +1552,37 @@ public final class FactoryRuntime {
         if (key.catalogVersion() != catalog.version() || coreCatalogVersion != catalog.version()
                 || schedulingCandidateSource != catalog.recipes()) return null;
 
+        if (pool != null && checkedRetryCapacity != null && checkedRetryCapacity.machine == machine) {
+            verifiedBaseWait = new VerifiedBaseWait(Math.min(base.nextSearchTick(), deadline.gameTime()), factoryStateEpoch,
+                    MachineRegistry.recipePoolMappingVersion(), RecipeRegistry.registryVersion(), pool, base, key,
+                    base.runtime().failure(), checkedRetryCapacity);
+        }
         return currentTickResult(factoryStateEpoch, false);
+    }
+
+    /** Installed deadline only; never an answer about available inputs.
+     * @author HowXu {@literal <dev@howxu.cn>}
+     */
+    private record VerifiedBaseWait(long until, long factoryEpoch, long poolMapping, long recipes, ResourceLocation pool,
+                                    FactoryRecipeThread base, RecipeSearchContextKey key, @Nullable ExecutionStatus failure,
+                                    BaseRetryCapacity capacity) {}
+
+    public boolean reuseVerifiedBaseWait(long gameTime, @Nullable ResourceLocation selectedPool) {
+        VerifiedBaseWait w = verifiedBaseWait;
+        if (w == null) return false;
+        ComponentRuntime components = controller.componentRuntime();
+        if (gameTime < w.until && factoryStateEpoch == w.factoryEpoch && !failureDirty
+                && !allLaneSchedulesDirty && dirtyLaneSchedules.isEmpty()
+                && w.pool.equals(selectedPool) && w.poolMapping == MachineRegistry.recipePoolMappingVersion()
+                && w.recipes == RecipeRegistry.registryVersion()
+                && controller.executionStructureCurrent(w.capacity.machine, w.key.structureVersion())
+                && components.capabilityVersion() == w.key.capabilityVersion()
+                && components.stateVersion() == w.key.componentStateVersion()
+                && components.modifierVersion() == w.key.modifierVersion()
+                && components.simpleFactoryCapacitySettings() == w.capacity.portSettings
+                && w.base.isIdle() && w.base.runtime().idleTickKnownEmpty() && w.base.runtime().failure() == w.failure) return true;
+        verifiedBaseWait = null;
+        return false;
     }
 
     private boolean baseRetryCapacityMatches(ComponentRuntime components, Machine machine) {
@@ -1555,6 +1594,7 @@ public final class FactoryRuntime {
                 && checkedRetryCapacity.portSettings == settings && checkedRetryCapacity.modifiers == components.modifierList()
                 && checkedRetryCapacity.parallelism == perThreadParallelLimit) return true;
 
+        checkedRetryCapacity = null;
         if (controller.effectiveFactoryThreadLimit() != laneLimit || components.maxParallelism(machine) != perThreadParallelLimit) return false;
         if (settings != -1L) {
             checkedRetryCapacity = new BaseRetryCapacity(machine, settings, components.modifierList(), perThreadParallelLimit);
@@ -1736,11 +1776,13 @@ public final class FactoryRuntime {
     }
 
     private void removeLaneDeadline(FactoryRecipeThread lane) {
+        verifiedBaseWait = null;
         LaneDeadline previous = scheduledDeadlines.remove(lane);
         if (previous != null) laneDeadlines.remove(previous);
     }
 
     private void markLaneScheduleChanged(FactoryRecipeThread lane) {
+        verifiedBaseWait = null;
         dirtyLaneSchedules.add(lane);
     }
 
@@ -2233,6 +2275,7 @@ public final class FactoryRuntime {
         CraftingRuntime.PreparedStart prepared = null;
         boolean reserved = false;
         boolean installed = lanes.contains(lane);
+        verifiedBaseWait = null;
         patternPreparations.put(lane, recipe.id());
         try {
             prepared = exact ? lane.runtime().prepareExactPatternStart(recipe, requestedParallelism, requestCapabilities, requestSource)

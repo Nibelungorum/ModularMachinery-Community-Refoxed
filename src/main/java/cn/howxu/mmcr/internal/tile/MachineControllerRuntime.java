@@ -11,6 +11,7 @@ import cn.howxu.mmcr.api.machine.StructureMatcher;
 import cn.howxu.mmcr.api.controller.ControllerRuntimeContext;
 import cn.howxu.mmcr.api.controller.ControllerScreenText;
 import cn.howxu.mmcr.api.controller.ControllerScreenTextScope;
+import cn.howxu.mmcr.api.controller.ControllerScreenTextRegistry;
 import cn.howxu.mmcr.api.controller.JadeText;
 import cn.howxu.mmcr.api.machine.definition.MachineBehaviorContext;
 import cn.howxu.mmcr.api.machine.definition.MachineIoView;
@@ -147,6 +148,13 @@ public final class MachineControllerRuntime {
 
     public JadeTextSnapshot jadeTextSnapshot() {
         return JadeTextSupport.snapshot(jadeText);
+    }
+
+    void applyControllerScreenText() {
+        Machine machine = structure.machine();
+        if (machine == null || !structure.formed()) return;
+        if (ControllerScreenTextRegistry.hasHandlers(machine.registryName())) ControllerScreenTextRegistry.apply(runtimeContext());
+        if (screenText.hasPendingReplacements()) screenText.flushReplacements();
     }
 
     public ControllerRuntimeContext runtimeContext() {
@@ -626,6 +634,13 @@ public final class MachineControllerRuntime {
 
     void markStructureScanStepped(long gameTime) {
         structure.setScanSteppedTick(gameTime);
+    }
+
+    void scheduleNextStructureCheck(long nextCheckTick, boolean clearFailure) {
+        structure.setDirty(false);
+        structure.setCheckCounter(0);
+        structure.setNextCheckTick(nextCheckTick);
+        if (clearFailure) structure.setFormationFailure(null);
     }
 
     void setStructureCheckActive(boolean active) {

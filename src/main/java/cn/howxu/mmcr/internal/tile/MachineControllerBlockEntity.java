@@ -91,7 +91,6 @@ import cn.howxu.mmcr.util.SaturatingLong;
 
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
 import cn.howxu.mmcr.api.controller.ControllerScreenText;
-import cn.howxu.mmcr.api.controller.ControllerScreenTextRegistry;
 import cn.howxu.mmcr.api.machine.definition.MachineBehavior;
 import cn.howxu.mmcr.api.machine.definition.MachineBehaviorContext;
 import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
@@ -1991,7 +1990,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         try {
             if (!advanceBuildTask()) {
                 // 1.21+ exposes the old strong-power query through SignalGetter's direct signal helper.
-                boolean powered = directSignalPosition.powered(runtimeLevel);
+                boolean powered = directSignalPosition.powered(runtimeLevel, tickingLevel == runtimeLevel);
                 if (powered) {
                     if (!redstonePaused) invalidateAsyncLifecycle(runtimeLevel);
                     redstonePaused = true;
@@ -2033,7 +2032,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
                                 if (recipeBehavior != null && recipeBehavior.hasIdleStart() && !hasActiveOperation()) {
                                     invokeIdleCallback("idleStart", recipeBehavior.idleStart(), machine);
                                 }
-                                dispatchRuntimeRecipeWork(runtimeLevel, factoryController);
+                                if (factoryController && canReuseFactoryDeadline() && activeWorkMode == configuredWorkMode()
+                                        && runtime.factoryRuntime().reuseVerifiedBaseWait(runtimeLevel.getGameTime(), selectedRecipePoolId)) {
+                                    setActiveState(false);
+                                } else {
+                                    dispatchRuntimeRecipeWork(runtimeLevel, factoryController);
+                                }
                                 if (recipeBehavior != null && recipeBehavior.hasIdleEnd() && !hasActiveOperation()) {
                                     invokeIdleCallback("idleEnd", recipeBehavior.idleEnd(), machine);
                                 }
@@ -2046,7 +2050,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
                     }
                 }
             }
-            applyControllerScreenText();
+            runtime.applyControllerScreenText();
         } finally {
             // Dispatch and screen-text handlers may have changed the structure since tickStructure was read.
             boolean finalTickMachine = hasTickBehavior(runtime.currentStructureSnapshot());
@@ -2128,14 +2132,6 @@ public class MachineControllerBlockEntity extends BlockEntity {
     private boolean hasActiveOperation(boolean tickMachine) {
         if (tickMachine) return false;
         return runtime.craftingRuntime().active() || runtime.factoryRuntime().activeLaneCount() > 0;
-    }
-
-    private void applyControllerScreenText() {
-        StructureSnapshot current = runtime.currentStructureSnapshot();
-        if (current.formed() && current.configuredMachine() != null) {
-            ControllerScreenTextRegistry.apply(runtime.runtimeContext());
-            runtime.screenText().flushReplacements();
-        }
     }
 
     private void invokeIdleCallback(String phase, MachineBehavior.MachineCallback callback, Machine machine) {
@@ -2224,6 +2220,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private void tickSingleActiveRecipe() {
+        ensureFactoryRuntimeLoaded();
         if (activeWorkMode() != MachineWorkMode.SYNC) {
             tickSingleAsyncRecipe();
             return;
@@ -2243,19 +2240,20 @@ public class MachineControllerBlockEntity extends BlockEntity {
     private void tickSingleAsyncRecipe() {
         boolean startedThisTick = false;
         if (!runtime.craftingRuntime().active() && !hasPendingNormalThreadSearchOrStart()) {
-            ControllerRuntimeSnapshot snapshot = currentRuntimeSnapshot();
-            StartResult restart = normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(),
-                    snapshot.structure().version());
+            StartResult restart = normalRecipeThread.hasRestartPending() && !normalRecipeThread.hasFullSearchPending()
+                    ? normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(), structureForCheck().version())
+                    : StartResult.NO_MATCH;
             startedThisTick = restart.ownsStart();
             if (!startedThisTick && restart != StartResult.DEFERRED && restart != StartResult.CANCELLED
                     && (normalRecipeThread.hasFullSearchPending() || shouldSearchRecipe())) {
                 recipeSearchAttemptCounter++;
                 long epoch = lifecycleEpoch();
+                long structureVersion = structureForCheck().version();
                 StartResult searched = activeWorkMode() == MachineWorkMode.ASYNC
                         ? normalRecipeThread.searchAndStartAsyncRecipe(recipesForMachine(), getMaxParallelism(),
-                        snapshot.structure().version())
+                        structureVersion)
                         : normalRecipeThread.searchAndStartRecipe(recipesForMachine(), getMaxParallelism(),
-                        snapshot.structure().version());
+                        structureVersion);
                 if (epoch == lifecycleEpoch()) normalRecipeThread.onFullSearchResult(searched);
                 startedThisTick = searched.ownsStart();
             }
@@ -2267,11 +2265,15 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
     }
 
+    private boolean canReuseFactoryDeadline() {
+        return getClass() == MachineControllerBlockEntity.class && factoryScheduler != null && pendingFactoryRuntimeInput == null
+                && pendingCraftingRuntimeInput == null && pendingNormalPatternMemory == null;
+    }
+
     private void tickFactoryRecipes() {
         FactoryRuntime factory = runtime.factoryRuntime();
         // A subclass can supply a live candidate list independent of the recipe catalog.
-        if (getClass() == MachineControllerBlockEntity.class && factoryScheduler != null && pendingFactoryRuntimeInput == null
-                && pendingCraftingRuntimeInput == null && pendingNormalPatternMemory == null) {
+        if (canReuseFactoryDeadline()) {
             FactoryTickResult waiting = factory.tryWaitForBaseRetry(level.getGameTime());
             if (waiting != null) {
                 setActiveState(false);
@@ -2312,8 +2314,14 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
     }
 
+    private StructureSnapshot structureForCheck() {
+        if (getClass() != MachineControllerBlockEntity.class) return currentRuntimeSnapshot().structure();
+        ensureFactoryRuntimeLoaded();
+        return runtime.currentStructureSnapshot();
+    }
+
     private void checkStructurePass() {
-        StructureSnapshot structure = currentRuntimeSnapshot().structure();
+        StructureSnapshot structure = structureForCheck();
         if (structureCheckCallbackForTesting != null) structureCheckCallbackForTesting.run();
         StructureWorkSnapshot work = structureWorkSnapshot();
         if (work.scan() != null) {
@@ -2321,15 +2329,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return;
         }
         if (work.checkReason() == StructureRuntime.CheckReason.SAFETY_CHECK && structure.formed()) {
-            publishStructureWork(state -> state.withDirty(false).withCheckCounter(0)
-                    .withNextCheckTick(nextStructureSafetyCheckTick(level.getGameTime())));
+            runtime.scheduleNextStructureCheck(nextStructureSafetyCheckTick(level.getGameTime()), false);
             runStructureSafetyCheck(structure);
             return;
         }
-        publishStructureWork(state -> state.withDirty(false).withCheckCounter(0)
-                .withNextCheckTick(level.getGameTime() + (structure.formed()
-                        ? ServerConfig.structureSafetyCheckIntervalTicks() : structureCheckIntervalTicks())));
-        publishStructureWork(state -> state.withFormationFailure(null));
+        runtime.scheduleNextStructureCheck(level.getGameTime() + (structure.formed()
+                ? ServerConfig.structureSafetyCheckIntervalTicks() : structureCheckIntervalTicks()), true);
         Direction facing = getBlockState().getValue(MachineControllerBlock.FACING);
         Machine configuredMachine = structure.configuredMachine();
         if (facing.getAxis().isVertical() && configuredMachine != null && !configuredMachine.controller().allowVerticalFacing()) {
@@ -2363,13 +2368,13 @@ public class MachineControllerBlockEntity extends BlockEntity {
             if (structureWorkSnapshot().scan() != null) return;
             ResourceLocation stateMachineId = machineIdFromState(getBlockState());
             if (configuredMachine.registryName().equals(stateMachineId) || configuredMachine.controller().id().equals(stateMachineId)) {
-                resetMachine(currentRuntimeSnapshot().structure().lastFormationFailure() == null);
+                resetMachine(structureForCheck().lastFormationFailure() == null);
                 return;
             }
         }
         checkAllPatterns(facing);
         if (structureWorkSnapshot().scan() != null) return;
-        StructureSnapshot finalStructure = currentRuntimeSnapshot().structure();
+        StructureSnapshot finalStructure = structureForCheck();
         if (!finalStructure.formed()) resetMachine(finalStructure.lastFormationFailure() == null);
     }
 
@@ -2973,7 +2978,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 && candidate == scan.candidateIdentity()
                 && candidate.pattern() == scan.identity().patternIdentity()
                 && candidate.stageNumber() == scan.identity().stageNumber()
-                && currentRuntimeSnapshot().structure().version() == scan.identity().structureVersion()
+                && structureForCheck().version() == scan.identity().structureVersion()
                 && runtime.structureChunkStateEpoch() == scan.identity().chunkStateEpoch()
                 && facing == scan.identity().frontFacing()
                 && rollFacing == scan.identity().rollFacing();
@@ -4413,12 +4418,9 @@ public class MachineControllerBlockEntity extends BlockEntity {
         if (runtime.craftingRuntime().active() || sharedStartPending || normalRecipeThread.isStartPending()) {
             return StartResult.PENDING;
         }
+        if (!normalRecipeThread.hasRestartPending() || normalRecipeThread.hasFullSearchPending()) return StartResult.NO_MATCH;
         if (!usesSharedIoCoordinator()) {
-            return normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(),
-                    currentRuntimeSnapshot().structure().version());
-        }
-        if (!normalRecipeThread.hasRestartPending() || normalRecipeThread.hasFullSearchPending()) {
-            return StartResult.NO_MATCH;
+            return normalRecipeThread.tryRestartLastRecipe(recipesForMachine(), getMaxParallelism(), structureForCheck().version());
         }
         MachineRecipe candidate = normalRecipeThread.peekRestartRecipe(recipesForMachine(), getMaxParallelism(),
                 currentRuntimeSnapshot().structure().version());
@@ -5095,6 +5097,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
     @Override
     public void onLoad() {
         super.onLoad();
+        directSignalPosition.forgetChunk();
         chunkUnloaded = false;
         ControllerSyncEvents.onControllerLoaded(this);
         if (level != null && level.isClientSide()) clientLoadedListener.accept(this);
@@ -5114,6 +5117,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
         super.setLevel(level);
         if (changedLevel) {
+            directSignalPosition.forgetChunk();
             orientationCheckedState = null;
             cachedStructureClaimRegistry = null;
             clearRecipePoolMembershipCache();
@@ -5122,6 +5126,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     @Override
     public void setRemoved() {
+        directSignalPosition.forgetChunk();
         runtime.clearHookInstances();
         if (level != null && !level.isClientSide()) releaseStressContributions();
         if (level instanceof ServerLevel serverLevel) invalidateAsyncLifecycle(serverLevel);
@@ -5146,6 +5151,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     @Override
     public void onChunkUnloaded() {
+        directSignalPosition.forgetChunk();
         runtime.clearHookInstances();
         if (level != null && !level.isClientSide()) releaseStressContributions();
         if (level instanceof ServerLevel serverLevel) {

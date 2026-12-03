@@ -2191,6 +2191,51 @@ class MachineControllerBlockEntityTest {
     }
 
     @Test
+    void controller_flushes_pending_text_without_handlers_or_viewers() throws Exception {
+        var id = MMCR.id("no_handler_text");
+        var controller = textController(id);
+        var text = runtimeOf(controller).screenText();
+        var line = MMCR.id("external_line");
+        text.append(ControllerScreenTextScope.CONTROLLER, line, Component.literal("old"));
+        text.replace(line, Component.literal("new"));
+        assertThat(ControllerScreenTextRegistry.hasHandlers(id)).isFalse();
+        controller.tickRuntimeWork((ServerLevel) controller.getLevel(), controller.getBlockPos());
+        assertThat(text.snapshot().lines()).singleElement().satisfies(value -> assertThat(value.text().getString()).isEqualTo("new"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MachineWorkMode.class, names = {"SYNC", "SEMI_SYNC"})
+    void ordinary_retry_wait_skips_candidate_reads_until_input_wakes_it(MachineWorkMode mode) {
+        var previous = ServerConfig.machineWorkMode();
+        try {
+            ConfigTestSupport.setMachineWorkMode(mode);
+            var reads = new AtomicInteger();
+            var id = MMCR.id("test_cube");
+            var controller = new MachineControllerBlockEntity(BlockPos.ZERO, ModBlocks.controllerFor(id).get().defaultBlockState()) {
+                @Override public List<MachineRecipe> recipesForMachine() {
+                    reads.incrementAndGet();
+                    return List.of();
+                }
+            };
+            RuntimeTestFixtures.formStructure(controller, new DynamicMachine(id, "ordinary retry",
+                    new BlockArray(Map.of(BlockPos.ZERO.east(), new BlockPredicate.Any())), MachineControllerSpec.defaultsFor(id),
+                    PortRequirementSpec.none(), List.of(), Map.of(), 1, false, false, 1));
+            var level = (ServerLevel) controller.getLevel();
+            controller.tickRuntimeWork(level, BlockPos.ZERO);
+            assertThat(reads.get()).isPositive();
+            controller.onNormalRecipeThreadSearchFailed();
+            reads.set(0);
+            controller.tickRuntimeWork(level, BlockPos.ZERO);
+            assertThat(reads.get()).isZero();
+            controller.onRecipeInputsChanged();
+            controller.tickRuntimeWork(level, BlockPos.ZERO);
+            assertThat(reads.get()).isPositive();
+        } finally {
+            ConfigTestSupport.setMachineWorkMode(previous);
+        }
+    }
+
+    @Test
     void custom_tick_updates_one_controller_line_without_duplicates() throws Exception {
         ResourceLocation machineId = MMCR.id("controller_text_custom_tick");
         MachineControllerBlockEntity controller = textController(machineId);

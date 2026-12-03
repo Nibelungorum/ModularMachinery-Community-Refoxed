@@ -222,9 +222,9 @@ class ControllerScreenTextRegistryTest {
     }
 
     private static void applyControllerScreenText(MachineControllerBlockEntity controller) throws Exception {
-        Method method = MachineControllerBlockEntity.class.getDeclaredMethod("applyControllerScreenText");
+        Method method = MachineControllerRuntime.class.getDeclaredMethod("applyControllerScreenText");
         method.setAccessible(true);
-        method.invoke(controller);
+        method.invoke(runtimeOf(controller));
     }
 
     private static Throwable attempt(Runnable action) {
