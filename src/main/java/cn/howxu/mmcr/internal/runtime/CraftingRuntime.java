@@ -432,6 +432,9 @@ public final class CraftingRuntime {
     /** justRefreshed is only valid in the same lane dispatch, immediately after refreshExecution succeeds.
      * Never retain it across callbacks, lane changes or the BE-to-Post boundary. */
     public boolean prepareInstalledTick(long roundId, @Nullable InstalledRecipeProgram justRefreshed) {
+        // A repeat BE preparation cannot claim the Post-only grant or discard it as failed preparation.
+        if (quietGrant != null && quietGrant == installedProgram && preparedInstalledRound == roundId
+                && preparedInstalledGameTime == capabilityGameTime()) return false;
         if (attemptExecuting || ledger.state().phase() != RecipeCommitLedger.Phase.READY
                 || tickAttempt != null && !installedPreparationReady) return false;
         attemptExecuting = true;
