@@ -268,16 +268,19 @@ class MachineWorkModeIntegrationTest {
         var runtime = fixture.runtime();
         var program = runtime.installedProgram();
         var payment = runtime.ledger();
+        long paidAfterStart = payment.state().paidAttempts();
         long energy = fixture.input().energyStorage().getAmountAsLong();
         RuntimeTestFixtures.advanceGameTime(level);
         long round = RuntimeTestFixtures.beginLevelTick(level, true);
         fixture.controller().serverTick();
-        assertThat(payment.state().paidAttempts()).isZero();
+        assertThat(payment.state().paidAttempts()).isEqualTo(paidAfterStart);
+        assertThat(fixture.input().energyStorage().getAmountAsLong()).isEqualTo(energy);
+        assertThat(runtime.prepareInstalledTick(round)).isFalse();
         // No BE-prepared attempt exists. Only the coordinator's fresh Post admission may claim the grant.
         assertThat(program.tryAttempt(round, level.getGameTime())).isFalse();
         completeModeSwitchPost(fixture);
         completeModeSwitchPost(fixture);
-        assertThat(payment.state().paidAttempts()).isOne();
+        assertThat(payment.state().paidAttempts()).isEqualTo(paidAfterStart + 1);
         assertThat(fixture.input().energyStorage().getAmountAsLong()).isEqualTo(energy - 7L);
 
         // A BE tick without a drain must not authorize the following round without another BE dispatch.
@@ -287,7 +290,7 @@ class MachineWorkModeIntegrationTest {
         RuntimeTestFixtures.advanceGameTime(level);
         RuntimeTestFixtures.beginLevelTick(level, true);
         completeModeSwitchPost(fixture);
-        assertThat(payment.state().paidAttempts()).isOne();
+        assertThat(payment.state().paidAttempts()).isEqualTo(paidAfterStart + 1);
 
         RuntimeTestFixtures.advanceGameTime(level);
         RuntimeTestFixtures.beginLevelTick(level, true);
@@ -295,7 +298,7 @@ class MachineWorkModeIntegrationTest {
         fixture.controller().componentRuntime().replaceComponents(List.of());
         completeModeSwitchPost(fixture);
         assertThat(program.current()).isFalse();
-        assertThat(payment.state().paidAttempts()).isOne();
+        assertThat(payment.state().paidAttempts()).isEqualTo(paidAfterStart + 1);
         assertThat(fixture.input().energyStorage().getAmountAsLong()).isEqualTo(energy - 7L);
     }
 
