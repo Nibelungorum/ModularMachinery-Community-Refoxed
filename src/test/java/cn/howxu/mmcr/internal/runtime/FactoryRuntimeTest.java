@@ -426,6 +426,67 @@ class FactoryRuntimeTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"cancel", "catalog", "domain"})
+    void quiet_factory_lanes_advance_without_be_observations_but_never_pay_stale_bindings(String change) throws Exception {
+        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
+        var controller = attachedFactoryController(RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0)));
+        var level = (ServerLevel) controller.getLevel();
+        installInlineFactoryCoordinator(level);
+        try {
+            RecipeRegistry.registerStatic(RecipeTestSupport.create(MMCR.id("quiet_factory_lanes"),
+                    controller.currentRecipePoolId(), 100, List.of(), List.of(), List.of(), 0, 2));
+            tickAttachedFactory(controller);
+            setItem(controller.getFactoryController().itemHandler(), 0, new ItemStack(ModItems.THREAD_DISPERSER.get()));
+            tickAttachedFactory(controller);
+            tickAttachedFactory(controller);
+            var factory = controllerFactoryRuntime(controller);
+            var lanes = factory.activeRuntimes();
+            assertThat(lanes).hasSize(2);
+            long visits = factory.laneTicksForTesting();
+            var before = lanes.stream().mapToLong(lane -> lane.ledger().state().paidAttempts()).toArray();
+            tickAttachedFactory(controller);
+            assertThat(factory.laneTicksForTesting()).isEqualTo(visits);
+            for (int i = 0; i < lanes.size(); i++)
+                assertThat(lanes.get(i).ledger().state().paidAttempts()).isEqualTo(before[i] + 1);
+
+            if (!change.equals("cancel")) {
+                var programs = lanes.stream().map(CraftingRuntime::installedProgram).toList();
+                RuntimeTestFixtures.advanceGameTime(level);
+                RuntimeTestFixtures.beginLevelTick(level, true);
+                controller.serverTick();
+                assertThat(factory.laneTicksForTesting()).isEqualTo(visits);
+                if (change.equals("domain")) {
+                    assertThat(controller.resourceDomain()).isNotNull();
+                    StructureClaimRegistry.get(level).release(controller.getBlockPos());
+                    assertThat(controller.resourceDomain()).isNull();
+                } else {
+                    var pool = controller.quietFactoryPoolRead();
+                    assertThat(pool).isNotNull();
+                    long catalog = programs.getFirst().program().versions().catalog();
+                    assertThat(pool.accepts(catalog)).isTrue();
+                    RecipeRegistry.registerStatic(RecipeTestSupport.create(MMCR.id("quiet_factory_catalog_change"),
+                            pool.poolId(), 100, List.of(), List.of()));
+                    assertThat(pool.accepts(catalog)).isFalse();
+                }
+                LevelTickFireEvents.completeLevelTick(level);
+                for (int i = 0; i < programs.size(); i++) {
+                    assertThat(programs.get(i).current()).isFalse();
+                    assertThat(programs.get(i).ledger().state().paidAttempts()).isEqualTo(before[i] + 1);
+                }
+                return;
+            }
+            var lane = lanes.getFirst();
+            var cancelled = lane.installedProgram();
+            lane.cancelInstalledProgram();
+            tickAttachedFactory(controller);
+            assertThat(factory.laneTicksForTesting()).isGreaterThan(visits);
+            assertThat(cancelled.current()).isFalse();
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        }
+    }
+
     @Test
     void warm_installed_lanes_recheck_the_binding_after_an_earlier_lane_callback() throws Exception {
         ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
@@ -448,13 +509,19 @@ class FactoryRuntimeTest {
             tickAttachedFactory(controller);
             assertThat(controllerFactoryRuntime(controller).activeRuntimes()).hasSize(2);
             tickAttachedFactory(controller);
+            InstalledRecipeProgram warm = controllerFactoryRuntime(controller).activeRuntimes().getFirst().installedProgram();
+            long warmPaid = warm.ledger().state().paidAttempts();
             calls.set(0);
             tickAttachedFactory(controller);
             assertThat(calls).hasValue(2);
+            assertThat(warm.ledger().state().paidAttempts()).isEqualTo(warmPaid + 1);
             List<CraftingRuntime> lanes = controllerFactoryRuntime(controller).activeRuntimes();
             assertThat(lanes).hasSize(2);
+            InstalledRecipeProgram first = lanes.getFirst().installedProgram();
             InstalledRecipeProgram later = lanes.getLast().installedProgram();
+            assertThat(first.current()).isTrue();
             assertThat(later.current()).isTrue();
+            long firstPaid = first.ledger().state().paidAttempts();
             long paid = later.ledger().state().paidAttempts();
 
             calls.set(0);
@@ -462,6 +529,9 @@ class FactoryRuntimeTest {
             tickAttachedFactory(controller);
 
             assertThat(calls).hasValue(1);
+            // Refresh admitted the first callback, not its subsequent payment or the second lane.
+            assertThat(first.current()).isFalse();
+            assertThat(first.ledger().state().paidAttempts()).isEqualTo(firstPaid);
             assertThat(later.current()).isFalse();
             assertThat(later.ledger().state().paidAttempts()).isEqualTo(paid);
         } finally {

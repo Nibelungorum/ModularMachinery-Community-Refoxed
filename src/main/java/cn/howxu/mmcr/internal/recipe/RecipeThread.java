@@ -9,6 +9,7 @@ import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.RecipeSearchResult;
 import cn.howxu.mmcr.api.recipe.RecipeSearchTask;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
+import cn.howxu.mmcr.api.recipe.RecipeRegistry.PoolRead;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.machine.definition.RecipeStartContext;
@@ -862,6 +863,12 @@ public abstract class RecipeThread {
         controller.syncRecipeRuntimeFailure(runtime);
     }
 
+    public final boolean deferQuietExecution(SharedIoCoordinator coordinator, SharedIoCoordinator.ControllerPermit permit,
+                                              long gameTime, @Nullable PoolRead pool) {
+        return !startPending && !tickPending && programCompilationTask == null
+                && coordinator.deferQuietExecution(runtime, permit, gameTime, pool);
+    }
+
     public void tick() {
         tick(null);
     }
@@ -875,10 +882,16 @@ public abstract class RecipeThread {
         if (controller.getLevel() instanceof ServerLevel level && controller.resourceDomain() != null) {
             SharedIoCoordinator coordinator = SharedIoCoordinator.get(level);
             if (coordinator.executionRoundId() != 0L) {
+                if (this instanceof MachineRecipeThread) {
+                    long gameTime = level.getGameTime();
+                    var permit = coordinator.quietDispatchPermit(controller, level, gameTime);
+                    if (permit != null && deferQuietExecution(coordinator, permit, gameTime, null)) return;
+                }
                 if (!qualifiedInstalledTick(level, coordinator)) return;
                 InstalledRecipeProgram execution = runtime.installedProgram();
-                if (execution == null || !coordinator.refreshExecution(execution,
-                        coordinator.controllerPermit(controller.getBlockPos()))) {
+                boolean refreshed = execution != null && coordinator.refreshExecution(execution,
+                        coordinator.controllerPermit(controller.getBlockPos()));
+                if (!refreshed) {
                     if (!runtime.versionsCurrent()) {
                         boolean wasActive = runtime.active();
                         runtime.invalidateForCatalogChange();
@@ -898,7 +911,8 @@ public abstract class RecipeThread {
                 }
                 if (tickPending) return;
                 if (usesAsyncPlanning()) {
-                    if (!runtime.finishPending()) runtime.prepareInstalledTick(coordinator.executionRoundId());
+                    if (!runtime.finishPending()) runtime.prepareInstalledTick(coordinator.executionRoundId(),
+                            refreshed && this instanceof FactoryRecipeThread ? execution : null);
                 } else {
                     coordinator.executeInstalled(execution, level);
                 }

@@ -3406,9 +3406,17 @@ class MachineControllerBlockEntityTest {
         ResourceLocation overlay = MMCR.id("cached_pool_overlay");
         MachineControllerBlockEntity controller = recipePoolController(machine, base);
         assertThat(controller.currentRecipePoolId()).isEqualTo(base);
+        var read = controller.quietFactoryPoolRead();
+        long version = RecipeRegistry.catalogForPool(base).version();
+        assertThat(read).isNotNull();
+        assertThat(read.poolId()).isEqualTo(base);
+        assertThat(read.accepts(version)).isTrue();
         try {
             MachineRegistry.replaceClientRecipePools(Map.of(machine, List.of(overlay)));
+            assertThat(read.accepts(version)).isFalse();
+            assertThat(controller.quietFactoryPoolRead()).isNull();
             assertThat(controller.currentRecipePoolId()).isEqualTo(overlay);
+            assertThat(controller.quietFactoryPoolRead().poolId()).isEqualTo(overlay);
         } finally {
             MachineRegistry.clearClientRecipePools();
         }
@@ -3648,6 +3656,7 @@ class MachineControllerBlockEntityTest {
         controller.setMachine(new DynamicMachine(machineId, "recipe pool test", new BlockArray(Map.of())));
         assertThat(controller.selectRecipePool(removedPool)).isTrue();
         assertThat(controller.currentRecipePoolId()).isEqualTo(removedPool);
+        assertThat(controller.quietFactoryPoolRead()).isNull();
         List<ResourceLocation> mutablePools = new ArrayList<>(controller.supportedRecipePoolIds());
         controller.pools = unmodifiableView ? Collections.unmodifiableList(mutablePools) : mutablePools;
         assertThat(controller.currentRecipePoolId()).isEqualTo(removedPool);

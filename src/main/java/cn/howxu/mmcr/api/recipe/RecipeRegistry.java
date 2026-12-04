@@ -119,6 +119,29 @@ public final class RecipeRegistry {
         return STATE.poolCatalogs().getOrDefault(recipePoolId, EMPTY_CATALOG);
     }
 
+    /** One callback-free factory pass. A registry publication or pool remapping ends reuse.
+     * @author HowXu {@literal <dev@howxu.cn>}
+     */
+    public static final class PoolRead {
+        private final State state = STATE;
+        private final ResourceLocation poolId;
+        private final long catalogVersion;
+        private final long mappingVersion;
+
+        public PoolRead(ResourceLocation poolId, long mappingVersion) {
+            this.poolId = poolId;
+            this.mappingVersion = mappingVersion;
+            catalogVersion = state.poolCatalogs().getOrDefault(poolId, EMPTY_CATALOG).version();
+        }
+
+        public ResourceLocation poolId() { return poolId; }
+
+        public boolean accepts(long installedCatalogVersion) {
+            return installedCatalogVersion == catalogVersion && state == STATE
+                    && mappingVersion == MachineRegistry.recipePoolMappingVersion();
+        }
+    }
+
     /** Reuse the published search order only for this pool's current immutable directory. */
     public static List<MachineRecipe> orderedCandidatesForPool(ResourceLocation poolId, List<MachineRecipe> candidates) {
         if (poolId == null || candidates == null || candidates.isEmpty()) return List.of();
