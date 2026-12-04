@@ -262,6 +262,43 @@ class MachineWorkModeIntegrationTest {
         assertThat(coordinator.executionRoundId()).isEqualTo(round);
     }
 
+    @Test
+    void quiet_normal_dispatch_only_pays_in_the_qualified_post_and_rejects_late_invalidation() throws Exception {
+        var fixture = modeSwitchFixture(MachineWorkMode.ASYNC);
+        var runtime = fixture.runtime();
+        var program = runtime.installedProgram();
+        var payment = runtime.ledger();
+        long energy = fixture.input().getEnergyStorage().amount();
+        RuntimeTestFixtures.advanceGameTime(level);
+        long round = RuntimeTestFixtures.beginLevelTick(level, true);
+        fixture.controller().serverTick();
+        assertThat(payment.state().paidAttempts()).isZero();
+        // No BE-prepared attempt exists. Only the coordinator's fresh Post admission may claim the grant.
+        assertThat(program.tryAttempt(round, level.getGameTime())).isFalse();
+        completeModeSwitchPost(fixture);
+        completeModeSwitchPost(fixture);
+        assertThat(payment.state().paidAttempts()).isOne();
+        assertThat(fixture.input().getEnergyStorage().amount()).isEqualTo(energy - 7L);
+
+        // A BE tick without a drain must not authorize the following round without another BE dispatch.
+        RuntimeTestFixtures.advanceGameTime(level);
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        fixture.controller().serverTick();
+        RuntimeTestFixtures.advanceGameTime(level);
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        completeModeSwitchPost(fixture);
+        assertThat(payment.state().paidAttempts()).isOne();
+
+        RuntimeTestFixtures.advanceGameTime(level);
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        fixture.controller().serverTick();
+        fixture.controller().componentRuntime().replaceComponents(List.of());
+        completeModeSwitchPost(fixture);
+        assertThat(program.current()).isFalse();
+        assertThat(payment.state().paidAttempts()).isOne();
+        assertThat(fixture.input().getEnergyStorage().amount()).isEqualTo(energy - 7L);
+    }
+
     @ParameterizedTest
     @MethodSource("modeSwitches")
     void unpaid_mode_switch_consumes_in_the_new_modes_real_execution_boundary(MachineWorkMode from, MachineWorkMode to)

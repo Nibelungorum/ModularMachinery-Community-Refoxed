@@ -20,6 +20,7 @@ import cn.howxu.mmcr.api.recipe.EffectiveRecipeResolver;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineRecipeCatalog;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
+import cn.howxu.mmcr.api.recipe.RecipeRegistry.PoolRead;
 import cn.howxu.mmcr.internal.recipe.FactorySearchContext;
 import cn.howxu.mmcr.internal.recipe.FactoryRecipeThread;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
@@ -242,7 +243,27 @@ public final class FactoryRuntime {
         reconcileFinishedLanes();
         refreshLaneSchedules(snapshot, maxParallelism, gameTime);
         if (canTickInstalledLanes(maxParallelism, gameTime)) {
+            SharedIoCoordinator coordinator = null;
+            SharedIoCoordinator.ControllerPermit permit = null;
+            PoolRead pool = null;
+            if (cachedActiveLaneCount == lanes.size() && tickingLanes.size() == lanes.size()
+                    && laneFailures.isEmpty() && patternStartReservations.isEmpty() && pendingAsyncSearches.isEmpty()
+                    && controller.getLevel() instanceof ServerLevel level) {
+                coordinator = SharedIoCoordinator.get(level);
+                if (lanes.size() > 1 && controller.activeWorkMode() == MachineWorkMode.ASYNC) {
+                    pool = controller.quietFactoryPoolRead();
+                }
+                if (lanes.size() == 1 || pool != null) permit = coordinator.quietDispatchPermit(controller, level, gameTime);
+            }
             for (FactoryRecipeThread lane : scheduledLaneSnapshot(Set.of())) {
+                if (permit != null) {
+                    var accounted = laneAccounting.get(lane);
+                    if (accounted != null && accounted.active() && accounted.patternRecipeId() == null
+                            && lane.runtime().recipe() != null && lane.runtime().recipe().id().equals(accounted.recipeId())
+                            && lane.deferQuietExecution(coordinator, permit, gameTime, pool)) continue;
+                }
+                // This lane may run arbitrary callbacks. Never hand its pre-callback permit to a later lane.
+                permit = null;
                 tickLane(lane, snapshot);
                 lane.tickIdle(gameTime);
                 retireTimedOutLane(lane);

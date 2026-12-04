@@ -233,6 +233,10 @@ public final class ComponentRuntime {
         return new CapabilitySnapshot(capabilities, List.of(inputRouting));
     }
 
+    boolean inputRoutingProvidersAbsent() {
+        return inputRoutingCandidates.isEmpty();
+    }
+
     /** Resolves the same first facet as a snapshot without collecting all matches. */
     InputRoutingFacet inputRouting() {
         for (int index = 0; index < inputRoutingCandidates.size(); index++) {

@@ -11,6 +11,7 @@ import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.internal.async.MainThreadStep;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
+import cn.howxu.mmcr.api.recipe.RecipeRegistry.PoolRead;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.ExecutionIdentity;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.VersionStamp;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
@@ -24,6 +25,7 @@ import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import org.jetbrains.annotations.Nullable;
 import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
 import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 
@@ -400,6 +402,21 @@ public final class SharedIoCoordinator {
             return true;
         }
         return false;
+    }
+
+    /** Real BE dispatch only. Reuse the controller check across a callback-free run of lanes. */
+    public @Nullable ControllerPermit quietDispatchPermit(MachineControllerBlockEntity controller, ServerLevel level, long gameTime) {
+        if (closed || executionRoundId == 0 || controller.activeWorkMode() != MachineWorkMode.ASYNC
+                || !controller.hasFixedExecutionPoolSource() || level.getGameTime() != gameTime
+                || !controller.executionStructureCurrent(controller.currentStructureVersion())) return null;
+        ControllerPermit permit = controllerPermits.get(controller.getBlockPos().asLong());
+        return permit != null && currentPermit(controller, permit, level) ? permit : null;
+    }
+
+    public boolean deferQuietExecution(CraftingRuntime owner, ControllerPermit permit, long gameTime, @Nullable PoolRead pool) {
+        var slot = activeExecutions.get(owner);
+        return slot != null && slot.permit == permit && !slot.waiting && slot.execution != null
+                && owner.deferQuietExecution(slot.execution, executionRoundId, gameTime, pool);
     }
 
     /** Refreshes a stable binding without reserving or installing another delivery slot. */

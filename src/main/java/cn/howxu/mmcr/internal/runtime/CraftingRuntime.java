@@ -29,6 +29,7 @@ import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
+import cn.howxu.mmcr.api.recipe.RecipeRegistry.PoolRead;
 import cn.howxu.mmcr.internal.recipe.DerivationEvidence;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.api.recipe.EffectiveRecipe;
@@ -114,6 +115,7 @@ public final class CraftingRuntime {
     private long lastInstalledPreparationGameTime = Long.MIN_VALUE;
     private long lastInstalledAttemptGameTime = Long.MIN_VALUE;
     private boolean installedPreparationReady;
+    private @Nullable InstalledRecipeProgram quietGrant;
     private int installedLightweightTicksForTesting;
     private int programCompileCountForTesting;
     private int installedPlanningContextBuildCountForTesting;
@@ -409,30 +411,46 @@ public final class CraftingRuntime {
     }
 
     boolean installedCurrent(InstalledRecipeProgram execution) {
+        return installedCurrent(execution, null);
+    }
+
+    private boolean installedCurrent(InstalledRecipeProgram execution, @Nullable PoolRead pool) {
         return execution == installedProgram && active() && !controller.isRemoved()
                 && execution.identity().lifecycleEpoch() == controller.lifecycleEpoch()
-                && versionsCurrent() && execution.program().parallelism() == parallelism()
+                && versionsCurrent(pool) && execution.program().parallelism() == parallelism()
                 && execution.program().versions().effective() == activeRecipe.effectiveExecutionRevision()
-                && execution.program().versions().catalog() == catalogVersion(activeRecipe.getRecipe().recipePoolId())
+                && (pool == null ? execution.program().versions().catalog() == catalogVersion(activeRecipe.getRecipe().recipePoolId())
+                        : pool.accepts(execution.program().versions().catalog()))
                 && Objects.equals(resourceDomain, controller.resourceDomain());
     }
 
     /** BEFORE_RECIPE and recipeTick belong to the BE, including for both non-SYNC modes. */
     public boolean prepareInstalledTick(long roundId) {
+        return prepareInstalledTick(roundId, null);
+    }
+
+    /** justRefreshed is only valid in the same lane dispatch, immediately after refreshExecution succeeds.
+     * Never retain it across callbacks, lane changes or the BE-to-Post boundary. */
+    public boolean prepareInstalledTick(long roundId, @Nullable InstalledRecipeProgram justRefreshed) {
         if (attemptExecuting || ledger.state().phase() != RecipeCommitLedger.Phase.READY
                 || tickAttempt != null && !installedPreparationReady) return false;
         attemptExecuting = true;
         try {
-            return prepareInstalledTickAttempt(roundId);
+            return prepareInstalledTickAttempt(roundId, justRefreshed);
         } finally {
             attemptExecuting = false;
             if (!installedPreparationReady) discardAsyncTickPreparation();
         }
     }
 
-    private boolean prepareInstalledTickAttempt(long roundId) {
+    private boolean prepareInstalledTickAttempt(long roundId, @Nullable InstalledRecipeProgram justRefreshed) {
         InstalledRecipeProgram execution = installedProgram;
-        if (execution == null || !execution.current()) {
+        // Custom pool and scoped routing providers may return a different result on the next query.
+        boolean reuse = justRefreshed != null && justRefreshed == execution && !justRefreshed.cancelled()
+                && controller.hasFixedExecutionPoolSource()
+                && (activeInputScope == null || activeInputScope.kind() == InputScope.Kind.LEGACY
+                        || components.inputRoutingProvidersAbsent());
+        if (execution == null || (!reuse && !execution.current())) {
             execution = ensureInstalledProgram();
             if (execution == null || !execution.current()) return false;
         }
@@ -473,6 +491,34 @@ public final class CraftingRuntime {
         return installedPreparationReady;
     }
 
+    /** Admission still checks the slot, permit and full live binding in Post, before claim or IO. */
+    public boolean deferQuietExecution(InstalledRecipeProgram execution, long round, long gameTime, @Nullable PoolRead pool) {
+        if (execution != installedProgram || execution.cancelled() || installedBehavior == null
+                || installedBehavior.hasRecipeTick() || !components.tickFacetsKnownAbsent()
+                || asyncTickPreparation != null || capabilityTickFailure != null || attemptExecuting || tickAttempt != null
+                || failure != null || status.isPaused() || finishPending() || ledger.state().phase() != RecipeCommitLedger.Phase.READY
+                || ledger.state().finalTickPaid() || activeInputScope != null && activeInputScope.kind() != InputScope.Kind.LEGACY
+                        && !components.inputRoutingProvidersAbsent()
+                || !(pool == null ? execution.current() : installedCurrent(execution, pool))) return false;
+        if (lastInstalledPreparationGameTime == gameTime)
+            return quietGrant == execution && preparedInstalledRound == round;
+        lastInstalledPreparationGameTime = preparedInstalledGameTime = gameTime;
+        preparedInstalledRound = round;
+        installedPreparationReady = false;
+        quietGrant = execution;
+        return true;
+    }
+
+    boolean claimQuietGrant(InstalledRecipeProgram execution, long round, long gameTime) {
+        if (quietGrant != execution || preparedInstalledRound != round || preparedInstalledGameTime != gameTime
+                || execution != installedProgram || lastInstalledAttemptGameTime == gameTime || attemptExecuting
+                || controller.activeWorkMode() != MachineWorkMode.ASYNC || installedBehavior == null || installedBehavior.hasRecipeTick() || !components.tickFacetsKnownAbsent()
+                || capabilityTickFailure != null || asyncTickPreparation != null || !beginTickAttempt()) return false;
+        quietGrant = null;
+        installedPreparationReady = true;
+        return true;
+    }
+
     boolean claimInstalledAttempt(long gameTime) {
         return !attemptExecuting && (tickAttempt == null || installedPreparationReady) && claimTickAttempt(gameTime);
     }
@@ -511,7 +557,7 @@ public final class CraftingRuntime {
         if (controller.activeWorkMode() == MachineWorkMode.SYNC) {
             long round = controller.getLevel() instanceof ServerLevel level
                     ? SharedIoCoordinator.get(level).executionRoundId() : 0L;
-            if (!prepareInstalledTickAttempt(round)) return false;
+            if (!prepareInstalledTickAttempt(round, null)) return false;
         }
         if (!installedPreparationReady || preparedInstalledGameTime != capabilityGameTime()
                 || controller.getLevel() instanceof ServerLevel level && preparedInstalledRound
@@ -1602,6 +1648,7 @@ public final class CraftingRuntime {
     }
 
     public void discardAsyncTickPreparation() {
+        quietGrant = null;
         asyncTickPreparation = null;
         tickAttempt = null;
     }
@@ -2253,13 +2300,17 @@ public final class CraftingRuntime {
     }
 
     public boolean versionsCurrent() {
+        return versionsCurrent(null);
+    }
+
+    private boolean versionsCurrent(@Nullable PoolRead pool) {
         if (!active()) return true;
         ComponentRuntime components = controller.componentRuntime();
         MachineRecipe recipe = activeRecipe.getRecipe();
         return structureVersion == controller.currentStructureVersion()
                 && capabilityVersion == components.capabilityVersion()
                 && inputScopeSourcesCurrent()
-                && recipeBelongsToMachine(recipe)
+                && (pool == null ? recipeBelongsToMachine(recipe) : pool.poolId().equals(recipe.recipePoolId()))
                 && components.moduleConnectionStatus().canRunRecipe(recipe.requiredHostIds());
     }
 

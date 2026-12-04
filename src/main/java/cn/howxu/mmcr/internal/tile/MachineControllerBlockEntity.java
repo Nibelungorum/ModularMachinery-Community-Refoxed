@@ -43,6 +43,7 @@ import cn.howxu.mmcr.api.recipe.MachineOutputAmount;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineRecipeCatalog;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
+import cn.howxu.mmcr.api.recipe.RecipeRegistry.PoolRead;
 import cn.howxu.mmcr.api.recipe.RecipeSearchResult;
 import cn.howxu.mmcr.api.recipe.RecipeSearchTask;
 import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
@@ -4835,6 +4836,19 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     private long currentCatalogVersion() {
         return RecipeRegistry.catalogForPool(currentRecipePoolId()).version();
+    }
+
+    public final boolean hasFixedExecutionPoolSource() {
+        return getClass() == MachineControllerBlockEntity.class && runtime.recipeMachine() instanceof DynamicMachine;
+    }
+
+    /** A cold or changed selection must take currentRecipePoolId's normal invalidation path. */
+    public final @Nullable PoolRead quietFactoryPoolRead() {
+        if (!hasFixedExecutionPoolSource() || validatedRecipePoolId == null
+                || !validatedRecipePoolId.equals(selectedRecipePoolId)
+                || poolMappingVersion != MachineRegistry.recipePoolMappingVersion()
+                || !runtime.recipeMachine().registryName().equals(poolMappingMachineId)) return null;
+        return new PoolRead(validatedRecipePoolId, poolMappingVersion);
     }
 
     public List<Identifier> supportedRecipePoolIds() {

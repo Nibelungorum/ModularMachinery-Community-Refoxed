@@ -148,10 +148,12 @@ public final class InstalledRecipeProgram {
     private boolean tryAttempt(long roundId, long gameTime, boolean currentValidated) {
         if (lastAttemptRound == roundId || lastAttemptGameTime == gameTime
                 || ledger.state().phase() == RecipeCommitLedger.Phase.ERROR_PAUSED
-                || !currentValidated && !current()
-                || !owner.finishPending() && owner.controller().activeWorkMode() != MachineWorkMode.SYNC
-                && !owner.installedPreparationCurrent(roundId, gameTime)
-                || !owner.claimInstalledAttempt(gameTime)) return false;
+                || !currentValidated && !current()) return false;
+        if (!owner.finishPending() && owner.controller().activeWorkMode() != MachineWorkMode.SYNC
+                && !owner.installedPreparationCurrent(roundId, gameTime)) {
+            if (!currentValidated || !owner.claimQuietGrant(this, roundId, gameTime)) return false;
+        }
+        if (!owner.claimInstalledAttempt(gameTime)) return false;
         lastAttemptRound = roundId;
         lastAttemptGameTime = gameTime;
         return true;
