@@ -141,12 +141,14 @@ public final class RequirementHandlerSupport {
     }
 
     public static OutputExpectation outputExpectation(float chance, PlanningContext context) {
+        if (context.sampling() == Sampling.NOMINAL_INPUTS) return OutputExpectation.sample(chance, () -> 0D);
         return context.sampling() == null ? OutputExpectation.sample(chance, Math::random)
                 : context.sampling().outputs.computeIfAbsent(context.requirementIndex(),
                         ignored -> OutputExpectation.sample(chance, context.sampling().random));
     }
 
     public static ConsumeProfile consumeProfile(float chance, long parallelism, PlanningContext context) {
+        if (context.sampling() == Sampling.NOMINAL_INPUTS) return new ConsumeProfile(null, chance > 0 ? 1F : 0F);
         return context.sampling() == null ? consumeProfile(chance, parallelism)
                 : context.sampling().inputs.computeIfAbsent(context.requirementIndex(),
                         ignored -> consumeProfile(chance, parallelism, context.sampling().random));
@@ -156,7 +158,9 @@ public final class RequirementHandlerSupport {
      * Lazy probability decisions shared only by alternative scopes of one planning call.
      * @author howxu <dev@howxu.cn>
      */
-    public static final class Sampling {
+    public static class Sampling {
+        private static final Sampling NOMINAL_INPUTS = new Sampling(() -> 0D);
+        public static Sampling nominalInputs() { return NOMINAL_INPUTS; }
         private final DoubleSupplier random;
         public Sampling() { this(Math::random); }
         public Sampling(DoubleSupplier random) { this.random = Objects.requireNonNull(random); }
@@ -188,7 +192,7 @@ public final class RequirementHandlerSupport {
             return decisions == null ? null : decisions.clone();
         }
         public long consumedBatches(long parallelism) {
-            if (decisions == null) return Math.round(parallelism * (double) chance);
+            if (decisions == null) return chance >= 1F ? parallelism : Math.round(parallelism * (double) chance);
             long consumed = 0L;
             int limit = (int) Math.min(parallelism, decisions.length);
             for (int index = 0; index < limit; index++) {

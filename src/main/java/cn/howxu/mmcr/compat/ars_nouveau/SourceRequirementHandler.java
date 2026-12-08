@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.ars_nouveau;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.plan.CapabilityOperation;
 import cn.howxu.mmcr.internal.recipe.InputValidationOperation;
@@ -14,7 +15,6 @@ import cn.howxu.mmcr.api.capability.status.FailureOccurrence;
 import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.compat.ars_nouveau.SourceViewFacet;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.OutputExpectation;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.util.IOType;
@@ -36,8 +36,8 @@ public final class SourceRequirementHandler implements RequirementHandler<Source
     public RequirementPlan plan(SourceRequirement requirement, List<MachineCapability> capabilities,
                                 PlanningContext context) {
         boolean insert = requirement.io() == RecipeModifier.IOType.OUTPUT;
-        OutputExpectation expectation = insert
-                ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+        FinishOutputAmount expectation = insert
+                ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
         if (insert && expectation.amount(requirement.amount(), context.requestedParallelism()) == 0L) {
             return new RequirementPlan(context.requirementIndex(), context.requestedParallelism(), List.of(), null);
         }
@@ -108,7 +108,7 @@ public final class SourceRequirementHandler implements RequirementHandler<Source
                                                     boolean partial, PlanningReservations reservations,
                                                     boolean createOperations,
                                                     RequirementHandlerSupport.ConsumeProfile consumption,
-                                                    OutputExpectation expectation) {
+                                                    FinishOutputAmount expectation) {
         long requested = insert ? expectation.amount(requirement.amount(), parallelism)
                 : RequirementHandlerSupport.scaled(requirement.amount(), parallelism);
         if (!insert) {

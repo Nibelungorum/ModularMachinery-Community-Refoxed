@@ -41,13 +41,11 @@ import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Candidate;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Kind;
-import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Overlap;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Port;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Rule;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Scope;
 import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import cn.howxu.mmcr.util.IOType;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 
 import org.jetbrains.annotations.Nullable;
@@ -72,7 +70,6 @@ final class RecipeSearchCapture {
     private final List<MachineCapability> capabilities;
     private final ConditionCapture.Ports conditionPorts;
     private final @Nullable InputRoutingFacet routing;
-    private static final Overlap NO_PAIR = new Overlap(Set.of(), false, false, false, Set.of());
     private @Nullable InputRoutingIndex routingIndex;
     private final Set<Integer> routedSources;
     private final Map<Boolean, List<Scope>> scopeCache = new HashMap<>();
@@ -90,7 +87,6 @@ final class RecipeSearchCapture {
     private final Map<MachineRequirement, OutputResource> outputResources = new IdentityHashMap<>();
     private final RecipeSearchResources resources = new RecipeSearchResources();
     private final Map<PortKey, CapturedPorts> portLayouts = new HashMap<>();
-    private final Map<MachineRecipe, Overlap> overlaps = new IdentityHashMap<>();
     private final ResourcePort[] resourcePorts;
     private final boolean[] liveCapabilities;
 
@@ -114,28 +110,18 @@ final class RecipeSearchCapture {
     private RecipeSearchSnapshot capture(ControllerRuntimeSnapshot runtime, long catalogVersion,
                                           long maximumParallelism, List<EffectiveRecipe> recipes, boolean routingOmitted) {
         Set<ResourceLocation> needed = new HashSet<>();
-        boolean hasEnergyInput = false;
         for (EffectiveRecipe recipe : recipes) {
             for (MachineRequirement declared : recipe.requirements()) {
                 var requirement = projections.computeIfAbsent(declared, MachineRequirement::searchProjection);
-                if (requirement instanceof EnergyRequirement && requirement.io().isInput()) hasEnergyInput = true;
-                if (!nativeHandlers.computeIfAbsent(requirement, RecipeSearchCapture::nativeHandler)) continue;
-                needed.addAll(requirement.type().capabilityIds());
-                if (!outputResources.containsKey(requirement)) {
-                    OutputResource output = nativeOutput(requirement);
-                    if (output != null) {
-                        outputResources.put(requirement, output);
-                        resources.add(requirement.type().id(), output.value());
-                    }
+                if (searchesInput(requirement) && nativeHandlers.computeIfAbsent(requirement, RecipeSearchCapture::nativeHandler)) {
+                    needed.addAll(requirement.type().capabilityIds());
                 }
             }
         }
-        boolean hasPrefetch = hasEnergyInput && capabilities.stream()
-                .anyMatch(capability -> capability.facet(RecipeEnergyPrefetchFacet.class).isPresent());
         try (var ignored = AsyncPlanningFacet.beginCaptureScope()) {
             for (int index = 0; index < capabilities.size(); index++) {
                 MachineCapability capability = capabilities.get(index);
-                if (!needed.contains(capability.view().type().id())) continue;
+                if (!capability.view().directions().supports(IOType.INPUT) || !needed.contains(capability.view().type().id())) continue;
                 AsyncPlanningFacet facet = capability.facet(AsyncPlanningFacet.class).orElse(null);
                 if (facet == null) continue;
                 AsyncCapabilitySnapshot snapshot = facet.captureSnapshot();
@@ -148,10 +134,11 @@ final class RecipeSearchCapture {
                 if (snapshot instanceof AsyncCapabilitySnapshot.Resource resource && storage != null) {
                     int[] slotPools = new int[resource.slots().size()];
                     for (int slot = 0; slot < slotPools.length; slot++) {
-                        int pool = resourceCell(storage, resource, slot);
-                        slotPools[slot] = pool;
-                        ((AsyncCapabilitySnapshot.Resource) pools.get(pool)).slots().getFirst().resource()
-                                .ifPresent(value -> resources.add(capability.view().type().id(), value));
+                        // An AE inventory exposes the same physical cell through item and fluid views.
+                        // An empty projection has no input to offer and must not claim the other view's cell.
+                        var value = resource.slots().get(slot).resource();
+                        slotPools[slot] = value.isEmpty() ? -1 : resourceCell(storage, resource, slot);
+                        value.ifPresent(key -> resources.add(capability.view().type().id(), key));
                     }
                     ItemHandlerFacet items = capability.facet(ItemHandlerFacet.class).orElse(null);
                     resourcePorts[index] = new ResourcePort(storage, slotPools, items != null && items.supportsLargeStacks(),
@@ -174,6 +161,7 @@ final class RecipeSearchCapture {
             for (int index = 0; index < recipe.requirements().size(); index++) {
                 var declared = recipe.requirements().get(index);
                 MachineRequirement requirement = projections.get(declared);
+                if (!searchesInput(requirement)) continue;
                 boolean input = requirement.io() == RecipeModifier.IOType.INPUT;
                 boolean materialRule = input && requirement.type().capabilityIds().stream()
                         .anyMatch(id -> RequirementPlanner.isMaterialInput(IOType.INPUT, id));
@@ -182,9 +170,6 @@ final class RecipeSearchCapture {
                 // A proof owns the entire candidate. Keep classifying material scopes (and omitted routing),
                 // but no worker will execute a later rule or compare a sibling in this search.
                 if (single && proof != null) continue;
-                if (requirement instanceof EnergyRequirement energy && energy.io() == RecipeModifier.IOType.INPUT
-                        && hasPrefetch
-                        && proof == null) { proof = RecipeSearchProof.Reason.LIVE_CAPABILITY; proofIndex = index; }
                 if (!nativeHandlers.computeIfAbsent(requirement, RecipeSearchCapture::nativeHandler)) {
                     if (proof == null) { proof = RecipeSearchProof.Reason.OPAQUE_REQUIREMENT; proofIndex = index; }
                     continue;
@@ -218,7 +203,7 @@ final class RecipeSearchCapture {
                     : scopes(material);
             candidates.add(new Candidate(source.id(), source.priority(), source.inputRequirementCount(),
                     Math.min(maximumParallelism, recipe.parallelismLimit()), staticFailure == null ? null : staticFailure.id(),
-                    rules, scopes, single ? NO_PAIR : overlaps.computeIfAbsent(source, RecipeSearchCapture::overlap), proof, proofIndex));
+                    rules, scopes, proof, proofIndex));
         }
         return new RecipeSearchSnapshot(new RecipeSearchSnapshot.Stamp(catalogVersion, runtime.structure().version(),
                 runtime.capabilityVersion(), runtime.modifierVersion(), runtime.stateVersion(), runtime.upgradeContentRevision(),
@@ -341,6 +326,7 @@ final class RecipeSearchCapture {
                 var resource = requirement instanceof ResourceSearch keyed ? keyed : null;
                 long[] capacities = !output || nativeOutput == null || resource != null ? null : outputCapacities(port, nativeOutput, outputValue);
                 for (int slot = 0; slot < port.pools().length; slot++) {
+                    if (port.pools()[slot] < 0) continue;
                     var policy = resource == null ? null : resource.limits(capability, slot);
                     if (policy != null && policy.rejected() != null) rejected = policy.rejected();
                     int pool = port.pools()[slot];
@@ -409,6 +395,11 @@ final class RecipeSearchCapture {
     }
 
 
+    static boolean searchesInput(MachineRequirement requirement) {
+        return requirement.io().isInput() && !(requirement instanceof EnergyRequirement)
+                && !(requirement instanceof ConditionCapture && !requirement.execution().recordsStartPayment());
+    }
+
     private static boolean nativeHandler(MachineRequirement requirement) {
         Object handler = RequirementHandlerRegistry.handlerFor(requirement.type());
         return requirement instanceof ItemRequirement && handler instanceof ItemRequirementHandler
@@ -464,28 +455,6 @@ final class RecipeSearchCapture {
                            @Nullable Object chemical) { }
     /** @author howxu <dev@howxu.cn> */
     private record CapturedPorts(List<Port> ports, @Nullable ResourceLocation rejected) { }
-
-    private static Overlap overlap(MachineRecipe recipe) {
-        Set<ResourceLocation> items = new HashSet<>();
-        Set<ResourceLocation> lightning = new HashSet<>();
-        Set<ResourceLocation> scalarInputs = new HashSet<>();
-        boolean anyItem = false;
-        boolean hasItem = false;
-        boolean custom = false;
-        for (MachineRequirement requirement : recipe.requirements()) {
-            if (requirement.io() != RecipeModifier.IOType.INPUT) continue;
-            if (!nativeHandler(requirement)) { custom = true; continue; }
-            if (requirement instanceof ResourceSearch resource && resource.overlapIdentity() != null) lightning.add(resource.overlapIdentity());
-            if (requirement.scalarRule() != null && !requirement.scalarRule().rateLimited()) {
-                scalarInputs.add(requirement.type().id());
-            }
-            if (!(requirement instanceof ItemRequirement item) || item.item() == null) continue;
-            hasItem = true;
-            try { for (ItemStack stack : item.item().getItems()) items.add(BuiltInRegistries.ITEM.getKey(stack.getItem())); }
-            catch (UnsupportedOperationException ignored) { anyItem = true; }
-        }
-        return new Overlap(items, anyItem, hasItem, custom, lightning, scalarInputs);
-    }
 
     private static @Nullable Object predicate(MachineRequirement requirement) {
         return requirement instanceof ResourceSearch resource ? List.of(requirement.type().id(), resource.predicateKey()) : null;

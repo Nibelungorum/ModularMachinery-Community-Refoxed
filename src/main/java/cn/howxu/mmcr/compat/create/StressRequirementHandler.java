@@ -169,6 +169,7 @@ public final class StressRequirementHandler implements RequirementHandler<Stress
         if (!CreateBridge.get().available()) return commitFailure(requirement, context, CreateFailureReasons.CREATE_UNAVAILABLE);
         FailureReason failure = preflight(requirement, context.requirementIndex(), session, allocations);
         if (failure != null) return commitFailure(requirement, context, failure);
+        if (requirement.io().isInput()) session.setMinimumRpm(context.requirementIndex(), requirement.minRpm());
         session.beginCommit(context.requirementIndex());
         try {
             for (Allocation allocation : allocations) {

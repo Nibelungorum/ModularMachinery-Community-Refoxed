@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntPredicate;
+import java.util.function.IntConsumer;
 
 /** Ordered occurrences, not balances: aliases retain their own isolation checks and tags.
  * @author HowXu {@literal <dev@howxu.cn>}
@@ -55,10 +56,17 @@ final class PlanningTopology {
 
     List<MachineCapability> matching(MachineRequirement requirement, IntPredicate allowed) {
         if (fixed == null) return RequirementPlanner.matchingCapabilities(requirement, capabilities, allowed);
+        var result = new ArrayList<MachineCapability>();
+        visitMatching(requirement, allowed, i -> result.add(capabilities.get(i)));
+        return List.copyOf(result);
+    }
+
+    boolean fixedRoutes() { return dynamic != null && dynamic.isEmpty(); }
+
+    void visitMatching(MachineRequirement requirement, IntPredicate allowed, IntConsumer matched) {
         var ids = requirement.type().capabilityIds();
         IOType direction = IOType.valueOf(requirement.io().name());
         var candidates = candidates(ids, direction);
-        var result = new ArrayList<MachineCapability>(candidates.cardinality());
         for (int i = candidates.nextSetBit(0); i >= 0; i = candidates.nextSetBit(i + 1)) {
             var capability = capabilities.get(i);
             var view = capability.view();
@@ -66,9 +74,8 @@ final class PlanningTopology {
             if (dynamic.get(i) && (!ids.contains(id) || !view.directions().supports(direction))) continue;
             if (RequirementPlanner.isMaterialInput(direction, id) && !allowed.test(i)) continue;
             if (requirement.tags().isEmpty() || requirement.tags().stream().anyMatch(capability.view()::matchesTag))
-                result.add(capability);
+                matched.accept(i);
         }
-        return List.copyOf(result);
     }
 
     private BitSet candidates(Set<ResourceLocation> ids, IOType direction) {

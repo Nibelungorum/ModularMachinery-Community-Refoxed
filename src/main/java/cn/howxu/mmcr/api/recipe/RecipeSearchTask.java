@@ -165,13 +165,8 @@ public final class RecipeSearchTask {
                 if (failure != null) failureReport = failureReport.plus(failure, validity(result));
                 continue;
             }
-            if (levelFailure == null) {
-                boolean conflictProne = hasMoreSpecificPendingInputCandidate(recipe, recipeIndex, ordered,
-                        result.plan().inputScope());
-                return RecipeSearchResult.success(recipe, machineId, structureVersion,
-                        snapshot.capabilityVersion(), snapshot.modifierVersion(), result, conflictProne);
-            }
-            failureReport = failureReport.plus(levelFailure, 1.0F);
+            return RecipeSearchResult.success(recipe, machineId, structureVersion,
+                    snapshot.capabilityVersion(), snapshot.modifierVersion(), result, false);
         }
         return RecipeSearchResult.failure(machineId, structureVersion,
                 snapshot.capabilityVersion(), snapshot.modifierVersion(), failureReport,
@@ -253,38 +248,6 @@ public final class RecipeSearchTask {
         return snapshot == null ? List.of()
                 : MachineModifier.recipeModifiers(snapshot.foundModifiers().values().stream()
                         .flatMap(List::stream).toList());
-    }
-
-    private boolean hasMoreSpecificPendingInputCandidate(MachineRecipe selectedRecipe, int selectedIndex,
-                                                          List<MachineRecipe> ordered, InputScope selectedScope) {
-        for (int index = 0; index < selectedIndex; index++) {
-            MachineRecipe earlier = ordered.get(index);
-            if (earlier.priority() != selectedRecipe.priority()
-                    || earlier.inputRequirementCount() <= selectedRecipe.inputRequirementCount()
-                    || !earlier.hasOverlappingInputs(selectedRecipe)) continue;
-            if (!snapshot.moduleConnectionStatus().canRunRecipe(earlier.requiredHostIds())) continue;
-            if (planningValues != null) {
-                PlanningValue value = planningValues.stream()
-                        .filter(candidate -> candidate.recipeId().equals(earlier.id())).findFirst().orElse(null);
-                if (value != null && !value.successful() && value.inputInsufficientWithFeasibleOutputs()) return true;
-                continue;
-            }
-            CraftingContext context = new CraftingContext(capabilities, modifiers, selectedScope);
-            if (selectedScope.kind() != InputScope.Kind.LEGACY) {
-                List<MachineRequirement> retained = earlier.runtimeRequirements(modifiers)
-                        .stream().filter(requirement -> requirement.io() == RecipeModifier.IOType.INPUT
-                                && requirement.execution().recordsStartPayment() && requirement.consumptionProbability() == 0F
-                                && requirement.type().capabilityIds().stream().anyMatch(id -> RequirementPlanner.isMaterialInput(
-                                cn.howxu.mmcr.util.IOType.INPUT, id))).toList();
-                if (!retained.isEmpty() && !context.planInputs(retained, 1L, Set.of(), Set.of()).successful()) continue;
-            }
-            PlanningResult inputs;
-            PlanningResult outputs;
-            inputs = context.planInputs(earlier, maxParallelism);
-            outputs = context.planOutputs(earlier, maxParallelism);
-            if (!inputs.successful() && outputs.successful()) return true;
-        }
-        return false;
     }
 
     private static float validity(@Nullable ExecutionStatus failure) {

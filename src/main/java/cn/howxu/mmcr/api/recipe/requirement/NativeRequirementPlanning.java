@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.EnergyOutputAdmissionFacet;
 import cn.howxu.mmcr.api.capability.facet.EnergyStorageFacet;
@@ -40,8 +41,8 @@ final class NativeRequirementPlanning {
         boolean insert = requirement.io() == RecipeModifier.IOType.OUTPUT;
         ItemStack requested = insert ? requirement.stack(null) : ItemStack.EMPTY;
         long perBatch = insert ? requested.getCount() : requirement.count();
-        OutputExpectation expectation = insert
-                ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+        FinishOutputAmount expectation = insert
+                ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
         if (perBatch <= 0L || insert && (requested.isEmpty()
                 || expectation.amount(perBatch, context.requestedParallelism()) == 0L)) {
             return new RequirementPlan(context.requirementIndex(), context.requestedParallelism(), List.of(), null);
@@ -75,13 +76,20 @@ final class NativeRequirementPlanning {
                         reservations, false)));
     }
 
+    static RequirementPlan.OperationPlan fixedItemDebit(ItemRequirement requirement, List<MachineCapability> ports,
+                                                         PlanningContext context) {
+        return itemOperations(requirement, ports, context, context.requestedParallelism(), ItemStack.EMPTY,
+                false, false, new RequirementHandlerSupport.ConsumeProfile(null, 1F), null,
+                context.reservations(), true);
+    }
+
     static RequirementPlan fluid(FluidRequirement requirement, List<MachineCapability> capabilities,
                                  PlanningContext context) {
         boolean insert = requirement.io() == RecipeModifier.IOType.OUTPUT;
         FluidStack requested = insert ? requirement.stack() : FluidStack.EMPTY;
         long perBatch = insert ? requested.getAmount() : requirement.amount();
-        OutputExpectation expectation = insert
-                ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+        FinishOutputAmount expectation = insert
+                ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
         if (perBatch <= 0L || insert && (requested.isEmpty()
                 || expectation.amount(perBatch, context.requestedParallelism()) == 0L)) {
             return new RequirementPlan(context.requirementIndex(), context.requestedParallelism(), List.of(), null);
@@ -144,7 +152,7 @@ final class NativeRequirementPlanning {
                                                                    PlanningContext context, long parallelism, ItemStack output,
                                                                     boolean insert, boolean partial,
                                                                     RequirementHandlerSupport.ConsumeProfile consumed,
-                                                                    OutputExpectation expectation,
+                                                                    FinishOutputAmount expectation,
                                                                     PlanningReservations reservations,
                                                                     boolean materialize) {
         long batches = insert ? parallelism : consumed.consumedBatches(parallelism);
@@ -194,7 +202,7 @@ final class NativeRequirementPlanning {
                                                                    PlanningContext context, long parallelism, FluidStack output,
                                                                     boolean insert, boolean partial,
                                                                     RequirementHandlerSupport.ConsumeProfile consumed,
-                                                                    OutputExpectation expectation,
+                                                                    FinishOutputAmount expectation,
                                                                     PlanningReservations reservations,
                                                                     boolean materialize) {
         long batches = insert ? parallelism : consumed.consumedBatches(parallelism);

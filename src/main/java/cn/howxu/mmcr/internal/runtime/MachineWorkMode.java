@@ -4,7 +4,7 @@ import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.common.TranslatableEnum;
 
 /**
- * Global machine execution modes.
+ * Accepted values of the legacy machine.work_mode config entry; not an execution policy.
  *
  * @author howxu <dev@howxu.cn>
  */

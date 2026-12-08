@@ -382,8 +382,17 @@ public final class StressPortCapability implements FixedPlanningRoute, MachineCa
         StressState current = state();
         Object network = networkIdentity();
         if (current.equals(notifiedState) && network == notifiedNetwork) return;
+        var previous = notifiedState;
+        boolean networkChanged = network != notifiedNetwork;
         notifiedState = current;
         notifiedNetwork = network;
+        if (kind.ioType() == IOType.INPUT) {
+            for (var session : List.copyOf(owners.keySet())) {
+                for (var index : Set.copyOf(owners.getOrDefault(session, Set.of()))) {
+                    session.rotationChanged(index, previous, current, networkChanged);
+                }
+            }
+        }
         if (entity.getLevel().hasChunkAt(controllerPos)
                 && entity.getLevel().getBlockEntity(controllerPos) instanceof MachineControllerBlockEntity controller
                 && !controller.isRemoved()) {

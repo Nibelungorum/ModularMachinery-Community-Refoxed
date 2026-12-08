@@ -5,6 +5,9 @@ import cn.howxu.mmcr.api.capability.plan.LaneReservations;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.compat.create.StressFacet;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
+import cn.howxu.mmcr.api.compat.create.StressState;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -20,12 +23,29 @@ public final class StressSession implements LaneReservations.Holding {
     private final Set<StressFacet> finishedOutputs = Collections.newSetFromMap(new IdentityHashMap<>());
     private Integer committingIndex;
     private boolean cancelled;
+    private Runnable conditionChanged;
+    private final Map<Integer, Double> minimumRpm = new HashMap<>();
+
+    public void whenConditionChanges(Runnable listener) { conditionChanged = listener; }
+    void setMinimumRpm(int index, double minimum) { minimumRpm.put(index, minimum); }
+
+    public void rotationChanged(int index, StressState before, StressState after, boolean networkChanged) {
+        if (conditionChanged == null || cancelled || !minimumRpm.containsKey(index)) return;
+        double minimum = minimumRpm.get(index);
+        if (networkChanged || satisfies(before, minimum) != satisfies(after, minimum)) conditionChanged.run();
+    }
+
+    private static boolean satisfies(StressState state, double minimum) {
+        return state != null && state.connected() && !state.overstressed() && state.actualRpm() != 0
+                && Math.abs(state.actualRpm()) >= minimum;
+    }
 
     public boolean cancelled() { return cancelled; }
 
     /** Ends this owner identity before releases can reenter a replacement recipe. */
     public void cancel() {
         cancelled = true;
+        conditionChanged = null;
         Set<StressFacet> facets = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Tracked value : tracked) facets.add(value.facet());
         facets.addAll(finishedOutputs);
@@ -113,6 +133,8 @@ public final class StressSession implements LaneReservations.Holding {
             value.facet().onRecipeFinished(this);
             if (value.io() == RecipeModifier.IOType.OUTPUT) finishedOutputs.add(value.facet());
         }
+        conditionChanged = null;
+        minimumRpm.clear();
         // Keep output references so pause, failure and invalidation can also revoke coasting output.
         tracked.clear();
     }

@@ -85,7 +85,7 @@ public final class StructureRuntime {
             stateEpoch = nextVersion(stateEpoch);
         }
         dirty = true;
-        nextCheckTick = -1L;
+        setNextCheckTick(-1L);
         checkReason = reason == null ? CheckReason.DIRTY_EVENT : reason;
     }
 
@@ -140,7 +140,7 @@ public final class StructureRuntime {
         checkReason = CheckReason.DIRTY_EVENT;
         componentRefreshRequired = false;
         checkCounter = 0;
-        nextCheckTick = -1L;
+        setNextCheckTick(-1L);
         dirty = false;
         scan = null;
         scanMachine = null;
@@ -218,7 +218,7 @@ public final class StructureRuntime {
                 || !Objects.equals(lastStructureError, state.lastStructureError());
         dirty = state.dirty();
         checkCounter = state.checkCounter();
-        nextCheckTick = state.nextCheckTick();
+        if (nextCheckTick != state.nextCheckTick()) setNextCheckTick(state.nextCheckTick());
         scanMachine = state.scanMachine();
         scanCandidate = state.scanCandidate();
         previousMismatch = state.previousMismatch();
@@ -332,6 +332,7 @@ public final class StructureRuntime {
 
     void setNextCheckTick(long nextCheckTick) {
         this.nextCheckTick = nextCheckTick;
+        controller.scheduleStructureCheck(nextCheckTick);
     }
 
     @Nullable StructureMatcher.ScanState scan() {

@@ -37,6 +37,7 @@ import cn.howxu.mmcr.internal.storage.LongFluidStorage;
 import cn.howxu.mmcr.internal.storage.LongItemStorage;
 import cn.howxu.mmcr.internal.storage.LongEnergyHandler;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
+import cn.howxu.mmcr.internal.recipe.RecipeInputPorts;
 import cn.howxu.mmcr.api.port.InputIsolationHost;
 import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
@@ -78,6 +79,7 @@ public final class ComponentRuntime {
                     MMCR.id("capability_tick"),
                     FailurePhase.CAPABILITY_COMMIT, null, null,
                     Map.of("raw_reason_id", "operation_failed_without_status")));
+    private RecipeInputPorts recipeInputPorts = new RecipeInputPorts(List.of(), List.of());
     private List<ProcessingComponent> components = List.of();
     private List<FactorySchedulerBlockEntity> factorySchedulers = List.of();
     private List<ParallelControllerBlockEntity> parallelControllers = List.of();
@@ -180,6 +182,9 @@ public final class ComponentRuntime {
             stateVersion++;
             componentPresentationEpoch++;
         }
+        if (presentationsChanged || capabilitiesChanged || componentsChanged) {
+            recipeInputPorts = new RecipeInputPorts(nextCapabilities, nextSegments.stream().map(s -> s.sourcePos).toList());
+        }
         this.capabilities = nextCapabilities;
         inputPortHosts = immutableMap(nextInputPorts);
         legacyCapabilitySources = Set.copyOf(nextLegacySources);
@@ -232,6 +237,8 @@ public final class ComponentRuntime {
         return capabilities;
     }
 
+    public RecipeInputPorts recipeInputPorts() { return recipeInputPorts; }
+
     public CapabilitySnapshot capabilitySnapshot() {
         return new CapabilitySnapshot(capabilities, List.of(inputRouting));
     }
@@ -241,7 +248,7 @@ public final class ComponentRuntime {
     }
 
     /** Resolves the same first facet as a snapshot without collecting all matches. */
-    InputRoutingFacet inputRouting() {
+    public InputRoutingFacet inputRouting() {
         for (int index = 0; index < inputRoutingCandidates.size(); index++) {
             InputRoutingFacet routing = inputRoutingCandidates.get(index).facet(InputRoutingFacet.class).orElse(null);
             if (routing != null) return routing;

@@ -492,7 +492,7 @@ public final class ActiveMachineRecipe {
                 && tick >= 0 && tick <= totalTick
                 && maxParallelism >= 1
                 && parallelism >= 1 && parallelism <= maxParallelism
-                && (!finishPending || tick == totalTick - 1);
+                && (!finishPending || tick == totalTick);
     }
 
     public static boolean sameDefinition(MachineRecipe first, MachineRecipe second) {
@@ -636,6 +636,7 @@ public final class ActiveMachineRecipe {
     }
 
     public void beginFinishCommit() {
+        tick = totalTick;
         finishPending = true;
     }
 
@@ -658,7 +659,7 @@ public final class ActiveMachineRecipe {
             return TickStatus.CONTINUE;
         }
         if (!outputsCommitted) {
-            tick = Math.max(0, totalTick - 1);
+            tick = totalTick;
             finishPending = true;
             markFinishBlocked(gameTime);
             return TickStatus.WAITING;

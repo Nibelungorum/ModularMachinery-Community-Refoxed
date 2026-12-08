@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.util.SaturatingLong;
 
 import java.math.BigDecimal;
@@ -11,7 +12,7 @@ import java.util.function.DoubleSupplier;
  *
  * @author howxu <dev@howxu.cn>
  */
-public record OutputExpectation(double probability, double roundingSample) {
+public record OutputExpectation(double probability, double roundingSample) implements FinishOutputAmount {
     public static OutputExpectation sample(float chance, DoubleSupplier random) {
         if (chance <= 0F) return new OutputExpectation(0D, 0D);
         if (chance >= 1F) return new OutputExpectation(1D, 0D);

@@ -1,0 +1,227 @@
+package cn.howxu.mmcr.internal.recipe;
+
+import cn.howxu.mmcr.api.capability.MachineCapability;
+import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
+import cn.howxu.mmcr.api.capability.plan.CapabilityResult;
+import cn.howxu.mmcr.api.capability.plan.CraftingPlan;
+import cn.howxu.mmcr.api.capability.plan.PlanningContext;
+import cn.howxu.mmcr.api.capability.plan.PlanningReservations;
+import cn.howxu.mmcr.api.capability.plan.PlanningResult;
+import cn.howxu.mmcr.api.capability.plan.RequirementPlan;
+import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
+import cn.howxu.mmcr.api.capability.status.FailureOccurrence;
+import cn.howxu.mmcr.api.capability.status.FailurePhase;
+import cn.howxu.mmcr.api.recipe.InputScope;
+import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirementHandler;
+import cn.howxu.mmcr.api.recipe.requirement.ItemRequirementHandler;
+import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
+import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
+import cn.howxu.mmcr.compat.pneumaticcraft.AirRequirement;
+import cn.howxu.mmcr.compat.pneumaticcraft.AirRequirementHandler;
+import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
+import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
+import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.IntPredicate;
+
+/** Formed input occurrences. The index contains no inventory values or recipe decisions.
+ * @author HowXu {@literal <dev@howxu.cn>}
+ */
+public final class RecipeInputPorts {
+    private final PlanningTopology topology;
+    private final List<BlockPos> positions;
+
+    public RecipeInputPorts(List<MachineCapability> capabilities, List<BlockPos> positions) {
+        if (capabilities.size() != positions.size()) throw new IllegalArgumentException("missing port position");
+        this.positions = List.copyOf(positions);
+        topology = new PlanningTopology(capabilities, true);
+    }
+
+    public static boolean accepts(MachineRequirement requirement) {
+        if (!requirement.io().isInput()) return false;
+        var handler = RequirementHandlerRegistry.handlerFor(requirement.type());
+        return requirement instanceof EnergyRequirement && handler instanceof EnergyRequirementHandler
+                || requirement instanceof AirRequirement air && air.consumeChance() == 1F && handler instanceof AirRequirementHandler
+                || requirement instanceof ItemRequirement item && item.item() != null && item.consumeChance() == 1F
+                    && handler instanceof ItemRequirementHandler;
+    }
+
+    public Debit bind(MachineControllerBlockEntity controller, MachineRequirement concrete, int index, long batches,
+                      InputScope scope) {
+        if (!accepts(concrete) || batches < 1) throw new IllegalArgumentException("expected a concrete input debit");
+        return new Debit(controller, concrete, index, batches, Objects.requireNonNull(scope));
+    }
+
+    /** Settle one whole start against current balances; never pay one ingredient while another waits in the FIFO. */
+    public void submitStart(MachineControllerBlockEntity controller, List<MachineRequirement> inputs,
+                            List<Integer> indexes, PlanningContext context, BooleanSupplier valid,
+                            Consumer<PlanningResult> settle) {
+        ServerLevel level = controller.getLevel() instanceof ServerLevel server ? server : null;
+        var claims = level == null ? null : StructureClaimRegistry.get(level);
+        var shared = claims == null ? Set.<BlockPos>of() : claims.sharedPortsOf(controller.getBlockPos());
+        var routing = context.inputRouting();
+        var scope = context.inputScope();
+        IntPredicate allowed = scope == null || scope.kind() == InputScope.Kind.LEGACY ? ignored -> true
+                : topology.routing(routing).allowed(scope);
+        BooleanSupplier current = () -> valid.getAsBoolean() && controller.componentRuntime().recipeInputPorts() == this
+                && (claims == null || !claims.isDiscarded()) && routing.equals(controller.componentRuntime().inputRouting());
+        var rejected = new PlanningResult(null, invalidStart());
+        if (!current.getAsBoolean()) { settle.accept(rejected); return; }
+        var local = planStart(inputs, indexes, context, allowed, shared, false);
+        if (local.successful() || shared.isEmpty() || !current.getAsBoolean()) {
+            settle.accept(current.getAsBoolean() ? local : rejected);
+            return;
+        }
+        SharedIoCoordinator.get(level).enqueueStartDebit(() -> {
+            if (!current.getAsBoolean()) { settle.accept(rejected); return; }
+            var result = planStart(inputs, indexes, context, allowed, claims.sharedPortsOf(controller.getBlockPos()), true);
+            settle.accept(current.getAsBoolean() ? result : rejected);
+        });
+    }
+
+    private PlanningResult planStart(List<MachineRequirement> inputs, List<Integer> indexes, PlanningContext context,
+                                     IntPredicate allowed, Set<BlockPos> shared, boolean supplement) {
+        try (var ignored = PlanningReadScope.open()) {
+            return new RequirementPlanner().planBoundInputs(inputs, topology, context, indexes, requirement -> {
+                if (shared.isEmpty()) return topology.matching(requirement, allowed);
+                var owned = new ArrayList<MachineCapability>();
+                var others = new ArrayList<MachineCapability>();
+                topology.visitMatching(requirement, allowed, index -> {
+                    var port = topology.capabilities.get(index);
+                    if (!shared.contains(positions.get(index))) owned.add(port);
+                    else if (supplement) others.add(port);
+                });
+                owned.addAll(others);
+                return List.copyOf(owned);
+            });
+        }
+    }
+
+    private static ExecutionStatus invalidStart() {
+        var id = BuiltinFailureReasons.RECIPE_START.id();
+        return ExecutionStatus.blocked(id, id, FailureOccurrence.at(BuiltinFailureReasons.VERSION_INVALIDATED,
+                id, FailurePhase.RECIPE_START, null, null, Map.of()));
+    }
+
+    /** Ordered occurrences only. Aliases keep their original capability and physical handler. */
+    private record Group(List<MachineCapability> ports, int ownedCount) {
+        boolean shared() { return ownedCount < ports.size(); }
+    }
+
+    /** A priced request; submitter supplies its own completion handler, never a slot for IO to manage.
+     * @author HowXu {@literal <dev@howxu.cn>}
+     */
+    public final class Debit {
+        private final MachineControllerBlockEntity controller;
+        private final long lifecycle;
+        private final MachineRequirement requirement;
+        private final int index;
+        private final long batches;
+        private final InputScope scope;
+        private final InputRoutingFacet routing;
+        private final IntPredicate allowed;
+        private final @Nullable StructureClaimRegistry claims;
+        private @Nullable Set<BlockPos> cachedSharedPositions;
+        private @Nullable Group fixedGroup;
+
+        private Debit(MachineControllerBlockEntity controller, MachineRequirement requirement, int index,
+                      long batches, InputScope scope) {
+            this.controller = controller;
+            this.lifecycle = controller.lifecycleEpoch();
+            this.requirement = requirement;
+            this.index = index;
+            this.batches = batches;
+            this.scope = scope;
+            routing = controller.componentRuntime().inputRouting();
+            allowed = scope.kind() == InputScope.Kind.LEGACY ? ignored -> true : topology.routing(routing).allowed(scope);
+            claims = controller.getLevel() instanceof ServerLevel level ? StructureClaimRegistry.get(level) : null;
+        }
+
+        private boolean current() {
+            return !controller.isRemoved() && controller.lifecycleEpoch() == lifecycle
+                    && controller.componentRuntime().recipeInputPorts() == RecipeInputPorts.this
+                    && (!(requirement instanceof ItemRequirement) || scope.kind() == InputScope.Kind.LEGACY
+                        || routing.equals(controller.componentRuntime().inputRouting())) && (claims == null || !claims.isDiscarded());
+        }
+
+        private Group group() {
+            Set<BlockPos> contested = claims == null ? Set.of() : claims.sharedPortsOf(controller.getBlockPos());
+            if (cachedSharedPositions == contested && fixedGroup != null) return fixedGroup;
+            var owned = new ArrayList<MachineCapability>();
+            var shared = new ArrayList<MachineCapability>();
+            topology.visitMatching(requirement, allowed, i ->
+                    (contested.contains(positions.get(i)) ? shared : owned).add(topology.capabilities.get(i)));
+            int ownedCount = owned.size();
+            owned.addAll(shared);
+            var group = new Group(List.copyOf(owned), ownedCount);
+            // FixedPlanningRoute promises stable type and direction, not stable tags or balances.
+            if (requirement.tags().isEmpty() && topology.fixedRoutes()) {
+                cachedSharedPositions = contested;
+                fixedGroup = group;
+            }
+            return group;
+        }
+
+        public boolean shared() { return claims != null && !claims.sharedPortsOf(controller.getBlockPos()).isEmpty() && group().shared(); }
+
+        public boolean canPay() { return current() && plan().successful(); }
+
+        private PlanningResult plan() { return plan(group().ports()); }
+
+        @SuppressWarnings("unchecked")
+        private PlanningResult plan(List<MachineCapability> ports) {
+            try (var ignored = PlanningReadScope.open()) {
+                var handler = (RequirementHandler<MachineRequirement>) RequirementHandlerRegistry.handlerFor(requirement.type());
+                var reservations = new PlanningReservations();
+                var context = new PlanningContext(batches, index, false, reservations, Map.of(), routing, scope, null);
+                var operations = handler.planFixed(requirement, ports, context);
+                if (operations == null) throw new IllegalStateException("No exact debit for " + requirement.type().id());
+                if (operations.failure() != null) return new PlanningResult(null, operations.failure(), List.of(), index);
+                var line = new RequirementPlan(index, batches, operations.operations(), null);
+                return new PlanningResult(new CraftingPlan(List.of(line), batches, Map.of(index, RecipeModifier.IOType.INPUT),
+                        scope, routing.revision(), reservations.debitsEntrustedInput()), null);
+            }
+        }
+
+        public void submit(BooleanSupplier valid, Runnable beforeWrite, Consumer<CapabilityResult> receipt) {
+            if (shared() && controller.getLevel() instanceof ServerLevel level) {
+                if (!current() || !valid.getAsBoolean()) { receipt.accept(CapabilityResult.failure(invalid())); return; }
+                SharedIoCoordinator.get(level).enqueueDebit(this, valid, beforeWrite, receipt);
+            } else receipt.accept(settle(valid, beforeWrite));
+        }
+
+        /** Server-thread native settlement; a failure from planning never enters a native operation. */
+        public CapabilityResult settle(BooleanSupplier valid, Runnable beforeWrite) {
+            if (!current() || !valid.getAsBoolean()) return CapabilityResult.failure(invalid());
+            return commit(plan(), valid, beforeWrite);
+        }
+
+        private CapabilityResult commit(PlanningResult result, BooleanSupplier valid, Runnable beforeWrite) {
+            if (!result.successful()) return CapabilityResult.failure(result.failure());
+            var plan = result.plan();
+            if (plan.commitRuntime(beforeWrite, () -> current() && valid.getAsBoolean())) return CapabilityResult.successful();
+            return CapabilityResult.failure(plan.failure() == null ? invalid() : plan.failure());
+        }
+
+        private ExecutionStatus invalid() {
+            var id = requirement.type().id();
+            return ExecutionStatus.blocked(id, id, FailureOccurrence.at(BuiltinFailureReasons.VERSION_INVALIDATED,
+                    id, FailurePhase.RUNTIME, null, index, Map.of()));
+        }
+    }
+}

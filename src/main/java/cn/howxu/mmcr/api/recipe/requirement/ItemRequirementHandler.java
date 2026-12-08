@@ -68,6 +68,13 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
     }
 
     @Override
+    public RequirementPlan.OperationPlan planFixed(ItemRequirement requirement, List<MachineCapability> ports,
+                                                    PlanningContext context) {
+        return requirement.io().isInput() && requirement.consumeChance() == 1F && requirement.item() != null
+                ? NativeRequirementPlanning.fixedItemDebit(requirement, ports, context) : null;
+    }
+
+    @Override
     public List<ResourceWakeup> resourceWakeups(ItemRequirement requirement) {
         if (requirement.io() == RecipeModifier.IOType.INPUT) {
             return List.of(new ResourceWakeup(Set.of(BuiltinFailureReasons.MISSING_INPUT.id(),

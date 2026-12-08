@@ -76,7 +76,7 @@ public final class StructureMatcher {
             BlockPredicate expected = plan.entryPredicates().get(entryIndex);
             BlockPos worldPos = ctrlPos.offset(relativePos);
             BlockState actualState = level.getBlockState(worldPos);
-            if (!matchesEntry(expected, actualState, effectiveReplacements.getOrDefault(relativePos, List.of()), stateSensitive)) {
+            if (actualState == null || !matchesEntry(expected, actualState, effectiveReplacements.getOrDefault(relativePos, List.of()), stateSensitive)) {
                 return Optional.of(new Mismatch(relativePos, worldPos, expected, actualState,
                         structureVersion, frontFacing, rollFacing, stageNumber, patternIdentity));
             }
@@ -86,7 +86,7 @@ public final class StructureMatcher {
 
     public enum ScanStatus { IN_PROGRESS, VALID, MISMATCH, INVALIDATED }
 
-    public enum InvalidationReason { VERSION, ORIENTATION, ROLL, STAGE, PATTERN, UNLOADED, REMOVED, TIMEOUT }
+    public enum InvalidationReason { VERSION, ORIENTATION, ROLL, STAGE, PATTERN, UNLOADED, REMOVED, TIMEOUT, INVALID_SAMPLE }
 
     public record ScanOptions(int batchCount, boolean sentinelEnabled, int sentinelCount) {
         public ScanOptions {
@@ -205,6 +205,8 @@ public final class StructureMatcher {
 
         private ScanResult match(ScanStatus completionStatus, boolean stateSensitive) {
             for (int index = 0; index < size; index++) {
+                if (actualStates[index] == null) return new ScanResult(ScanStatus.INVALIDATED, index + 1, null,
+                        InvalidationReason.INVALID_SAMPLE);
                 if (!matches(index, stateSensitive)) {
                     return new ScanResult(ScanStatus.MISMATCH, index + 1, get(index).mismatch(), null);
                 }
@@ -585,9 +587,9 @@ public final class StructureMatcher {
             int end = cursor.runEnd(i);
             while (true) {
                 BlockState actual = level.getBlockState(worldPos);
-                if (!cursor.value().matches(actual, stateSensitive)) {
+                if (actual == null || !cursor.value().matches(actual, stateSensitive)) {
                     BlockPos relative = worldPos.subtract(ctrlPos).immutable();
-                    if (!matchesAlternative(cursor.value(), actual, replacements.getOrDefault(relative, List.of()), stateSensitive)) {
+                    if (actual == null || !matchesAlternative(cursor.value(), actual, replacements.getOrDefault(relative, List.of()), stateSensitive)) {
                         return Optional.of(new Mismatch(relative, worldPos.immutable(), cursor.value(), actual,
                                 0L, Direction.SOUTH, Direction.SOUTH, 0, pattern));
                     }

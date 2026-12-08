@@ -26,6 +26,7 @@ public final class StructureClaimRegistry {
     private final Map<BlockPos, Set<Claim>> claimsByController = new LinkedHashMap<>();
     private final Long2ObjectOpenHashMap<ResourceDomain> domainsByController = new Long2ObjectOpenHashMap<>();
     private @Nullable Set<BlockPos> cachedClaimedControllers;
+    private final Map<BlockPos, Set<BlockPos>> sharedInputsByController = new HashMap<>();
     private long nextDomainId;
     private long nextGeneration;
     private long topologyRevision;
@@ -94,6 +95,11 @@ public final class StructureClaimRegistry {
         return Set.copyOf(ownersByComponent.getOrDefault(componentPos, Set.of()));
     }
 
+    /** Actual multiply claimed ports, not every port in the transitive resource domain. */
+    public Set<BlockPos> sharedPortsOf(BlockPos controllerPos) {
+        return sharedInputsByController.getOrDefault(controllerPos, Set.of());
+    }
+
     public @Nullable ResourceDomain domainFor(BlockPos controllerPos) {
         return domainsByController.get(controllerPos.asLong());
     }
@@ -124,6 +130,14 @@ public final class StructureClaimRegistry {
                 }
             }
         }
+
+        sharedInputsByController.clear();
+        sharedControllersByComponent.forEach((position, owners) -> {
+            if (owners.size() > 1) for (BlockPos owner : owners) {
+                sharedInputsByController.computeIfAbsent(owner, ignored -> new HashSet<>()).add(position);
+            }
+        });
+        sharedInputsByController.replaceAll((ignored, positions) -> Set.copyOf(positions));
 
         Set<BlockPos> visited = new HashSet<>();
         for (BlockPos controller : claimsByController.keySet()) {

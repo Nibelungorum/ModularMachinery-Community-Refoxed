@@ -75,6 +75,7 @@ public final class MachineControllerRuntime {
     private long publishedDataStorageStateEpoch = Long.MIN_VALUE;
     private CraftingStateSnapshot craftingState = CraftingStateSnapshot.empty(0L, 0L, 0L);
     private ControllerRuntimeSnapshot publishedSnapshot;
+    private @Nullable ControllerRuntimeSnapshot executionBindings;
     private @Nullable ControllerRuntimeSnapshot workingSnapshot;
     private @Nullable ResourceLocation workingMachineId;
     private @Nullable ResourceLocation publishedMachineId;
@@ -88,7 +89,6 @@ public final class MachineControllerRuntime {
     private int snapshotBatchDepth;
     private boolean snapshotDirty = true;
     private boolean buildingSnapshot;
-    private long tickStructureEpoch = Long.MIN_VALUE;
     private int projectionBuildCountForTesting;
     private long publishedStructureEpoch = Long.MIN_VALUE;
     private long publishedCapabilityVersion = Long.MIN_VALUE;
@@ -109,27 +109,6 @@ public final class MachineControllerRuntime {
         this.structure = new StructureRuntime(controller);
         this.craftingRuntime = new CraftingRuntime(controller, components);
         this.factoryRuntime = new FactoryRuntime();
-        flushSnapshot();
-    }
-
-    public void serverTick(ServerLevel level, BlockPos controllerPos) {
-        if (level == null || controllerPos == null) {
-            throw new IllegalArgumentException("Controller runtime tick requires a level and controller position");
-        }
-        if (controller.getLevel() != null && controller.getLevel() != level) {
-            throw new IllegalArgumentException("Controller runtime level does not match the controller");
-        }
-        if (controller.getBlockPos() != null && !controller.getBlockPos().equals(controllerPos)) {
-            throw new IllegalArgumentException("Controller runtime position does not match the controller");
-        }
-        beginUpdateBatch();
-        try {
-            controller.flushPendingStructureChanges();
-            structure.tick(level, controllerPos);
-            controller.tickRuntimeWork(level, controllerPos);
-        } finally {
-            endUpdateBatch();
-        }
     }
 
     public ControllerRuntimeSnapshot snapshot() {
@@ -261,11 +240,23 @@ public final class MachineControllerRuntime {
 
     /** Internal execution reads static bindings without capturing changing progress or port contents. */
     ControllerRuntimeSnapshot executionSnapshot() {
-        if (workingSnapshot != null && workingStaticStateUnchanged()
-                && workingSnapshot.maxParallelism() == components.maxParallelism(
-                workingSnapshot.structure().machine() == null ? workingSnapshot.structure().configuredMachine()
-                        : workingSnapshot.structure().machine())) return workingSnapshot;
-        return currentSnapshot();
+        var binding = executionBindings;
+        var structureState = structure.snapshot();
+        var machine = recipeMachine();
+        var maximum = components.maxParallelism(machine);
+        int limit = factoryRuntime.laneLimit();
+        if (binding != null && binding.structure() == structureState && binding.capabilityVersion() == components.capabilityVersion()
+                && binding.modifierVersion() == components.modifierVersion() && binding.stateVersion() == components.stateVersion()
+                && binding.upgradeContentRevision() == components.upgradeContentRevision()
+                && binding.maxParallelism() == maximum && binding.factory().laneLimit() == limit) return binding;
+        var factoryCapacity = new FactorySnapshot(false, false, List.of(), limit, 0, maximum, false, List.of(),
+                "", 0, null, List.of(), 0, 1);
+        return executionBindings = new ControllerRuntimeSnapshot(structureState, components.capabilityVersion(),
+                components.modifierVersion(), components.stateVersion(), components.foundModifiers(), components.foundLevels(),
+                components.linkedPortPositions(), components.moduleConnectionStatus(), components.installedModuleCount(), null,
+                factoryCapacity, List.of(), List.of(), List.of(), machine == null ? "" : machine.registryName().toString(),
+                "", 0, machine != null && machine.hasFactory(), components.hasFactoryScheduler(), 0, 0, maximum,
+                components.upgradeItems(), components.upgradeContentRevision(), Map.of(), null);
     }
 
     private ControllerRuntimeSnapshot buildCurrentSnapshot() {
@@ -337,8 +328,6 @@ public final class MachineControllerRuntime {
         return structure.snapshot();
     }
 
-    long structureStateEpoch() { return structure.stateEpoch(); }
-
     long structureVersion() {
         return structure.version();
     }
@@ -385,14 +374,6 @@ public final class MachineControllerRuntime {
         return projectionBuildCountForTesting;
     }
 
-    boolean structureStateChangedSincePublication() {
-        return tickStructureEpoch != structure.stateEpoch();
-    }
-
-    void acknowledgeTickStructureState() {
-        tickStructureEpoch = structure.stateEpoch();
-    }
-
     CraftingStateSnapshot craftingState() {
         return craftingState;
     }
@@ -403,7 +384,10 @@ public final class MachineControllerRuntime {
     }
 
     private void refreshCommittedCraftingState() {
-        if (controller.getLevel() == null || !controller.getLevel().isClientSide()) refreshCraftingStateFromRuntime();
+        if (controller.getLevel() == null || !controller.getLevel().isClientSide()) {
+            refreshCraftingStateFromRuntime();
+            factoryRuntime.refreshTimerPresentation();
+        }
     }
 
     private void flushSnapshot() {
@@ -509,11 +493,6 @@ public final class MachineControllerRuntime {
         if (contentChanged) updateCraftingState(currentCraftingState());
     }
 
-    void refreshCraftingState() {
-        refreshCraftingStateFromRuntime();
-        publishSnapshot();
-    }
-
     private List<String> foundLevelIds() {
         long epoch = components.levelVersion();
         if (cachedFoundLevelEpoch == epoch) return cachedFoundLevelIds;
@@ -559,6 +538,7 @@ public final class MachineControllerRuntime {
         structure.setFormed(formed);
         structure.setMachine(configuredMachine);
         structure.setMatchedStructureStage(matchedStage);
+        refreshLocalTickBinding();
         publishSnapshot();
     }
 
@@ -671,6 +651,7 @@ public final class MachineControllerRuntime {
         if (structure.machine() != machine) clearHookInstances();
         boolean changed = structure.publishFormationState(machine, pattern, compiledPattern, facing, rollFacing, matchedStage,
                 countStructureBlocks(pattern));
+        refreshLocalTickBinding();
         publishSnapshot();
         return changed;
     }
@@ -707,6 +688,7 @@ public final class MachineControllerRuntime {
         dataStorages = Map.of();
         primaryDataStorage = null;
         structure.reset(configuredMachine, forceVersion);
+        refreshLocalTickBinding();
         publishSnapshot();
     }
 
@@ -743,7 +725,12 @@ public final class MachineControllerRuntime {
         components.replaceModifiers(modifiers);
         components.replaceLevels(levels);
         components.replaceLinkedPortPositions(linkedPositions);
+        refreshLocalTickBinding();
         publishSnapshot();
+    }
+
+    private void refreshLocalTickBinding() {
+        controller.bindLocalTick(structure.formed() && structure.structureAreaLoaded() ? recipeMachine() : null);
     }
 
     void publishUpgradeBusState(List<ComponentRuntime.UpgradeBusSnapshot> buses) {

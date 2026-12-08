@@ -129,6 +129,22 @@ public final class AirRequirementHandler implements RequirementHandler<AirRequir
                 RequirementHandlerSupport.reservationFactory(factory));
     }
 
+    @Override
+    public RequirementPlan.OperationPlan planFixed(AirRequirement requirement, List<MachineCapability> ports,
+                                                   PlanningContext context) {
+        if (!requirement.io().isInput() || requirement.consumeChance() != 1F) return null;
+        if (!PneumaticCraftBridge.get().available()) return new RequirementPlan.OperationPlan(List.of(),
+                RequirementHandlerSupport.blocked(requirement, context, AirFailureReasons.UNAVAILABLE));
+        var facets = matchingFacets(requirement, ports);
+        if (facets.isEmpty()) return new RequirementPlan.OperationPlan(List.of(),
+                RequirementHandlerSupport.blocked(requirement, context, AirFailureReasons.MISSING_INTERFACE));
+        var allocation = allocateFull(requirement, facets, context, RequirementHandlerSupport.scaled(
+                requirement.airPerTick(), context.requestedParallelism()), context.reservations());
+        if (allocation.failure() != null) return new RequirementPlan.OperationPlan(List.of(),
+                RequirementHandlerSupport.blocked(requirement, context, allocation.failure()));
+        return new RequirementPlan.OperationPlan(List.of(() -> commit(requirement, context, allocation.allocations())), null);
+    }
+
     /** Reallocates a startup input at the chosen parallelism and validates its split without applying it. */
     @Override
     public CapabilityResult checkStart(AirRequirement requirement, List<MachineCapability> capabilities, PlanningContext context) {

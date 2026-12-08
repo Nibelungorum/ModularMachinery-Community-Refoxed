@@ -229,8 +229,8 @@
   "mmcr.configuration.common.network.recipe_sync.max_required_hosts.tooltip": "Maximum required hosts in one synchronized recipe",
 
   "mmcr.configuration.server.machine": "Machine",
-  "mmcr.configuration.server.machine.work_mode": "Execution Mode",
-  "mmcr.configuration.server.machine.work_mode.tooltip": "Machine execution mode; changing it requires restarting the world or server",
+  "mmcr.configuration.server.machine.work_mode": "Execution Mode (Legacy)",
+  "mmcr.configuration.server.machine.work_mode.tooltip": "Kept for compatibility with existing configurations. This setting has no effect.",
   "mmcr.configuration.server.machine.work_mode.async": "Asynchronous",
   "mmcr.configuration.server.machine.work_mode.semi_sync": "Semi-Synchronous",
   "mmcr.configuration.server.machine.work_mode.sync": "Synchronous",

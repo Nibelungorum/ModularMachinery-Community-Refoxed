@@ -19,6 +19,9 @@ Special thanks:
 '''
 
 [[mixins]]
+config="mixins/mmcr.level.mixins.json"
+
+[[mixins]]
 config="mixins/mmcr.ui.mixins.json"
 
 [[mixins]]

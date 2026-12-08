@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.ae2lt;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.plan.CapabilityOperation;
 import cn.howxu.mmcr.api.capability.plan.CapabilityRequests;
@@ -13,7 +14,6 @@ import cn.howxu.mmcr.api.compat.ae2lt.LightningViewFacet;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.OutputExpectation;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.util.IOType;
@@ -31,8 +31,8 @@ public final class LightningRequirementHandler implements RequirementHandler<Lig
         if (!LightningBridge.get().available()) return RequirementHandlerSupport.blockedPlan(requirement, context, LightningFailureReasons.UNAVAILABLE);
         boolean output = requirement.io() == RecipeModifier.IOType.OUTPUT;
         long requested = context.requestedParallelism();
-        OutputExpectation expectation = output
-                ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+        FinishOutputAmount expectation = output
+                ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
         if (output && expectation.amount(requirement.amount(), requested) == 0L) {
             return new RequirementPlan(context.requirementIndex(), requested, List.of(), null);
         }
@@ -69,7 +69,7 @@ public final class LightningRequirementHandler implements RequirementHandler<Lig
     }
 
     private RequirementPlan.OperationPlan operations(LightningRequirement requirement, List<MachineCapability> ports,
-            PlanningContext context, long parallelism, OutputExpectation expectation,
+            PlanningContext context, long parallelism, FinishOutputAmount expectation,
             PlanningReservations reservations, boolean partial, boolean materialize) {
         boolean output = requirement.io() == RecipeModifier.IOType.OUTPUT;
         long requested = output ? expectation.amount(requirement.amount(), parallelism)

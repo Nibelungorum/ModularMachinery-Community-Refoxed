@@ -382,9 +382,9 @@ public final class AsyncRequirementPlanner {
     }
 
     /** Immutable outcome of a worker-side recipe candidate search. */
-    public record RecipeSearchResult(@Nullable cn.howxu.mmcr.api.recipe.RecipeSearchResult result,
-                                     @Nullable RuntimeException failure, boolean requiresMainThreadReplan) {
-    }
+    public record SearchBatch(List<cn.howxu.mmcr.api.recipe.RecipeSearchResult> matches,
+                              @Nullable cn.howxu.mmcr.api.recipe.RecipeSearchResult missed,
+                              @Nullable RuntimeException failure, boolean requiresMainThreadReplan) {}
 
     /** Server-owned source mapping and proof context; only snapshotValues is submitted to the planner. */
     public static final class RecipeSearchRequest {
@@ -399,7 +399,7 @@ public final class AsyncRequirementPlanner {
         private final List<RecipeModifier> modifiers;
         private static final Map<ResourceLocation, FailureReason> NATIVE_REASONS = nativeReasons();
         private final Map<RecipeSearchPlanner.Failure, ExecutionStatus> proofFailures = new LinkedHashMap<>();
-        private boolean livePrefetchSearch;
+        private final Map<ResourceLocation, MachineRecipe> byId = new LinkedHashMap<>();
 
         private RecipeSearchRequest(ControllerRuntimeSnapshot snapshot, ResourceLocation machineId, long structureVersion,
                                      long maxParallelism, List<MachineRecipe> candidates, CapabilitySnapshot capabilities,
@@ -410,6 +410,7 @@ public final class AsyncRequirementPlanner {
             this.structureVersion = structureVersion;
             this.maxParallelism = Math.max(1L, maxParallelism);
             this.candidates = List.copyOf(candidates);
+            candidates.forEach(candidate -> byId.putIfAbsent(candidate.id(), candidate));
             this.capabilities = capabilities;
             this.effectiveRecipes = effectiveRecipes;
             this.values = values;
@@ -450,25 +451,22 @@ public final class AsyncRequirementPlanner {
         public EffectiveRecipeSet effectiveRecipes() { return effectiveRecipes; }
         public RecipeSearchSnapshot snapshotValues() { return values; }
         public RecipeSearchPlanner newPlanner() { return new RecipeSearchPlanner(values); }
-        public boolean livePrefetchSearch() { return livePrefetchSearch; }
+        public SearchBatch search(int freeSlots) { return result(newPlanner().advance(freeSlots)); }
 
-        /** Compatibility value search. An unresolved proof is not an optimistic candidate success. */
-        public RecipeSearchResult search() { return result(newPlanner().advance()); }
-
-        /** Converts completed values to the existing execution handle, without invoking a pool search. */
-        public RecipeSearchResult result(RecipeSearchPlanner.Outcome outcome) {
-            if (outcome instanceof RecipeSearchPlanner.NeedsProof) return new RecipeSearchResult(null, null, true);
+        public SearchBatch result(RecipeSearchPlanner.Outcome outcome) {
+            if (outcome instanceof RecipeSearchPlanner.NeedsProof) return new SearchBatch(List.of(), null, null, true);
             if (outcome instanceof RecipeSearchPlanner.Failed failed) {
                 RuntimeException cause = failed.cause() instanceof RuntimeException exception ? exception
                         : new IllegalStateException("Async recipe search failed", failed.cause());
-                return new RecipeSearchResult(null, cause, false);
+                return new SearchBatch(List.of(), null, cause, false);
             }
-            if (outcome instanceof RecipeSearchPlanner.Match match) {
-                PlanningResult plan = new PlanningResult(new CraftingPlan(List.of(), match.parallelism(), Map.of(),
-                        match.scope(), values.stamp().routing()), null);
-                return new RecipeSearchResult(cn.howxu.mmcr.api.recipe.RecipeSearchResult.success(
-                        candidates.get(match.candidateIndex()), machineId, structureVersion, snapshot.capabilityVersion(),
-                        snapshot.modifierVersion(), plan, match.conflictProne()), null, false);
+            if (outcome instanceof RecipeSearchPlanner.Batch batch) {
+                return new SearchBatch(batch.candidates().stream().map(candidate -> {
+                    PlanningResult scope = new PlanningResult(new CraftingPlan(List.of(), 1L, Map.of(),
+                            candidate.scope(), values.stamp().routing()), null);
+                    return cn.howxu.mmcr.api.recipe.RecipeSearchResult.success(byId.get(candidate.recipeId()), machineId,
+                            structureVersion, snapshot.capabilityVersion(), snapshot.modifierVersion(), scope, false);
+                }).toList(), null, null, false);
             }
             List<FailureReport.Candidate> failures = new ArrayList<>();
             float validity = 0F;
@@ -499,7 +497,7 @@ public final class AsyncRequirementPlanner {
             for (FailureReport.Candidate failure : report.candidates()) {
                 if (failure.status() == primary) validity = failure.validity();
             }
-            return new RecipeSearchResult(cn.howxu.mmcr.api.recipe.RecipeSearchResult.failure(machineId,
+            return new SearchBatch(List.of(), cn.howxu.mmcr.api.recipe.RecipeSearchResult.failure(machineId,
                     structureVersion, snapshot.capabilityVersion(), snapshot.modifierVersion(), report, validity), null, false);
         }
 
@@ -511,89 +509,46 @@ public final class AsyncRequirementPlanner {
             return MMCR.id("crafting_runtime");
         }
 
-        /** Main-thread-only compatibility boundary, limited to one candidate or one overlap pair. */
+        /** Main-thread-only compatibility boundary, limited to one candidate. */
         public RecipeSearchProof.Result prove(RecipeSearchProof.Request request) {
-            return prove(request, null);
-        }
-
-        /** Keeps 1.21.1 energy warmup owner hints inside the atomic candidate proof. */
-        public RecipeSearchProof.Result prove(RecipeSearchProof.Request request, @Nullable Object prefetchOwner) {
             var server = ServerLifecycleHooks.getCurrentServer();
             if (server == null || !server.isSameThread()) throw new IllegalStateException("Search proof requires the server thread");
-            List<MachineRequirement> requirements = request.kind() == RecipeSearchProof.Kind.CANDIDATE
-                    ? candidates.get(request.candidateIndex()).runtimeRequirements(modifiers) : List.of();
-            List<RecipeEnergyPrefetchFacet> prefetches = prefetchOwner == null || requirements.stream()
-                    .noneMatch(requirement -> requirement instanceof EnergyRequirement && requirement.io().isInput())
-                    ? List.of() : capabilities.capabilities().stream()
-                    .map(capability -> capability.facet(RecipeEnergyPrefetchFacet.class).orElse(null))
-                    .filter(Objects::nonNull).distinct().toList();
-            boolean checkedPrefetch = false;
-            boolean matched = false;
-            boolean completed = false;
-            for (RecipeEnergyPrefetchFacet facet : prefetches) {
-                facet.onRecipeSearchStarted(prefetchOwner);
-                facet.onRecipeSearchCandidate(prefetchOwner, true);
-            }
             try {
-                if (request.kind() == RecipeSearchProof.Kind.OVERLAP) {
-                    return new RecipeSearchProof.OverlapResult(request.sequence(), request.candidateIndex(),
-                            request.relatedCandidateIndex(), candidates.get(request.relatedCandidateIndex())
-                            .hasOverlappingInputs(candidates.get(request.candidateIndex())));
-                }
                 if (request.reason() == RecipeSearchProof.Reason.INCOMPLETE_ROUTING && inputRouting() == null) {
                     return new RecipeSearchProof.Failure(request.sequence(),
                             new IllegalStateException("Cannot prove material inputs after routing metadata was omitted"));
                 }
                 MachineRecipe candidate = candidates.get(request.candidateIndex());
-                Sampling sampling = new Sampling();
+                List<MachineRequirement> all = effectiveRecipes.recipes().get(request.candidateIndex()).requirements();
+                List<Integer> indexes = new ArrayList<>();
+                for (int i = 0; i < all.size(); i++) {
+                    if (RecipeSearchCapture.searchesInput(all.get(i).searchProjection())) indexes.add(i);
+                }
+                var inputs = indexes.stream().map(all::get).toList();
+                // A material proof checks the nominal one-craft demand, never a lucky roll.
+                Sampling sampling = Sampling.nominalInputs();
                 List<RecipeSearchPlanner.Failure> failures = new ArrayList<>();
                 for (InputScope scope : request.scopes()) {
                     CraftingContext context = new CraftingContext(capabilities, modifiers, scope, sampling);
-                    PlanningResult result = context.planStartResult(candidate, request.maximumParallelism());
-                    Integer failedIndex = result.failureRequirementIndex();
-                    checkedPrefetch |= !prefetches.isEmpty() && (result.successful()
-                            || failedIndex != null && requirements.get(failedIndex) instanceof EnergyRequirement);
+                    PlanningResult result = context.planRequirements(inputs, 1L, Map.of(), indexes);
                     ResourceLocation staticFailure = values.candidates().get(request.candidateIndex()).staticFailure();
                     if (result.successful() && staticFailure == null) {
-                        matched = true;
-                        completed = true;
                         return new RecipeSearchProof.CandidateResult(request.sequence(),
                                 request.candidateIndex(), true, result.plan().parallelism(), result.plan().inputScope(), List.of());
                     }
-                    // Only an earlier failed candidate can conflict with a later match.
-                    boolean checkConflict = request.candidateIndex() + 1 < candidates.size();
-                    boolean retainedPresent = true;
-                    if (checkConflict && scope.kind() != InputScope.Kind.LEGACY) {
-                        List<MachineRequirement> retained = candidate.runtimeRequirements(modifiers).stream()
-                                .filter(requirement -> requirement.io() == RecipeModifier.IOType.INPUT
-                                        && (requirement instanceof ItemRequirement item && item.consumeChance() == 0F
-                                        || requirement instanceof FluidRequirement fluid
-                                        && fluid.consumeChance() == 0F
-                                        || requirement instanceof LoadedChemicalRequirement chemical
-                                        && chemical.consumeChance() == 0F)).toList();
-                        retainedPresent = retained.isEmpty() || context.planInputs(retained, 1L, Set.of(), Set.of()).successful();
-                    }
-                    boolean inputWaiting = checkConflict && retainedPresent && !context.planInputs(candidate, request.maximumParallelism()).successful()
-                            && context.planOutputs(candidate, request.maximumParallelism()).successful();
                     ResourceLocation reason = result.failure() == null
                             ? staticFailure == null ? BuiltinFailureReasons.RECIPE_SEARCH.id() : staticFailure
                             : result.failure().reason().id();
                     int index = result.failureRequirementIndex() == null ? -1 : result.failureRequirementIndex();
                     RecipeSearchPlanner.Failure failure = new RecipeSearchPlanner.Failure(request.candidateIndex(), index, reason,
-                            Math.max(0, index), inputWaiting, scope);
+                            Math.max(0, index), false, scope);
                     if (result.failure() != null) proofFailures.put(failure, result.failure());
                     failures.add(failure);
                 }
-                completed = true;
                 return new RecipeSearchProof.CandidateResult(request.sequence(), request.candidateIndex(), false, 0L, null, failures);
             } catch (RuntimeException exception) {
                 return new RecipeSearchProof.Failure(request.sequence(), exception);
-            } finally {
-                livePrefetchSearch |= checkedPrefetch;
-                for (RecipeEnergyPrefetchFacet facet : prefetches) {
-                    // Material failures must not erase a previous eligible candidate's warmup.
-                    facet.onRecipeSearchFinished(prefetchOwner, !completed || matched || !checkedPrefetch);
-                }
+
             }
         }
     }

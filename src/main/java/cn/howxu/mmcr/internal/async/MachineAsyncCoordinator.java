@@ -2,7 +2,6 @@ package cn.howxu.mmcr.internal.async;
 
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.runtime.RecipeExecutionState;
 import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Receipt;
 import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Acknowledgement;
@@ -895,23 +894,17 @@ public final class MachineAsyncCoordinator {
         }
     }
 
-    public record TaskKey(BlockPos controllerPos, long gameTime, MachineWorkMode workMode, String laneId,
-                          long lifecycleEpoch) {
+    public record TaskKey(BlockPos controllerPos, long gameTime, String laneId, long lifecycleEpoch) {
         public TaskKey(BlockPos controllerPos, long gameTime) {
-            this(controllerPos, gameTime, MachineWorkMode.ASYNC, "base", 0L);
+            this(controllerPos, gameTime, "base", 0L);
         }
 
-        public TaskKey(BlockPos controllerPos, long gameTime, MachineWorkMode workMode) {
-            this(controllerPos, gameTime, workMode, "base", 0L);
-        }
-
-        public TaskKey(BlockPos controllerPos, long gameTime, MachineWorkMode workMode, String laneId) {
-            this(controllerPos, gameTime, workMode, laneId, 0L);
+        public TaskKey(BlockPos controllerPos, long gameTime, String laneId) {
+            this(controllerPos, gameTime, laneId, 0L);
         }
 
         public TaskKey {
             controllerPos = controllerPos.immutable();
-            workMode = Objects.requireNonNull(workMode);
             laneId = Objects.requireNonNull(laneId);
         }
     }

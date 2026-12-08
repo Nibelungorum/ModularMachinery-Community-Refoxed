@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.mekanism.loaded;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.internal.capability.NativeReservationAccess;
 
 import cn.howxu.mmcr.MMCR;
@@ -37,7 +38,6 @@ import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.OutputType;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.OutputExpectation;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler.ResourceWakeup;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler.WakeupReason;
@@ -683,8 +683,8 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                                     PlanningContext context) {
             long requestedParallelism = context.requestedParallelism();
             boolean output = requirement.io() == RecipeModifier.IOType.OUTPUT;
-            OutputExpectation expectation = output
-                    ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+            FinishOutputAmount expectation = output
+                    ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
             if (output && expectation.amount(requirement.ingredient().amount(), requestedParallelism) == 0L) {
                 return new RequirementPlan(context.requirementIndex(), requestedParallelism, List.of(), null);
             }
@@ -789,7 +789,7 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                                                               ChemicalMatcher matcher, List<ChemicalHandlerPort> ports,
                                                               long rawParallelism,
                                                               RequirementHandlerSupport.ConsumeProfile consumed,
-                                                              OutputExpectation expectation,
+                                                              FinishOutputAmount expectation,
                                                               PlanningReservations reservations,
                                                               IOType direction,
                                                               boolean allowPartialOutput, boolean materialize) {

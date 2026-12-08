@@ -35,7 +35,7 @@ public record RecipeSearchSnapshot(Stamp stamp, List<AsyncCapabilitySnapshot> po
 
     public record Candidate(ResourceLocation id, int priority, int inputCount, long maximumParallelism,
                             @Nullable ResourceLocation staticFailure, List<Rule> rules, List<Scope> scopes,
-                            Overlap overlap, @Nullable RecipeSearchProof.Reason proofReason,
+                            @Nullable RecipeSearchProof.Reason proofReason,
                             int proofRequirementIndex) {
         public Candidate {
             if (maximumParallelism < 1L || scopes.isEmpty()) throw new IllegalArgumentException("Invalid search candidate");
@@ -91,22 +91,4 @@ public record RecipeSearchSnapshot(Stamp stamp, List<AsyncCapabilitySnapshot> po
         }
     }
 
-    /** Native overlap compares item IDs, lightning tiers and the canonical Source/Mana input types. */
-    public record Overlap(Set<ResourceLocation> items, boolean anyItem, boolean hasItem, boolean customHandler,
-                          Set<ResourceLocation> lightning, Set<ResourceLocation> scalarInputs) {
-        public Overlap(Set<ResourceLocation> items, boolean anyItem, boolean hasItem, boolean customHandler,
-                       Set<ResourceLocation> lightning) {
-            this(items, anyItem, hasItem, customHandler, lightning, Set.of());
-        }
-
-        public Overlap(Set<ResourceLocation> items, boolean anyItem, boolean hasItem, boolean customHandler) {
-            this(items, anyItem, hasItem, customHandler, Set.of());
-        }
-
-        public Overlap {
-            items = Set.copyOf(items);
-            lightning = Set.copyOf(lightning);
-            scalarInputs = Set.copyOf(scalarInputs);
-        }
-    }
 }

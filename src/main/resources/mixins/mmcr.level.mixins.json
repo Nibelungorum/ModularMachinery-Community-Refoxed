@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "cn.howxu.mmcr.mixin.level",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "LevelBlockEntityTickMixin",
+    "ServerLevelSignalChangeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

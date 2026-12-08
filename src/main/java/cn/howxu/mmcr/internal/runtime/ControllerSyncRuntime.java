@@ -91,7 +91,7 @@ public final class ControllerSyncRuntime {
                 || runtime.crafting().status().isPaused() || runtime.factory().paused()) return false;
         Machine machine = runtime.structure().machine() == null
                 ? runtime.structure().configuredMachine() : runtime.structure().machine();
-        return runtime.crafting().recipeId() != null || runtime.factory().active()
+        return runtime.crafting().recipeId() != null && !runtime.crafting().status().isFailure() || runtime.factory().active()
                 || machine != null && machine.behavior() instanceof TickBehavior;
     }
 
