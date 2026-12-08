@@ -12,4 +12,10 @@ public interface CapabilityStorage {
      * Mutable storage implementations must include all content that affects capability behavior.
      */
     Object contentFingerprint();
+
+    /** Scalar storage displayed as one amount rather than a list of slots. */
+    interface Quantity extends CapabilityStorage {
+        long amount();
+        long capacity();
+    }
 }

@@ -80,6 +80,11 @@ public final class ManaRequirementHandler implements RequirementHandler<ManaRequ
     }
 
     @Override
+    public boolean hasFinishReceiver(ManaRequirement requirement, List<MachineCapability> ports, PlanningContext context) {
+        return ports.stream().anyMatch(port -> port.facet(ManaViewFacet.class).isPresent());
+    }
+
+    @Override
     public List<ResourceWakeup> resourceWakeups(ManaRequirement requirement) {
         boolean output = requirement.io() == RecipeModifier.IOType.OUTPUT;
         return List.of(new ResourceWakeup(Set.of((output ? ManaFailureReasons.OUTPUT_BLOCKED

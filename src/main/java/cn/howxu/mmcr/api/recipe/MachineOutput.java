@@ -8,7 +8,9 @@ import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.MMCR;
 import com.mojang.serialization.Codec;
-import com.mojang.serialization.MapCodec;
+import cn.howxu.mmcr.internal.api.facade.recipe.OutputAdapters;
+import cn.howxu.mmcr.publicapi.runtime.OutputView;
+import org.jetbrains.annotations.Nullable;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.component.DataComponentPatch;
@@ -18,6 +20,8 @@ import net.neoforged.neoforge.fluids.FluidStack;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * A runtime machine output dispatched through its registered {@link OutputType}.
@@ -48,6 +52,12 @@ public interface MachineOutput {
         return amount == 0L ? 0 : recipeStackAmount(amount);
     }
 
+    /** Optional native stack projection for callers explicitly requesting one stack family. */
+    interface StackView<S> {
+        Class<S> stackType();
+        S copyStack();
+    }
+
     OutputType<? extends MachineOutput> outputType();
 
     float chance();
@@ -56,6 +66,16 @@ public interface MachineOutput {
     default Object conversionVersion() { return null; }
 
     default boolean perTickOutput() { return false; }
+
+    default boolean validExecutionValue() { return Float.isFinite(chance()) && chance() >= 0F && chance() <= 1F; }
+    default MachineOutput forPresentation() { return this; }
+    default OutputView publicView(@Nullable Supplier<MachineOutput> isolated) { return OutputAdapters.view(this, isolated); }
+    default Object patternPromiseIdentity() { return aggregationIdentity(); }
+    /** Includes quantity; callers compare chance separately. The finish callback can compare opaque payloads by codec. */
+    default boolean sameResource(MachineOutput other, BooleanSupplier compareOpaque) { return equals(other) || compareOpaque.getAsBoolean(); }
+    /** Equality of complete declarations; opaque addon payloads retain their own equals contract. */
+    default boolean sameDeclaration(MachineOutput other) { return equals(other); }
+    default MachineOutput withAmount(long amount, float chance) { return this; }
 
     @SuppressWarnings("unchecked")
     default Object aggregationIdentity() {
@@ -123,7 +143,11 @@ public interface MachineOutput {
         return ((OutputType<O>) type).copy((O) output);
     }
 
-    record ItemOutput(ItemStack stack, float chance, DataComponentPredicateSet components) implements CustomOutput {
+    record ItemOutput(ItemStack stack, float chance, DataComponentPredicateSet components) implements CustomOutput, StackView<ItemStack> {
+        @Override public OutputView publicView(@Nullable Supplier<MachineOutput> isolated) { return OutputAdapters.view(this, isolated); }
+        @Override public Class<ItemStack> stackType() { return ItemStack.class; }
+        @Override public ItemStack copyStack() { return resolvedStack(); }
+
         static final OutputType<ItemOutput> TYPE = new OutputType.Definition<>(
                 MMCR.id("item"),
                 RecordCodecBuilder.mapCodec(instance -> instance.group(
@@ -165,7 +189,24 @@ public interface MachineOutput {
         }
 
         @Override
-        public Object aggregationIdentity() { return aggregationKey(this); }
+        public AggregationKey aggregationIdentity() {
+            ItemStack key = resolvedStack();
+            key.setCount(1);
+            return new AggregationKey(TYPE, key, null);
+        }
+        @Override public Object patternPromiseIdentity() { return components.hasNonExactValues() ? null : aggregationIdentity(); }
+        @Override public boolean validExecutionValue() { return !stack.isEmpty(); }
+        @Override public long amount() { return stack.getCount(); }
+        @Override public ItemOutput forPresentation() { return new ItemOutput(resolvedStack(), chance, components); }
+        @Override public boolean sameResource(MachineOutput other, BooleanSupplier compareOpaque) {
+            return other instanceof ItemOutput item && sameItemOutputResource(this, item);
+        }
+        @Override public boolean sameDeclaration(MachineOutput other) {
+            return other instanceof ItemOutput item && chance == item.chance && sameItemOutputResource(this, item);
+        }
+        @Override public ItemOutput withAmount(long amount, float chance) {
+            return new ItemOutput(stack.copyWithCount((int) Math.min(amount, Integer.MAX_VALUE)), chance, components);
+        }
 
         @Override
         public Object conversionVersion() { return TYPE; }
@@ -193,7 +234,11 @@ public interface MachineOutput {
                 .equals(DataComponentPredicateSet.CODEC.encodeStart(JsonOps.INSTANCE, second.components()).getOrThrow());
     }
 
-    record FluidOutput(FluidStack stack, float chance) implements CustomOutput {
+    record FluidOutput(FluidStack stack, float chance) implements CustomOutput, StackView<FluidStack> {
+        @Override public OutputView publicView(@Nullable Supplier<MachineOutput> isolated) { return OutputAdapters.view(this, isolated); }
+        @Override public Class<FluidStack> stackType() { return FluidStack.class; }
+        @Override public FluidStack copyStack() { return stack.copy(); }
+
         static final OutputType<FluidOutput> TYPE = new OutputType.Definition<>(
                 MMCR.id("fluid"),
                 RecordCodecBuilder.mapCodec(instance -> instance.group(
@@ -223,7 +268,19 @@ public interface MachineOutput {
         }
 
         @Override
-        public Object aggregationIdentity() { return aggregationKey(this); }
+        public AggregationKey aggregationIdentity() { return new AggregationKey(TYPE, null, stack.copyWithAmount(1)); }
+        @Override public boolean validExecutionValue() { return !stack.isEmpty(); }
+        @Override public long amount() { return stack.getAmount(); }
+        @Override public boolean sameResource(MachineOutput other, BooleanSupplier compareOpaque) {
+            return other instanceof FluidOutput fluid && stack.getAmount() == fluid.stack.getAmount()
+                    && FluidStack.isSameFluidSameComponents(stack, fluid.stack);
+        }
+        @Override public boolean sameDeclaration(MachineOutput other) {
+            return other instanceof FluidOutput fluid && chance == fluid.chance && sameResource(fluid, () -> false);
+        }
+        @Override public FluidOutput withAmount(long amount, float chance) {
+            return new FluidOutput(stack.copyWithAmount((int) Math.min(amount, Integer.MAX_VALUE)), chance);
+        }
 
         @Override
         public Object conversionVersion() { return TYPE; }
@@ -295,36 +352,14 @@ public interface MachineOutput {
     }
 
     static AggregationKey aggregationKey(MachineOutput output) {
-        if (output instanceof ItemOutput item) {
-            ItemStack stripped = item.resolvedStack();
-            stripped.setCount(1);
-            return new AggregationKey(item.outputType(), stripped, null);
-        }
-        if (output instanceof FluidOutput fluid) {
-            FluidStack stripped = fluid.stack().copy();
-            stripped.setAmount(1);
-            return new AggregationKey(fluid.outputType(), null, stripped);
-        }
-        return AggregationKey.EMPTY;
+        return output instanceof StackView<?> && output.aggregationIdentity() instanceof AggregationKey key ? key : AggregationKey.EMPTY;
     }
 
     static long scaledAmount(MachineOutput output) {
-         if (output instanceof ItemOutput item) return item.stack().getCount();
-         if (output instanceof FluidOutput fluid) return fluid.stack().getAmount();
-         return output.amount();
+        return output.amount();
     }
 
     static MachineOutput withScaledAmount(MachineOutput template, long amount, float chance) {
-         if (template instanceof ItemOutput item) {
-             ItemStack stack = item.stack().copy();
-             stack.setCount((int) Math.min(amount, Integer.MAX_VALUE));
-             return new ItemOutput(stack, chance, item.components());
-         }
-         if (template instanceof FluidOutput fluid) {
-             FluidStack stack = fluid.stack().copy();
-             stack.setAmount((int) Math.min(amount, Integer.MAX_VALUE));
-             return new FluidOutput(stack, chance);
-         }
-         return template;
+        return template == null ? null : template.withAmount(amount, chance);
     }
 }

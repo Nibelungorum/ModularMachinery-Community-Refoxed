@@ -193,7 +193,7 @@ public final class LightningCapability implements FixedPlanningRoute, MachineCap
     private long emptyCapacity(int slot) {
         long capacity = 0L;
         for (LightningTier tier : LightningTier.values()) {
-            // Slot-specific output capacities are captured separately for each search rule.
+            // The full capability snapshot has no resource tier for an empty slot.
             capacity = Math.max(capacity, storage.capacity(slot, tier));
         }
         return capacity;

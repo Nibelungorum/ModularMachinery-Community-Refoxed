@@ -3,6 +3,7 @@ package cn.howxu.mmcr.compat.mekanism.loaded;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.api.recipe.MachineOutput;
+import cn.howxu.mmcr.api.recipe.RecipeHeatRate;
 import cn.howxu.mmcr.compat.mekanism.MekanismModifiers;
 import cn.howxu.mmcr.api.recipe.OutputType;
 import cn.howxu.mmcr.api.recipe.RecipeSyncCodec;
@@ -19,7 +20,8 @@ import java.util.List;
  *
  * @author howxu <dev@howxu.cn>
  */
-public record LoadedHeatOutput(double heat) implements MachineOutput {
+public record LoadedHeatOutput(double heat) implements MachineOutput, RecipeHeatRate {
+    @Override public double heatPerTick() { return heat; }
     public static final OutputType<LoadedHeatOutput> TYPE = new OutputType.Definition<>(
             MekanismRecipeTypes.HEAT, codec(), (output, ignored) -> output,
             (output, modifiers) -> new LoadedHeatOutput(MekanismModifiers.applyHeat(

@@ -1,6 +1,10 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.EnergyRequirementSpec;
+
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.api.capability.status.FailureReason;
 
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
@@ -16,7 +20,11 @@ import java.util.List;
 /**
  * @author howxu <dev@howxu.cn>
  */
-public record EnergyRequirement(RecipeModifier.IOType io, long fePerTick, List<String> tags) implements MachineRequirement {
+public record EnergyRequirement(RecipeModifier.IOType io, long fePerTick, List<String> tags) implements RecipeEnergyRate {
+    @Override public EnergyRequirementSpec publicView() { return RequirementAdapters.view(this); }
+    @Override public boolean validExecutionValue() { return fePerTick >= 0L; }
+    @Override public FailureReason shortageReason() { return io.isInput() ? BuiltinFailureReasons.MISSING_ENERGY : BuiltinFailureReasons.MISSING_OUTPUT; }
+
     private static final ResourceLocation TYPE_ID = ResourceLocation.fromNamespaceAndPath("neoforge", "energy");
     public static final MapCodec<EnergyRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
             Codec.STRING.fieldOf("type").forGetter(value -> TYPE_ID.toString()),

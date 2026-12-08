@@ -47,7 +47,7 @@ import org.jetbrains.annotations.Nullable;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class ItemBusCapability implements FixedPlanningRoute, MachineCapability, ItemHandlerFacet, TransferFacet,
+public final class ItemBusCapability implements FixedPlanningRoute, FixedExecutionFacets, MachineCapability, ItemHandlerFacet, TransferFacet,
         OperationFacet, PresentationFacet, SyncFacet {
     private final IOPortBlockEntity port;
     private final IOType ioType;

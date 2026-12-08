@@ -1,18 +1,10 @@
 package cn.howxu.mmcr.internal.recipe;
 
 import cn.howxu.mmcr.api.recipe.InputScopeFamilies;
-import cn.howxu.mmcr.api.capability.facet.ItemHandlerFacet;
-import cn.howxu.mmcr.api.capability.facet.FluidHandlerFacet;
 import cn.howxu.mmcr.api.capability.plan.OutputPolicy;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import net.minecraft.world.item.ItemStack;
-import net.neoforged.neoforge.fluids.FluidStack;
 
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
-import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
-import cn.howxu.mmcr.internal.capability.NativeReservationAccess;
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
@@ -29,7 +21,6 @@ import cn.howxu.mmcr.api.capability.status.FailureOccurrence;
 import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.capability.status.FailureReason;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
@@ -55,8 +46,7 @@ import org.jetbrains.annotations.Nullable;
 public final class RequirementPlanner {
     private final PlanningTopology bound;
     private List<MachineCapability> installedPorts;
-    private boolean fixedRoutes;
-    private List<MachineCapability> energyOutputs;
+    private PlanningTopology installedTopology;
 
     public RequirementPlanner() { bound = null; }
 
@@ -101,7 +91,7 @@ public final class RequirementPlanner {
 
     private PlanningResult planInReadScope(List<MachineRequirement> requirements, List<MachineCapability> capabilities,
                                            PlanningContext context, List<Integer> indexes, boolean fixed, boolean exact) {
-        PlanningTopology topology = bound != null && bound.capabilities == capabilities
+        PlanningTopology topology = installedPorts == capabilities ? installedTopology : bound != null && bound.capabilities == capabilities
                 ? bound : new PlanningTopology(capabilities, requirements.size() > 1);
         InputRoutingIndex routing = topology.routing(context.inputRouting());
         if (context.inputScope() != null || routing == null) {
@@ -230,47 +220,12 @@ public final class RequirementPlanner {
         return new PlanningResult(craftingPlan(materialized, selectedParallelism, directions, context, materializationReservations.debitsEntrustedInput()), null);
     }
 
-    /** Only a finish batch may discard an output with no destination. Full same-kind storage is a destination. */
-    private static boolean hasFinishReceiver(MachineRequirement requirement, List<MachineCapability> ports,
-                                             PlanningReservations reservations) {
-        if (requirement instanceof ItemRequirement item) {
-            var output = item.stack(null);
-            for (var port : ports) {
-                var facet = port.facet(ItemHandlerFacet.class).orElse(null);
-                if (facet == null || facet.itemHandler() == null) continue;
-                var handler = facet.itemHandler();
-                if (handler instanceof NativeReservationAccess access && access.outputAvailable(output, reservations) > 0) return true;
-                for (int i = 0; i < handler.getSlots(); i++) {
-                    var current = reservations.item(handler, i);
-                    if (handler.isItemValid(i, output) && (current.isEmpty() || ItemStack.isSameItemSameComponents(current, output))) return true;
-                }
-            }
-            return false;
-        }
-        if (requirement instanceof FluidRequirement fluid) {
-            var output = fluid.stack();
-            for (var port : ports) {
-                var facet = port.facet(FluidHandlerFacet.class).orElse(null);
-                if (facet == null || facet.fluidHandler() == null) continue;
-                var handler = facet.fluidHandler();
-                if (handler instanceof NativeReservationAccess access && access.outputAvailable(output, reservations) > 0) return true;
-                for (int i = 0; i < handler.getTanks(); i++) {
-                    var current = reservations.fluid(handler, i);
-                    if (handler.isFluidValid(i, output) && (current.isEmpty() || FluidStack.isSameFluidSameComponents(current, output))) return true;
-                }
-            }
-            return false;
-        }
-        return !ports.isEmpty();
-    }
-
     /** Lane-owned across installed attempts. The immutable list identity includes replacements and order. */
     public PlanningResult planInstalledTick(List<MachineRequirement> requirements, CapabilitySnapshot snapshot,
                                             PlanningContext context, List<Integer> requirementIndexes) {
         var ports = snapshot.capabilities();
         if (installedPorts != ports) {
-            energyOutputs = null;
-            fixedRoutes = ports.stream().allMatch(port -> port instanceof FixedPlanningRoute);
+            installedTopology = new PlanningTopology(ports, true);
             installedPorts = ports;
         }
         return planFixed(requirements, ports, context, requirementIndexes);
@@ -307,36 +262,28 @@ public final class RequirementPlanner {
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
             int originalIndex = requirementIndexes.get(index);
-            boolean cacheable = installedPorts == topology.capabilities && fixedRoutes && requirement instanceof EnergyRequirement
-                    && requirement.io() == RecipeModifier.IOType.OUTPUT && requirement.tags().isEmpty();
-            List<MachineCapability> matching;
-            if (cacheable && energyOutputs != null) {
-                matching = energyOutputs;
-            } else {
-                matching = matchedPorts.apply(requirement);
-                if (cacheable && installedPorts == topology.capabilities) energyOutputs = matching;
-            }
+            List<MachineCapability> matching = matchedPorts.apply(requirement);
             PlanningContext requirementContext = context.forRequirement(originalIndex, feasibilityReservations);
             // Include every preceding callback's budget, but exclude this requirement's own reservation.
             // Its factory may reserve again, or may only create operations; neither changes feasibility.
             materializationBases.add(feasibilityReservations.copy());
+            var registered = handler(requirement.type());
             RequirementPlan resolved;
             if (context.sampling() instanceof FrozenFinishBatch && requirement.io() == RecipeModifier.IOType.OUTPUT
                     && requirementContext.outputPolicy() == OutputPolicy.ALLOW_PARTIAL) {
-                if (!hasFinishReceiver(requirement, matching, feasibilityReservations)) {
+                if (!registered.hasFinishReceiver(requirement, matching, requirementContext)) {
                     plans.add(new RequirementPlan(originalIndex, selected, List.of(), null));
                     continue;
                 }
                 requirementContext = new PlanningContext(selected, originalIndex, false, feasibilityReservations,
                         Map.of(), context.inputRouting(), context.inputScope(), context.sampling(), context.reservationOwner());
             }
-            var registered = handler(requirement.type());
             var operations = registered.planFixed(requirement, matching, requirementContext);
             if (operations != null) {
                 resolved = RequirementPlan.withOutputSimulation(originalIndex, selected, operations.operations(),
                         operations.failure(), operations.outputSimulation());
             } else {
-                RequirementPlan plan = handler(requirement.type()).plan(requirement, matching, requirementContext);
+                RequirementPlan plan = registered.plan(requirement, matching, requirementContext);
                 if (!plan.successful()) return failed(plan.failure(), originalIndex, plans, plan);
                 RequirementPlan.ReservationResult reservation = plan.reservationResult(selected, feasibilityReservations);
                 if (reservation.failure() != null) {
@@ -464,11 +411,7 @@ public final class RequirementPlanner {
 
     private static @Nullable ExecutionStatus failure(MachineRequirement requirement, int requirementIndex) {
         if (requirement == null) return null;
-        FailureReason reason = requirement.io() == RecipeModifier.IOType.OUTPUT
-                ? BuiltinFailureReasons.MISSING_OUTPUT
-                : requirement instanceof EnergyRequirement
-                ? BuiltinFailureReasons.MISSING_ENERGY : BuiltinFailureReasons.MISSING_INPUT;
-        return failure(requirement, requirementIndex, reason);
+        return failure(requirement, requirementIndex, requirement.shortageReason());
     }
 
     private static @Nullable ExecutionStatus failure(MachineRequirement requirement, int requirementIndex,

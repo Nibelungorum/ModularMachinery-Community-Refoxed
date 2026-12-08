@@ -55,6 +55,12 @@ public final class PatternReturnInventory extends PatternProviderReturnInventory
         return key == null ? inventory.getCapacity(type) : inventory.getMaxAmount(key);
     }
 
+    /** AE2 temporarily closes its return inventory during network injection; that does not remove the route. */
+    public static long finishSlotLimit(GenericStackInv inventory, int slot, AEKey key) {
+        if (!inventory.canInsert() && !(inventory instanceof PatternProviderReturnInventory)) return -1L;
+        return slotLimit(inventory, slot, key, key.getType());
+    }
+
     private long slotLimit(int slot, @Nullable AEKey key, AEKeyType type) {
         return slot < nativeSlots ? key == null ? super.getCapacity(type) : super.getMaxAmount(key) : Long.MAX_VALUE;
     }

@@ -2,25 +2,18 @@ package cn.howxu.mmcr.compat.jei;
 
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
-import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.machine.SmartInterfaceModifier;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
-import cn.howxu.mmcr.compat.create.StressRequirement;
+import cn.howxu.mmcr.compat.create.client.StressDetails;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
-import cn.howxu.mmcr.compat.mekanism.loaded.LoadedHeatRequirement;
-import cn.howxu.mmcr.api.compat.mekanism.HeatRequirement;
+import cn.howxu.mmcr.compat.mekanism.client.HeatDetails;
 import cn.howxu.mmcr.compat.mekanism.loaded.MekanismTemperatureDisplay;
-import cn.howxu.mmcr.compat.pneumaticcraft.AirRequirement;
+import cn.howxu.mmcr.compat.pneumaticcraft.client.AirDetails;
 import cn.howxu.mmcr.util.ReadableNumber;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -45,7 +38,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.stream.Collectors;
 
@@ -87,71 +79,35 @@ public record MachineRecipeDisplay(
         DynamicOps<JsonElement> componentOps = registryAccess == null
                 ? JsonOps.INSTANCE
                 : RegistryOps.create(JsonOps.INSTANCE, registryAccess);
-        List<ItemInputDisplay> itemInputs = new ArrayList<>();
-        List<FluidInputDisplay> fluidInputs = new ArrayList<>();
-        List<ChemicalInputDisplay> chemicalInputs = new ArrayList<>();
-        List<EnergyIngredient> energyInputs = new ArrayList<>();
-        List<EnergyIngredient> energyOutputs = new ArrayList<>();
-        List<SmartInterfaceDisplay> smartInterfaceInputs = new ArrayList<>();
-        List<SmartInterfaceDisplay> smartInterfaceOutputs = new ArrayList<>();
-        List<SmartInterfaceModifierDisplay> smartInterfaceModifiers = List.of();
-        List<MachineRequirement> requirements = recipe.runtimeRequirements();
-        for (var requirement : requirements) {
-            if (requirement instanceof ItemRequirement item && item.io() == RecipeModifier.IOType.INPUT) {
-                DataComponentPredicateSet components = item.components();
-                List<ItemStack> baseStacks = safeItems(item.item())
-                        .map(stack -> new ItemStack(stack.getItem(), item.count()))
-                        .toList();
-                itemInputs.add(new ItemInputDisplay(item.item(), baseStacks, item.count(), item.consumeChance(), components, componentOps));
-            } else if (requirement instanceof FluidRequirement fluid && fluid.io() == RecipeModifier.IOType.INPUT) {
-                fluidInputs.add(new FluidInputDisplay(fluid.fluid(), fluid.amount(), fluid.consumeChance()));
-            } else if (requirement instanceof LoadedChemicalRequirement chemical && chemical.io() == RecipeModifier.IOType.INPUT) {
-                chemicalInputs.add(new ChemicalInputDisplay(chemical.ingredient(), chemical.ingredient().amount(), chemical.consumeChance()));
-            } else if (requirement instanceof EnergyRequirement energy) {
-                EnergyIngredient ingredient = new EnergyIngredient(energy.fePerTick(), energy.io() == RecipeModifier.IOType.INPUT);
-                if (ingredient.input()) energyInputs.add(ingredient);
-                else energyOutputs.add(ingredient);
-            } else if (requirement instanceof SmartInterfaceRequirement smartInterface
-                    && smartInterface.io() == RecipeModifier.IOType.INPUT) {
-                smartInterfaceDisplay(smartInterface).ifPresent(smartInterfaceInputs::add);
+        var parts = new Parts(componentOps);
+        for (var requirement : recipe.runtimeRequirements()) {
+            JeiIngredientAdapterRegistry.get(requirement.type().id()).ifPresent(adapter -> adapter.collect(requirement, parts));
+            for (var provider : RecipeDetails.providers()) {
+                if (provider.handles(requirement)) provider.collect(requirement, parts);
             }
         }
+        return new MachineRecipeDisplay(recipe, recipe.id(), recipe.recipePoolId(), recipe.tickTime(),
+                List.copyOf(parts.itemInputs), List.copyOf(parts.itemOutputs), List.copyOf(parts.fluidInputs),
+                List.copyOf(parts.chemicalInputs), List.copyOf(parts.fluidOutputs), List.copyOf(parts.energyInputs),
+                List.copyOf(parts.energyOutputs), List.copyOf(parts.outputs), List.copyOf(parts.smartInputs),
+                List.copyOf(parts.smartOutputs), List.of(), recipe.requiredHostIds());
+    }
 
-        List<MachineOutput> outputs = new ArrayList<>();
-        List<ItemOutputDisplay> itemOutputs = new ArrayList<>();
-        List<FluidOutputDisplay> fluidOutputs = new ArrayList<>();
-        for (MachineRequirement requirement : requirements) {
-            if (requirement instanceof ItemRequirement item && item.io() == RecipeModifier.IOType.OUTPUT) {
-                ItemStack stack = item.stack(componentOps);
-                itemOutputs.add(new ItemOutputDisplay(stack, item.chance()));
-                outputs.add(new MachineOutput.ItemOutput(stack, item.chance()));
-            } else if (requirement instanceof FluidRequirement fluid && fluid.io() == RecipeModifier.IOType.OUTPUT) {
-                FluidStack stack = fluid.stack().copy();
-                fluidOutputs.add(new FluidOutputDisplay(stack, fluid.chance()));
-                outputs.add(new MachineOutput.FluidOutput(stack, fluid.chance()));
-            } else if (requirement instanceof SmartInterfaceRequirement smartInterface
-                    && smartInterface.io() == RecipeModifier.IOType.OUTPUT) {
-                smartInterfaceDisplay(smartInterface).ifPresent(smartInterfaceOutputs::add);
-            }
-        }
-        return new MachineRecipeDisplay(
-                recipe,
-                recipe.id(),
-                recipe.recipePoolId(),
-                recipe.tickTime(),
-                List.copyOf(itemInputs),
-                List.copyOf(itemOutputs),
-                List.copyOf(fluidInputs),
-                List.copyOf(chemicalInputs),
-                List.copyOf(fluidOutputs),
-                List.copyOf(energyInputs),
-                List.copyOf(energyOutputs),
-                List.copyOf(outputs),
-                List.copyOf(smartInterfaceInputs),
-                List.copyOf(smartInterfaceOutputs),
-                List.copyOf(smartInterfaceModifiers),
-                recipe.requiredHostIds()
-        );
+    /** Native widgets only. Other adapters supply their slots via entries() or rows via RecipeDetails.
+     * @author HowXu {@literal <dev@howxu.cn>} */
+    public static final class Parts {
+        final DynamicOps<JsonElement> componentOps;
+        final List<ItemInputDisplay> itemInputs = new ArrayList<>();
+        final List<ItemOutputDisplay> itemOutputs = new ArrayList<>();
+        final List<FluidInputDisplay> fluidInputs = new ArrayList<>();
+        final List<FluidOutputDisplay> fluidOutputs = new ArrayList<>();
+        final List<ChemicalInputDisplay> chemicalInputs = new ArrayList<>();
+        final List<EnergyIngredient> energyInputs = new ArrayList<>(), energyOutputs = new ArrayList<>();
+        final List<SmartInterfaceDisplay> smartInputs = new ArrayList<>(), smartOutputs = new ArrayList<>();
+        final List<MachineOutput> outputs = new ArrayList<>();
+
+        private Parts(DynamicOps<JsonElement> componentOps) { this.componentOps = componentOps; }
+        public void chemicalInput(ChemicalInputDisplay input) { chemicalInputs.add(input); }
     }
 
     private static Set<ResourceLocation> sortedHostIds(Set<ResourceLocation> ids) {
@@ -159,14 +115,6 @@ public record MachineRecipeDisplay(
         return ids.stream()
                 .sorted(Comparator.comparing(ResourceLocation::toString))
                 .collect(Collectors.collectingAndThen(Collectors.toCollection(LinkedHashSet::new), Collections::unmodifiableSet));
-    }
-
-    private static Stream<ItemStack> safeItems(Ingredient ingredient) {
-        try {
-            return Stream.of(ingredient.getItems());
-        } catch (UnsupportedOperationException ignored) {
-            return Stream.empty();
-        }
     }
 
     public List<Component> tooltips() {
@@ -178,37 +126,10 @@ public record MachineRecipeDisplay(
                 .toList();
     }
 
-    public OptionalDouble minimumTemperature() {
-        return recipe.runtimeRequirements().stream()
-                .filter(LoadedHeatRequirement.class::isInstance)
-                .map(LoadedHeatRequirement.class::cast)
-                .filter(requirement -> requirement.heat().kind() == HeatRequirement.Kind.MINIMUM_TEMPERATURE)
-                .mapToDouble(requirement -> requirement.heat().value())
-                .findFirst();
-    }
-
-    public OptionalDouble outputHeat() {
-        return recipe.runtimeRequirements().stream()
-                .filter(LoadedHeatRequirement.class::isInstance)
-                .map(LoadedHeatRequirement.class::cast)
-                .filter(requirement -> requirement.heat().kind() == HeatRequirement.Kind.OUTPUT_HEAT)
-                .mapToDouble(requirement -> requirement.heat().value())
-                .findFirst();
-    }
-
-    public List<StressDisplay> stressInputs() { return stressDisplays(IOType.INPUT); }
-
-    public List<StressDisplay> stressOutputs() { return stressDisplays(IOType.OUTPUT); }
-
-    private List<StressDisplay> stressDisplays(IOType io) {
-        return recipe.runtimeRequirements().stream()
-                .filter(StressRequirement.class::isInstance)
-                .map(StressRequirement.class::cast)
-                .filter(requirement -> requirement.io() == io)
-                .map(requirement -> new StressDisplay(requirement.stress(), requirement.minRpm(),
-                        requirement.rpm(), requirement.tags()))
-                .toList();
-    }
+    public OptionalDouble minimumTemperature() { return HeatDetails.minimumTemperature(recipe); }
+    public OptionalDouble outputHeat() { return HeatDetails.outputHeat(recipe); }
+    public List<StressDisplay> stressInputs() { return StressDetails.values(recipe, IOType.INPUT); }
+    public List<StressDisplay> stressOutputs() { return StressDetails.values(recipe, IOType.OUTPUT); }
 
     /** Stress metadata uses minimum input RPM or specified output RPM; no ingredient slots are allocated.
      * @author howxu <dev@howxu.cn>
@@ -235,19 +156,8 @@ public record MachineRecipeDisplay(
         }
     }
 
-    public List<AirDisplay> airInputs() { return airDisplays(IOType.INPUT); }
-
-    public List<AirDisplay> airOutputs() { return airDisplays(IOType.OUTPUT); }
-
-    private List<AirDisplay> airDisplays(IOType io) {
-        return recipe.runtimeRequirements().stream()
-                .filter(AirRequirement.class::isInstance)
-                .map(AirRequirement.class::cast)
-                .filter(requirement -> requirement.io() == io)
-                .map(requirement -> new AirDisplay(requirement.airPerTick(), requirement.minPressure(), requirement.tags(),
-                        io == IOType.INPUT ? requirement.consumeChance() : requirement.chance()))
-                .toList();
-    }
+    public List<AirDisplay> airInputs() { return AirDetails.values(recipe, IOType.INPUT); }
+    public List<AirDisplay> airOutputs() { return AirDetails.values(recipe, IOType.OUTPUT); }
 
     /** Air is the resource; minimum pressure is an input condition, including zero-rate inputs.
      * @author howxu <dev@howxu.cn>
@@ -314,10 +224,7 @@ public record MachineRecipeDisplay(
      */
     public List<JeiDisplayEntry> entries() {
         return recipe.runtimeRequirements().stream()
-                .filter(requirement -> !(requirement instanceof EnergyRequirement)
-                        && !(requirement instanceof SmartInterfaceRequirement)
-                        && !(requirement instanceof LevelRequirement)
-                        && !(requirement instanceof StageRequirement)
+                .filter(requirement -> requirement.displaysIngredientSlot()
                         && RecipeDetails.providers().stream().noneMatch(provider -> provider.handles(requirement)))
                 .map(requirement -> new RecipeIoEntry(
                         requirement.io() == RecipeModifier.IOType.INPUT
@@ -327,26 +234,6 @@ public record MachineRecipeDisplay(
                         .map(Stream::of)
                         .orElseGet(() -> Stream.of(JeiIngredientAdapterRegistry.textEntry(entry))))
                 .toList();
-    }
-
-    private static Optional<SmartInterfaceDisplay> smartInterfaceDisplay(SmartInterfaceRequirement requirement) {
-        Component displayType = Component.translatable("mmcr.smart_interface.type." + requirement.interfaceType());
-        String value = valueText(requirement.minValue(), requirement.maxValue());
-        boolean input = requirement.io() == RecipeModifier.IOType.INPUT;
-        Component tooltip = Component.translatable(input
-                ? "jei.mmcr.smart_interface.requirement.input"
-                : "jei.mmcr.smart_interface.requirement.output", displayType, value);
-        return Optional.of(new SmartInterfaceDisplay(displayType, value, input, tooltip));
-    }
-
-    private static String valueText(float minValue, float maxValue) {
-        String min = formatValue(minValue);
-        if (Float.compare(minValue, maxValue) == 0) return min;
-        return "[" + min + ", " + formatValue(maxValue) + "]";
-    }
-
-    private static String formatValue(float value) {
-        return Float.toString(value);
     }
 
     public record SmartInterfaceDisplay(Component type, String value, boolean input, Component tooltip) {

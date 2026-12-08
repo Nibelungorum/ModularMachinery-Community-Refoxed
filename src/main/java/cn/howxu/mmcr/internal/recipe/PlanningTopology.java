@@ -25,6 +25,7 @@ final class PlanningTopology {
     final List<MachineCapability> capabilities;
     private final Map<IOType, Map<ResourceLocation, BitSet>> fixed;
     private final BitSet dynamic;
+    private Map<Set<ResourceLocation>, List<MachineCapability>> outputRoutes;
     private InputRoutingFacet routing;
     private InputRoutingIndex index;
 
@@ -56,6 +57,14 @@ final class PlanningTopology {
 
     List<MachineCapability> matching(MachineRequirement requirement, IntPredicate allowed) {
         if (fixed == null) return RequirementPlanner.matchingCapabilities(requirement, capabilities, allowed);
+        if (fixedRoutes() && requirement.tags().isEmpty() && !requirement.io().isInput()) {
+            if (outputRoutes == null) outputRoutes = new HashMap<>();
+            return outputRoutes.computeIfAbsent(requirement.type().capabilityIds(), ignored -> collect(requirement, allowed));
+        }
+        return collect(requirement, allowed);
+    }
+
+    private List<MachineCapability> collect(MachineRequirement requirement, IntPredicate allowed) {
         var result = new ArrayList<MachineCapability>();
         visitMatching(requirement, allowed, i -> result.add(capabilities.get(i)));
         return List.copyOf(result);

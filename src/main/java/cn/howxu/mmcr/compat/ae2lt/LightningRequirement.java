@@ -8,9 +8,7 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementExecutionPolicy;
 import cn.howxu.mmcr.api.compat.ae2lt.LightningTier;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
-import cn.howxu.mmcr.api.compat.ae2lt.LightningViewFacet;
 import cn.howxu.mmcr.internal.recipe.ResourceSearch;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
 import net.minecraft.resources.ResourceLocation;
@@ -26,17 +24,11 @@ public record LightningRequirement(LightningTier tier, RecipeModifier.IOType io,
                                    long amount, float chance, List<String> tags) implements ResourceSearch {
     @Override public boolean searchAvailable() { return LightningBridge.get().available(); }
     @Override public Object predicateKey() { return tier; }
-    @Override public Set<AsyncResourceValue> accepted(Set<AsyncResourceValue> universe) { return Set.of(outputValue()); }
-    @Override public AsyncResourceValue outputValue() { return NativeAsyncResourceValues.lightning(tier); }
+    @Override public Set<AsyncResourceValue> accepted(Set<AsyncResourceValue> universe) { return Set.of(NativeAsyncResourceValues.lightning(tier)); }
     @Override public ResourceLocation failure(boolean valid, boolean missingPort) {
         return (io.isInput() ? LightningFailureReasons.INPUT_MISSING : LightningFailureReasons.OUTPUT_BLOCKED).id();
     }
     @Override public ResourceLocation overlapIdentity() { return tier.requirementId(); }
-    @Override public Limits limits(MachineCapability port, int slot) {
-        var view = port.facet(LightningViewFacet.class);
-        long capacity = io.isInput() ? 0L : view.map(facet -> facet.storage().capacity(slot, tier)).orElse(0L);
-        return new Limits(Long.MAX_VALUE, capacity, null);
-    }
 
     public LightningRequirement {
         Objects.requireNonNull(tier, "tier");

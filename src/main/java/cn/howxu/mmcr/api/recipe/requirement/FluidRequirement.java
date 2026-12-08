@@ -3,7 +3,19 @@ package cn.howxu.mmcr.api.recipe.requirement;
 import com.google.gson.JsonElement;
 import com.mojang.serialization.DynamicOps;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
+import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
+import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
+import cn.howxu.mmcr.internal.recipe.RecipeSearchInput;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.FluidRequirementSpec;
+import cn.howxu.mmcr.internal.recipe.RecipeSearchResources;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.neoforged.neoforge.fluids.crafting.SingleFluidIngredient;
+import net.neoforged.neoforge.fluids.crafting.TagFluidIngredient;
+import java.util.Set;
+import java.util.HashSet;
 
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.RecipeSyncCodec;
@@ -24,7 +36,43 @@ import java.util.Optional;
 /**
  * @author howxu <dev@howxu.cn>
  */
-public record FluidRequirement(RecipeModifier.IOType io, @Nullable FluidIngredient fluid, int amount, FluidStack stack, float chance, List<String> tags, float consumeChance) implements MachineRequirement {
+public record FluidRequirement(RecipeModifier.IOType io, @Nullable FluidIngredient fluid, int amount, FluidStack stack, float chance, List<String> tags, float consumeChance) implements RecipeSearchInput.Resource {
+    @Override public FluidRequirementSpec publicView() { return RequirementAdapters.view(this); }
+    @Override public Object portKey() { return TYPE; }
+    @Override public long searchAmount() { return io.isInput() ? amount : stack.getAmount(); }
+    @Override public Object predicateKey() { return fluid; }
+    @Override public boolean validResource() { return fluid != null; }
+    @Override public Set<AsyncResourceValue> matchingResources(RecipeSearchResources resources) {
+        if (fluid == null) return Set.of();
+        if (fluid.getClass() == SingleFluidIngredient.class) {
+            return Set.copyOf(resources.selected(type().id(), fluid, () -> {
+                var value = ((SingleFluidIngredient) fluid).fluid().value();
+                return fluid.test(new FluidStack(value, 1)) ? List.of(BuiltInRegistries.FLUID.getKey(value)) : List.of();
+            }));
+        }
+        if (fluid.getClass() == TagFluidIngredient.class) {
+            return Set.copyOf(resources.selected(type().id(), fluid, () -> {
+                var tag = ((TagFluidIngredient) fluid).tag();
+                return BuiltInRegistries.FLUID.getTag(tag).stream().flatMap(HolderSet::stream).map(Holder::value)
+                        .filter(value -> value.builtInRegistryHolder().is(tag)).map(BuiltInRegistries.FLUID::getKey).toList();
+            }));
+        }
+        Set<AsyncResourceValue> accepted = new HashSet<>();
+        for (var value : resources.all(type().id())) {
+            if (fluid.test(resources.decode(FluidStack.class, value, NativeAsyncResourceValues::fluid))) accepted.add(value);
+        }
+        return Set.copyOf(accepted);
+    }
+    @Override public boolean acceptsCommitInput(AsyncResourceValue value) {
+        if (fluid == null) return false;
+        FluidStack candidate;
+        try { candidate = NativeAsyncResourceValues.fluid(value); }
+        catch (IllegalArgumentException ignored) { return false; }
+        return fluid.test(candidate);
+    }
+    @Override public AsyncResourceValue commitOutput() { return stack.isEmpty() ? null : NativeAsyncResourceValues.fluid(stack); }
+    @Override public boolean validExecutionValue() { return io.isInput() ? fluid != null && amount >= 0 : !stack.isEmpty(); }
+
     private static final ResourceLocation TYPE_ID = ResourceLocation.fromNamespaceAndPath("minecraft", "fluid");
     public static final MapCodec<FluidRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
             Codec.STRING.fieldOf("type").forGetter(value -> TYPE_ID.toString()),

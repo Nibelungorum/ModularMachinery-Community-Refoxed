@@ -1,5 +1,9 @@
 package cn.howxu.mmcr.internal.tile;
 
+import cn.howxu.mmcr.api.recipe.MachineComponent;
+import cn.howxu.mmcr.api.recipe.MachineComponentTile;
+import cn.howxu.mmcr.internal.multiblock.ComponentClaimPolicy;
+
 import cn.howxu.mmcr.api.machine.SmartInterfaceType;
 import cn.howxu.mmcr.api.capability.CapabilityHost;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
@@ -37,7 +41,10 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public class SmartInterfaceBlockEntity extends LinkedAppearanceBlockEntity implements CapabilityHost {
+public class SmartInterfaceBlockEntity extends LinkedAppearanceBlockEntity implements CapabilityHost, MachineComponentTile {
+    @Override public MachineComponent provideComponent() { return null; }
+    @Override public ComponentClaimPolicy claimPolicy() { return ComponentClaimPolicy.SHARED_SERIALIZED; }
+
     private static final String MACHINE_ID_KEY = "machineId";
     private static final String VALUES_KEY = "values";
     private static final String CONTROLLERS_KEY = "controllers";

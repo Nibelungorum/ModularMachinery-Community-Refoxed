@@ -639,38 +639,8 @@ public final class LoadedMekanismBridge implements MekanismBridge {
         return port.supportsRadioactivity(radioactive);
     }
 
-    public static Object chemicalSearchOutput(LoadedChemicalRequirement requirement) {
-        ChemicalMatcher matcher = ChemicalMatcher.resolve(requirement.ingredient());
-        return matcher == null || matcher.exactHolder() == null ? null : new ChemicalStack(matcher.exactHolder(), 1L);
-    }
-
-    public static AsyncResourceValue chemicalSearchValue(Object resource) {
-        return resource instanceof ChemicalStack chemical && !chemical.isEmpty()
-                ? ChemicalSearchValues.chemical(chemical) : null;
-    }
-
-    /** Captured on the server thread; no tank, matcher or callback is retained in the search values.
-     * @author howxu <dev@howxu.cn>
-     */
-    public record ChemicalSearchPolicy(long inputLimit, long outputCapacity, boolean radioactiveRejected) { }
-
-    public static ChemicalSearchPolicy chemicalSearchPolicy(LoadedChemicalRequirement requirement, MachineCapability capability) {
-        ChemicalPort port = (ChemicalPort) capability;
-        IChemicalTank tank = port.chemicalTank();
-        if (requirement.io() == RecipeModifier.IOType.INPUT) {
-            return new ChemicalSearchPolicy(tank.extract(Long.MAX_VALUE, Action.SIMULATE,
-                    AutomationType.INTERNAL).getAmount(), 0L, false);
-        }
-        ChemicalMatcher matcher = ChemicalMatcher.resolve(requirement.ingredient());
-        if (matcher == null || matcher.exactHolder() == null) return new ChemicalSearchPolicy(0L, 0L, false);
-        ChemicalStack resource = new ChemicalStack(matcher.exactHolder(), 1L);
-        boolean attributes = tank.getAttributeValidator().process(resource);
-        long available = attributes && tank.isValid(resource)
-                ? Long.MAX_VALUE - tank.insert(resource.copyWithAmount(Long.MAX_VALUE), Action.SIMULATE,
-                AutomationType.INTERNAL).getAmount() : 0L;
-        return new ChemicalSearchPolicy(0L, available > 0L
-                ? RequirementHandlerSupport.saturatingAdd(tank.getStored(), available) : 0L,
-                !attributes && resource.isRadioactive());
+    public static long chemicalSearchInputLimit(ChemicalPort port) {
+        return port.chemicalTank().extract(Long.MAX_VALUE, Action.SIMULATE, AutomationType.INTERNAL).getAmount();
     }
 
     public static boolean acceptsHeatSearchPort(MachineCapability capability) {
@@ -757,6 +727,34 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                     (parallelism, reservations) -> planOperations(requirement, matcher, matchingPorts, parallelism,
                             consumed, expectation, reservations, direction, allowPartialOutput, false));
             return RequirementHandlerSupport.deferredPlan(context, maximum, operationFactory, reservationFactory);
+        }
+
+        @Override
+        public boolean hasFinishReceiver(LoadedChemicalRequirement requirement, List<MachineCapability> capabilities,
+                                         PlanningContext context) {
+            ChemicalMatcher matcher = ChemicalMatcher.resolve(requirement.ingredient());
+            if (matcher == null || matcher.exactHolder() == null) return true; // Let the handler report the invalid chemical.
+            var resource = new ChemicalStack(matcher.exactHolder(), 1L);
+            boolean radioactive = resource.isRadioactive();
+            var reservations = context.reservations();
+            for (var port : chemicalPorts(capabilities, IOType.OUTPUT)) {
+                if (!port.supportsRadioactivity(radioactive)) continue;
+                var handler = port.chemicalHandler();
+                if (handler instanceof ChemicalOutputAdmission admission) {
+                    if (admission.acceptsOutputType(resource)) return true;
+                    continue;
+                }
+                if (port instanceof ChemicalPort single && !single.chemicalTank().getAttributeValidator().process(resource)) continue;
+                var key = port.planningKey(resource);
+                for (int slot = 0; slot < handler.getChemicalTanks(); slot++) {
+                    if (!handler.isValid(slot, resource)) continue;
+                    var current = reservations.nativeKey(port.planningIdentity(), port.planningSlot(slot), port.storedKey(slot));
+                    long limit = handler.getChemicalTankCapacity(slot);
+                    if (handler instanceof NativeReservationAccess access) limit = access.finishSlotLimit(slot, access.resourceKey(resource), limit);
+                    if (NativeReservationAccess.acceptsFinishKey(current, key, limit)) return true;
+                }
+            }
+            return false;
         }
 
         @Override

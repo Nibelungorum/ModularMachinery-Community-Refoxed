@@ -8,7 +8,7 @@ import net.neoforged.neoforge.fluids.capability.IFluidHandler;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class LongFluidStorage implements IFluidHandler {
+public final class LongFluidStorage implements IFluidHandler, SlotAmounts {
     private final LongSlotStorage<FluidStack> storage;
 
     public LongFluidStorage(long capacity, Runnable onChange) {

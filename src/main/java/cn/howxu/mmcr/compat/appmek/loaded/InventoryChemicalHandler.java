@@ -99,6 +99,9 @@ public final class InventoryChemicalHandler implements IChemicalHandler, NativeR
         }
         returns.replaceProjection(MekanismKeyType.TYPE, projection);
     }
+    @Override public long finishSlotLimit(int tank, Object key, long visibleLimit) {
+        return PatternReturnInventory.finishSlotLimit(inventory, tank, (MekanismKey) key);
+    }
     @Override public long insertionBudget(Object key) {
         return inventory instanceof PatternReturnInventory returns ? returns.remainingCapacity((AEKey) key) : -1L;
     }

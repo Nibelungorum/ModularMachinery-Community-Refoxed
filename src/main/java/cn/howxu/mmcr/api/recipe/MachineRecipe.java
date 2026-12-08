@@ -3,7 +3,7 @@ package cn.howxu.mmcr.api.recipe;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.MMCR;
-import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
+import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
@@ -29,12 +29,11 @@ import net.minecraft.world.item.crafting.RecipeInput;
 import net.minecraft.world.item.crafting.RecipeSerializer;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.Level;
-import net.neoforged.neoforge.fluids.FluidStack;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.HashSet;
+import java.util.function.Function;
 import java.util.Set;
 import java.util.Objects;
 import java.util.LinkedHashSet;
@@ -131,7 +130,7 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
         this.tickTime = tickTime;
         this.requirements = MachineRequirement.copyList(requirements == null ? List.of() : requirements);
         this.inputRequirementCount = countInputs(this.requirements);
-        validateLevelRequirements(this.requirements);
+        validateDeclarations(this.requirements);
         this.outputs = MachineOutput.copyList(outputs == null ? List.of() : outputs);
         validateRecipe(runtimeRequirementSource());
         this.modifiers = modifiers == null ? Collections.emptyList() : List.copyOf(modifiers);
@@ -157,7 +156,7 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
         List<MachineOutput> copiedAdditionalOutputs = MachineOutput.copyList(additionalOutputs == null
                 ? List.of() : additionalOutputs);
         List<MachineOutput> newOutputs = copiedAdditionalOutputs.stream()
-                .filter(output -> recipe.outputs.stream().noneMatch(existing -> sameOutputResource(existing, output)))
+                .filter(output -> recipe.outputs.stream().noneMatch(existing -> existing.sameResource(output, () -> false)))
                 .toList();
         this.outputs = appendOutputs(recipe.outputs, newOutputs);
         List<MachineRequirement> newRequirements = new ArrayList<>(recipe.requirements);
@@ -255,57 +254,14 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
         List<MachineOutput> result = new ArrayList<>(first == null ? List.of() : first);
         if (second != null) {
             for (MachineOutput output : second) {
-                if (result.stream().noneMatch(existing -> sameOutput(existing, output))) result.add(output);
+                if (result.stream().noneMatch(existing -> existing.sameDeclaration(output))) result.add(output);
             }
         }
         return List.copyOf(result);
     }
 
-    private static boolean sameOutput(MachineOutput first, MachineOutput second) {
-        if (first instanceof MachineOutput.ItemOutput firstItem && second instanceof MachineOutput.ItemOutput secondItem) {
-            return firstItem.chance() == secondItem.chance() && MachineOutput.sameItemOutputResource(firstItem, secondItem);
-        }
-        if (first instanceof MachineOutput.FluidOutput(FluidStack stack1, float chance1) && second instanceof MachineOutput.FluidOutput(
-                FluidStack stack, float chance
-        )) {
-            return chance1 == chance
-                    && stack1.getAmount() == stack.getAmount()
-                    && FluidStack.isSameFluidSameComponents(stack1, stack);
-        }
-        return first.equals(second);
-    }
-
-    private static boolean sameOutputResource(MachineOutput first, MachineOutput second) {
-        if (first instanceof MachineOutput.ItemOutput firstItem && second instanceof MachineOutput.ItemOutput secondItem) {
-            return MachineOutput.sameItemOutputResource(firstItem, secondItem);
-        }
-        if (first instanceof MachineOutput.FluidOutput firstFluid && second instanceof MachineOutput.FluidOutput secondFluid) {
-            return firstFluid.stack().getAmount() == secondFluid.stack().getAmount()
-                    && FluidStack.isSameFluidSameComponents(firstFluid.stack(), secondFluid.stack());
-        }
-        return first.equals(second);
-    }
-
-    static void validateLevelRequirements(List<MachineRequirement> requirements) {
-        long levelRequirementCount = requirements.stream().filter(LevelRequirement.class::isInstance).count();
-        if (levelRequirementCount > 64) {
-            throw new IllegalArgumentException("A recipe may require at most 64 machine levels");
-        }
-        var typeIds = new HashSet<ResourceLocation>();
-        for (MachineRequirement requirement : requirements) {
-            if (!(requirement instanceof LevelRequirement levelRequirement)) continue;
-            if (!typeIds.add(levelRequirement.typeId())) {
-                throw new IllegalArgumentException("Duplicate machine level requirement type: " + levelRequirement.typeId());
-            }
-            var level = MachineLevelRegistry.getLevel(levelRequirement.levelId());
-            if (level == null) {
-                throw new IllegalArgumentException("Unknown machine level: " + levelRequirement.levelId());
-            }
-            if (!level.typeId().equals(levelRequirement.typeId())) {
-                throw new IllegalArgumentException("Machine level " + levelRequirement.levelId()
-                        + " does not belong to type " + levelRequirement.typeId());
-            }
-        }
+    static void validateDeclarations(List<MachineRequirement> requirements) {
+        validate(requirements, RequirementType::declarationValidator);
     }
 
     public ResourceLocation id() {
@@ -327,7 +283,7 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
     public List<MachineOutput> outputsWithoutDerivedRequirements() {
         return outputs.stream().filter(output -> requirements.stream()
                 .map(OutputRegistry::fromRequirement)
-                .noneMatch(requirementOutput -> requirementOutput != null && sameOutput(output, requirementOutput)))
+                .noneMatch(requirementOutput -> requirementOutput != null && output.sameDeclaration(requirementOutput)))
                 .toList();
     }
 
@@ -453,9 +409,14 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
     }
 
     public static void validateRecipe(List<MachineRequirement> requirements) {
+        validate(requirements, RequirementType::recipeValidator);
+    }
+
+    private static void validate(List<MachineRequirement> requirements,
+                                 Function<RequirementType<?>, Consumer<List<MachineRequirement>>> validation) {
         Set<Consumer<List<MachineRequirement>>> validators = new LinkedHashSet<>();
         for (var requirement : requirements) {
-            var validator = requirement.type().recipeValidator();
+            var validator = validation.apply(requirement.type());
             if (validator != null && validators.add(validator)) validator.accept(requirements);
         }
     }

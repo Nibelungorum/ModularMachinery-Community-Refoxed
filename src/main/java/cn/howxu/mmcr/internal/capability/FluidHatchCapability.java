@@ -46,7 +46,7 @@ import org.jetbrains.annotations.Nullable;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class FluidHatchCapability implements FixedPlanningRoute, MachineCapability, FluidHandlerFacet, TransferFacet,
+public final class FluidHatchCapability implements FixedPlanningRoute, FixedExecutionFacets, MachineCapability, FluidHandlerFacet, TransferFacet,
         OperationFacet, PresentationFacet, SyncFacet {
     private final IOPortBlockEntity port;
     private final IOType ioType;

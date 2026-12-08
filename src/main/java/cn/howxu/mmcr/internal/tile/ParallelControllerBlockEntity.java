@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.internal.tile;
 
+import cn.howxu.mmcr.api.port.MachineCapacityPort;
+
 import cn.howxu.mmcr.api.recipe.ParallelTier;
 import cn.howxu.mmcr.registry.ModBlockEntities;
 import net.minecraft.core.BlockPos;
@@ -11,7 +13,7 @@ import net.minecraft.world.level.block.state.BlockState;
 /**
  * @author howxu <dev@howxu.cn>
  */
-public class ParallelControllerBlockEntity extends LinkedAppearanceBlockEntity {
+public class ParallelControllerBlockEntity extends LinkedAppearanceBlockEntity implements MachineCapacityPort.Parallelism {
 
     private final ParallelTier tier;
     private int currentParallelism;

@@ -16,10 +16,8 @@ import cn.howxu.mmcr.api.capability.status.FailureReport;
 import cn.howxu.mmcr.api.capability.status.StatusSeverity;
 import cn.howxu.mmcr.api.machine.MachineRegistry;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
-import cn.howxu.mmcr.api.machine.level.MachineLevel;
-import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import net.minecraft.resources.ResourceLocation;
@@ -151,9 +149,9 @@ public final class RecipeSearchTask {
                 failureReport = failureReport.plus(moduleFailure, validity(moduleFailure));
                 continue;
             }
-            ExecutionStatus levelFailure = planningValues == null ? levelFailure(recipe) : null;
-            if (levelFailure != null) {
-                failureReport = failureReport.plus(levelFailure, 1.0F);
+            ExecutionStatus preflight = planningValues == null ? preflightFailure(recipe) : null;
+            if (preflight != null) {
+                failureReport = failureReport.plus(preflight, 1.0F);
                 continue;
             }
             for (RecipeEnergyPrefetchFacet facet : facets) {
@@ -218,21 +216,15 @@ public final class RecipeSearchTask {
         return new ExecutionStatus(failure.id(), failure.severity(), failure.source(), occurrence);
     }
 
-    private @Nullable ExecutionStatus levelFailure(MachineRecipe recipe) {
-        for (LevelRequirement requirement : recipe.levelRequirements()) {
-            MachineLevel required = MachineLevelRegistry.getLevel(requirement.levelId());
-            MachineLevel actual = snapshot.foundLevels().get(requirement.typeId());
-            if (required == null || actual == null || actual.priority() < required.priority()) {
-                Map<String, String> details = actual == null
-                        ? Map.of("level_type", requirement.typeId().toString(),
-                        "required_level", requirement.levelId().toString())
-                        : Map.of("level_type", requirement.typeId().toString(),
-                        "required_level", requirement.levelId().toString(),
-                        "actual_level", actual.id().toString());
-                FailureOccurrence occurrence = FailureOccurrence.at(BuiltinFailureReasons.LEVEL_INSUFFICIENT,
-                        MMCR.id("crafting_runtime"), FailurePhase.LEVEL_CHECK, recipe.id(), null, details);
-                return ExecutionStatus.blocked(MMCR.id("crafting_runtime"), MMCR.id("crafting_runtime"), occurrence);
-            }
+    private @Nullable ExecutionStatus preflightFailure(MachineRecipe recipe) {
+        for (var requirement : recipe.requirements()) {
+            if (!(requirement instanceof StructureCondition condition) || condition.preflightPhase() == null) continue;
+            var failure = condition.checkStructure(snapshot);
+            if (failure == null) continue;
+            var source = MMCR.id("crafting_runtime");
+            var occurrence = FailureOccurrence.at(failure, source, condition.preflightPhase(), recipe.id(), null,
+                    condition.failureDetails(snapshot));
+            return ExecutionStatus.blocked(source, source, occurrence);
         }
         return null;
     }

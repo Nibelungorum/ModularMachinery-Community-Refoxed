@@ -18,7 +18,8 @@ import java.util.ServiceLoader;
 public interface RecipeDetails {
     boolean handles(MachineRequirement requirement);
     int order();
-    void append(MachineRecipeDisplay display, List<Row> rows);
+    default void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {}
+    default void append(MachineRecipeDisplay display, List<Row> rows) {}
     default void index(IRecipeLayoutBuilder builder, MachineRecipeDisplay display) {}
 
     record Row(Component label, @Nullable ResourceLocation icon, List<Component> tooltip, @Nullable Renderer renderer) {

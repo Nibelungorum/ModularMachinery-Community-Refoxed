@@ -303,9 +303,7 @@ final class NativeRequirementPlanning {
                                                                    long remaining, boolean insert, boolean partial, long outputRequested) {
         long accepted = Math.max(0L, outputRequested - remaining);
         if (remaining > 0L && (!insert || !partial || accepted == 0L)) return new RequirementPlan.OperationPlan(List.of(),
-                RequirementHandlerSupport.blocked(requirement, context, insert ? BuiltinFailureReasons.MISSING_OUTPUT
-                        : requirement instanceof EnergyRequirement ? BuiltinFailureReasons.MISSING_ENERGY
-                        : BuiltinFailureReasons.MISSING_INPUT, Map.of("shortfall", Long.toString(remaining))),
+                RequirementHandlerSupport.blocked(requirement, context, requirement.shortageReason(), Map.of("shortfall", Long.toString(remaining))),
                 RequirementHandlerSupport.outputSimulation(outputRequested, accepted));
         return new RequirementPlan.OperationPlan(operations, null,
                 RequirementHandlerSupport.outputSimulation(outputRequested, accepted));
@@ -321,9 +319,7 @@ final class NativeRequirementPlanning {
                             details), RequirementHandlerSupport.outputSimulation(requested,
                             Math.min(requested, Math.max(0L, available))));
         }
-        return RequirementHandlerSupport.blockedPlan(requirement, context,
-                requirement instanceof EnergyRequirement ? BuiltinFailureReasons.MISSING_ENERGY
-                        : BuiltinFailureReasons.MISSING_INPUT, details);
+        return RequirementHandlerSupport.blockedPlan(requirement, context, requirement.shortageReason(), details);
     }
 
     private static long itemAvailable(IItemHandler handler, ItemRequirement requirement, ItemStack output, boolean insert,

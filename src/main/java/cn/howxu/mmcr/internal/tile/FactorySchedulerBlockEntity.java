@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.internal.tile;
 
+import cn.howxu.mmcr.api.port.MachineCapacityPort;
+
 import cn.howxu.mmcr.internal.storage.LongItemStorage;
 import cn.howxu.mmcr.registry.ModBlockEntities;
 import cn.howxu.mmcr.registry.ModItems;
@@ -15,7 +17,7 @@ import org.jetbrains.annotations.Nullable;
  *
  * @author howxu <dev@howxu.cn>
  */
-public class FactorySchedulerBlockEntity extends LinkedAppearanceBlockEntity {
+public class FactorySchedulerBlockEntity extends LinkedAppearanceBlockEntity implements MachineCapacityPort.Slots {
 
     private final LongItemStorage storage = new LongItemStorage(1, Long.MAX_VALUE,
             stack -> stack.is(ModItems.THREAD_DISPERSER.get()), this::onContentsChanged);
@@ -25,7 +27,8 @@ public class FactorySchedulerBlockEntity extends LinkedAppearanceBlockEntity {
         super(ModBlockEntities.BES.get("factory_controller").get(), pos, state);
     }
 
-    void bindOwner(@Nullable MachineControllerBlockEntity owner) {
+    @Override
+    public void bindOwner(@Nullable MachineControllerBlockEntity owner) {
         this.owner = owner;
     }
 

@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.compat.botania;
 
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.ManaRequirementSpec;
+
 import cn.howxu.mmcr.api.recipe.RecipeSemantics;
 
 import cn.howxu.mmcr.api.recipe.requirement.ScalarRecipeRule;
@@ -29,6 +32,7 @@ import java.util.Objects;
  */
 public record ManaRequirement(RecipeModifier.IOType io, long amount, float chance, float consumeChance,
                               List<String> tags) implements MachineRequirement {
+    @Override public ManaRequirementSpec publicView() { return RequirementAdapters.view(this); }
     public static final MapCodec<ManaRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
             Codec.STRING.fieldOf("type").forGetter(ignored -> BotaniaManaIds.MANA.toString()),
             RecipeModifier.IO_TYPE_CODEC.optionalFieldOf("io", RecipeModifier.IOType.INPUT)
@@ -50,6 +54,11 @@ public record ManaRequirement(RecipeModifier.IOType io, long amount, float chanc
         public RequirementPlan plan(ManaRequirement value, List<MachineCapability> capabilities,
                                     PlanningContext context) {
             return delegate.plan(value, capabilities, context);
+        }
+
+        @Override
+        public boolean hasFinishReceiver(ManaRequirement value, List<MachineCapability> ports, PlanningContext context) {
+            return delegate.hasFinishReceiver(value, ports, context);
         }
 
         @Override

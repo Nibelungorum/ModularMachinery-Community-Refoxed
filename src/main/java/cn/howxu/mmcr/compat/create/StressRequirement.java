@@ -4,6 +4,9 @@ import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
 
 import cn.howxu.mmcr.internal.recipe.ConditionCapture;
 import cn.howxu.mmcr.api.capability.MachineCapability;
+import cn.howxu.mmcr.api.capability.plan.LaneReservations;
+import cn.howxu.mmcr.api.capability.status.FailureReason;
+import cn.howxu.mmcr.api.recipe.requirement.WatchedCondition;
 import cn.howxu.mmcr.compat.create.loaded.StressPortCapability;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Rule;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Kind;
@@ -16,7 +19,8 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementExecutionPolicy;
 
 import cn.howxu.mmcr.api.recipe.RecipeSyncCodec;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.StressRequirementSpec;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
@@ -29,7 +33,12 @@ import java.util.Optional;
  * @author howxu <dev@howxu.cn>
  */
 public record StressRequirement(RecipeModifier.IOType io, double stress, double minRpm, double rpm,
-                                List<String> tags) implements MachineRequirement, ConditionCapture {
+                                List<String> tags) implements ConditionCapture, WatchedCondition {
+    @Override public StressRequirementSpec publicView() { return RequirementAdapters.view(this); }
+    @Override public void watch(LaneReservations owner, Runnable changed) {
+        owner.holding(StressSession.class, StressSession::new).whenConditionChanges(changed);
+    }
+    @Override public boolean retainsInputOn(FailureReason reason) { return CreateFailureReasons.isPowerFailure(reason); }
     @Override public boolean searchAvailable() { return CreateBridge.get().available(); }
     @Override public boolean supportsPort(MachineCapability port, AsyncCapabilitySnapshot value) { return port instanceof StressPortCapability; }
 

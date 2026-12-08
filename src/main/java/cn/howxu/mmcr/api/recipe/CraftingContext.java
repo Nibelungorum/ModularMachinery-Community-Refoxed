@@ -3,9 +3,7 @@ package cn.howxu.mmcr.api.recipe;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilityPlanner;
-import cn.howxu.mmcr.api.capability.async.AsyncCapabilityRequest;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
-import cn.howxu.mmcr.api.capability.async.AsyncResourceAction;
 import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
 import cn.howxu.mmcr.api.capability.facet.AsyncPlanningFacet;
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
@@ -17,28 +15,19 @@ import cn.howxu.mmcr.api.capability.plan.PlanningContext;
 import cn.howxu.mmcr.api.capability.plan.PlanningReservations;
 import cn.howxu.mmcr.api.capability.plan.PlanningResult;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
-import cn.howxu.mmcr.internal.recipe.ResourceSearch;
-import cn.howxu.mmcr.internal.recipe.ConditionCapture;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeEnergyRate;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
-import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
-import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
-import cn.howxu.mmcr.internal.capability.BuiltinCapabilityDefinitions;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
-import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
+import cn.howxu.mmcr.internal.recipe.RecipeSearchInput;
 import cn.howxu.mmcr.internal.runtime.EnergyPrefetchLedger;
 import cn.howxu.mmcr.util.IOType;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.core.BlockPos;
 import org.jetbrains.annotations.Nullable;
-import net.minecraft.world.item.ItemStack;
-import net.neoforged.neoforge.fluids.FluidStack;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -185,14 +174,13 @@ public final class CraftingContext {
 
     private static Predicate<MachineCapability> asyncCaptureFilter(List<MachineCapability> ports,
                                                                    @Nullable Set<ResourceLocation> families) {
-        boolean chemicalFallback = (families == null || families.contains(MekanismRecipeTypes.CHEMICAL))
-                && ProgramStartCapture.chemicalFallback(ports);
-        boolean energyFallback = (families == null || families.contains(BuiltinCapabilityDefinitions.ENERGY_TYPE.id()))
-                && ports.stream().anyMatch(port -> port.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE)
-                        && port.facet(AsyncPlanningFacet.class).isEmpty());
-        return port -> (families == null || families.contains(port.type().id()))
-                && !(chemicalFallback && port.type().id().equals(MekanismRecipeTypes.CHEMICAL))
-                && !(energyFallback && port.type().equals(BuiltinCapabilityDefinitions.ENERGY_TYPE));
+        // A partial snapshot of a family cannot stand in for all of its live providers.
+        Set<ResourceLocation> incomplete = new HashSet<>();
+        for (var port : ports) {
+            var id = port.type().id();
+            if ((families == null || families.contains(id)) && port.facet(AsyncPlanningFacet.class).isEmpty()) incomplete.add(id);
+        }
+        return port -> (families == null || families.contains(port.type().id())) && !incomplete.contains(port.type().id());
     }
 
     public static AsyncRequirementPlanner.PreparedPlan prepareAsyncPlan(List<MachineRequirement> requirements,
@@ -255,10 +243,7 @@ public final class CraftingContext {
         List<OutputPolicy> policies = new ArrayList<>(requirements.size());
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
-            boolean probabilisticOutput = requirement.io() == RecipeModifier.IOType.OUTPUT
-                    && (requirement instanceof ItemRequirement item && item.chance() != 1F
-                    || requirement instanceof FluidRequirement fluid && fluid.chance() != 1F);
-            AsyncRequirementPlanner.Requirement description = probabilisticOutput || !requirement.tags().isEmpty() ? null
+            AsyncRequirementPlanner.Requirement description = !requirement.tags().isEmpty() ? null
                     : prepareAsyncRequirement(index, requirement, parallelism, resources);
             if (description == null) fallback.add(index);
             else prepared.add(description);
@@ -349,7 +334,7 @@ public final class CraftingContext {
         List<Integer> indexes = new ArrayList<>();
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
-            if (requirement instanceof EnergyRequirement && requirement.io() == RecipeModifier.IOType.INPUT) continue;
+            if (RecipeEnergyRate.isInput(requirement)) continue;
             selected.add(requirement);
             indexes.add(index);
         }
@@ -457,87 +442,8 @@ public final class CraftingContext {
                                                                                 MachineRequirement requirement,
                                                                                 long parallelism,
                                                                                 CapturedResources resources) {
-        if (requirement instanceof ItemRequirement item) {
-            if (item.io() == RecipeModifier.IOType.OUTPUT && item.chance() != 1F) return null;
-            long amount = item.io() == RecipeModifier.IOType.INPUT
-                    ? scaled(item.count(), parallelism) : scaled(item.stack(null).getCount(), parallelism);
-            if (amount <= 0L || (item.io() == RecipeModifier.IOType.INPUT
-                    && (item.item() == null || item.consumeChance() < 1F))) return null;
-            List<AsyncCapabilityRequest> requests = new ArrayList<>();
-            if (item.io() == RecipeModifier.IOType.INPUT) {
-                for (AsyncResourceValue value : resources.inputs(item.type().id())) {
-                    ItemStack resource;
-                    try {
-                        resource = NativeAsyncResourceValues.item(value);
-                    } catch (IllegalArgumentException exception) {
-                        continue;
-                    }
-                    ItemStack stack = resource.copyWithCount(1);
-                    if (item.item().test(stack) && item.components().matches(stack)) {
-                        requests.add(resourceRequest(item.type().id(), parallelism, value, amount, false));
-                    }
-                }
-            } else if (!item.stack(null).isEmpty()) {
-                requests.add(resourceRequest(item.type().id(), parallelism,
-                        NativeAsyncResourceValues.item(item.stack(null)), amount, true));
-            }
-            return requests.isEmpty() ? null : new AsyncRequirementPlanner.Requirement(index, amount,
-                    IOType.valueOf(item.io().name()), requests);
-        }
-        if (requirement instanceof FluidRequirement fluid) {
-            if (fluid.io() == RecipeModifier.IOType.OUTPUT && fluid.chance() != 1F) return null;
-            long amount = fluid.io() == RecipeModifier.IOType.INPUT
-                    ? scaled(fluid.amount(), parallelism) : scaled(fluid.stack().getAmount(), parallelism);
-            if (amount <= 0L || (fluid.io() == RecipeModifier.IOType.INPUT
-                    && (fluid.fluid() == null || fluid.consumeChance() < 1F))) return null;
-            List<AsyncCapabilityRequest> requests = new ArrayList<>();
-            if (fluid.io() == RecipeModifier.IOType.INPUT) {
-                for (AsyncResourceValue value : resources.inputs(fluid.type().id())) {
-                    FluidStack resource;
-                    try {
-                        resource = NativeAsyncResourceValues.fluid(value);
-                    } catch (IllegalArgumentException exception) {
-                        continue;
-                    }
-                    if (fluid.fluid().test(resource.copyWithAmount(1))) {
-                        requests.add(resourceRequest(fluid.type().id(), parallelism, value, amount, false));
-                    }
-                }
-            } else if (!fluid.stack().isEmpty()) {
-                requests.add(resourceRequest(fluid.type().id(), parallelism,
-                        NativeAsyncResourceValues.fluid(fluid.stack()), amount, true));
-            }
-            return requests.isEmpty() ? null : new AsyncRequirementPlanner.Requirement(index, amount,
-                    IOType.valueOf(fluid.io().name()), requests);
-        }
-        if (requirement instanceof ResourceSearch keyed) {
-            var id = keyed.exactCommitInput();
-            if (!requirement.io().isInput() || id == null || keyed.consumptionProbability() != 1F) return null;
-            long amount = scaled(keyed.amount(), parallelism);
-            if (amount <= 0L) return null;
-            List<AsyncCapabilityRequest> requests = new ArrayList<>();
-            for (AsyncResourceValue value : resources.inputs(requirement.type().id())) {
-                if (id.equals(value.resourceId())) requests.add(resourceRequest(requirement.type().id(), parallelism, value, amount, false));
-            }
-            return requests.isEmpty() ? null : new AsyncRequirementPlanner.Requirement(index, amount, IOType.INPUT, requests);
-        }
-        var scalar = requirement.scalarRule();
-        if (scalar != null) {
-            boolean input = requirement.io().isInput();
-            if (!scalar.supportsCommit() || scalar.amount() <= 0 || (input ? scalar.consumeChance() : scalar.outputChance()) != 1F)
-                return null;
-            long amount = scaled(scalar.amount(), parallelism);
-            return new AsyncRequirementPlanner.Requirement(index, amount, IOType.valueOf(requirement.io().name()),
-                    List.of(new AsyncCapabilityRequest.Scalar(scalar.capability(), parallelism, amount, !input)));
-        }
-        return requirement instanceof ConditionCapture condition ? condition.commitRequest(index, parallelism) : null;
-    }
-
-    private static AsyncCapabilityRequest.Resource resourceRequest(ResourceLocation capabilityId,
-                                                                    long parallelism, AsyncResourceValue resource,
-                                                                    long amount, boolean insert) {
-        return new AsyncCapabilityRequest.Resource(capabilityId, parallelism,
-                List.of(new AsyncResourceAction(resource, amount, insert)));
+        var descriptor = RecipeSearchInput.forRequirement(requirement);
+        return descriptor == null ? null : descriptor.prepareCommit(index, requirement, parallelism, resources::inputs);
     }
 
     /** Ordered resource identities from one immutable capture; never retained between batches.
@@ -561,11 +467,6 @@ public final class CraftingContext {
             }
             return inputs.getOrDefault(id, Set.of());
         }
-    }
-
-    private static long scaled(long amount, long parallelism) {
-        if (amount <= 0L) return 0L;
-        return amount > Long.MAX_VALUE / parallelism ? Long.MAX_VALUE : amount * parallelism;
     }
 
     private PlanningResult plan(List<MachineRequirement> source, long parallelism, RecipeModifier.IOType direction,

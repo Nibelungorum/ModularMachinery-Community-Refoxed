@@ -18,6 +18,8 @@ import cn.howxu.mmcr.compat.mekanism.MekanismModifiers;
 import cn.howxu.mmcr.api.recipe.RecipeSyncCodec;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
+import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.internal.recipe.ResourceSearch;
 import java.util.Set;
@@ -50,8 +52,8 @@ public record LoadedChemicalRequirement(RecipeModifier.IOType io, ChemicalIngred
     @Override public Set<AsyncResourceValue> accepted(Set<AsyncResourceValue> universe) {
         return LoadedMekanismBridge.matchingChemicalSearchResources(this, universe);
     }
-    @Override public AsyncResourceValue outputValue() {
-        return LoadedMekanismBridge.chemicalSearchValue(LoadedMekanismBridge.chemicalSearchOutput(this));
+    @Override public boolean supportsSnapshot(MachineRequirement requirement, MachineCapability port, AsyncCapabilitySnapshot snapshot) {
+        return port instanceof LoadedMekanismBridge.ChemicalPort && ResourceSearch.super.supportsSnapshot(requirement, port, snapshot);
     }
     @Override public ResourceLocation exactCommitInput() {
         return ingredient.kind() == ChemicalIngredient.Kind.CHEMICAL ? ingredient.id() : null;
@@ -62,10 +64,8 @@ public record LoadedChemicalRequirement(RecipeModifier.IOType io, ChemicalIngred
         return (io.isInput() ? MekanismFailureReasons.CHEMICAL_INPUT_MISSING : MekanismFailureReasons.CHEMICAL_OUTPUT_BLOCKED).id();
     }
     @Override public ResourceLocation missingScopeReason() { return io.isInput() ? BuiltinFailureReasons.MISSING_INPUT.id() : null; }
-    @Override public Limits limits(MachineCapability port, int slot) {
-        var policy = LoadedMekanismBridge.chemicalSearchPolicy(this, port);
-        return new Limits(policy.inputLimit(), policy.outputCapacity(),
-                policy.radioactiveRejected() ? MekanismFailureReasons.CHEMICAL_RADIOACTIVITY_REJECTED.id() : null);
+    @Override public long inputLimit(MachineCapability port, int slot) {
+        return LoadedMekanismBridge.chemicalSearchInputLimit((LoadedMekanismBridge.ChemicalPort) port);
     }
 
     private static final RequirementHandler<LoadedChemicalRequirement> UNAVAILABLE =
@@ -77,6 +77,11 @@ public record LoadedChemicalRequirement(RecipeModifier.IOType io, ChemicalIngred
         public RequirementPlan plan(LoadedChemicalRequirement requirement, List<MachineCapability> capabilities,
                                     PlanningContext context) {
             return delegate.plan(requirement, capabilities, context);
+        }
+
+        @Override
+        public boolean hasFinishReceiver(LoadedChemicalRequirement requirement, List<MachineCapability> ports, PlanningContext context) {
+            return delegate.hasFinishReceiver(requirement, ports, context);
         }
 
         @Override

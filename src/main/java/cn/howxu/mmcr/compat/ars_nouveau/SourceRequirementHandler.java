@@ -80,6 +80,11 @@ public final class SourceRequirementHandler implements RequirementHandler<Source
     }
 
     @Override
+    public boolean hasFinishReceiver(SourceRequirement requirement, List<MachineCapability> ports, PlanningContext context) {
+        return ports.stream().anyMatch(port -> port.facet(SourceViewFacet.class).isPresent());
+    }
+
+    @Override
     public List<ResourceWakeup> resourceWakeups(SourceRequirement requirement) {
         boolean output = requirement.io() == RecipeModifier.IOType.OUTPUT;
         return List.of(new ResourceWakeup(Set.of((output ? SourceFailureReasons.OUTPUT_BLOCKED

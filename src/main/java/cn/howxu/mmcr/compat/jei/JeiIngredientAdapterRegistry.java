@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.compat.jei;
 
+import cn.howxu.mmcr.api.recipe.MachineOutput;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.compat.ars_nouveau.client.SourceJeiAdapter;
@@ -77,6 +79,19 @@ public final class JeiIngredientAdapterRegistry {
     }
 
     private static final class ItemAdapter implements JeiIngredientAdapter {
+        @Override public void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {
+            if (!(requirement instanceof ItemRequirement item)) return;
+            if (item.io().isInput()) {
+                var stacks = safeItems(item.item()).map(stack -> new ItemStack(stack.getItem(), item.count())).toList();
+                parts.itemInputs.add(new MachineRecipeDisplay.ItemInputDisplay(item.item(), stacks, item.count(),
+                        item.consumeChance(), item.components(), parts.componentOps));
+            } else {
+                var stack = item.stack(parts.componentOps);
+                parts.itemOutputs.add(new MachineRecipeDisplay.ItemOutputDisplay(stack, item.chance()));
+                parts.outputs.add(new MachineOutput.ItemOutput(stack, item.chance()));
+            }
+        }
+
         @Override
         public ResourceLocation typeId() {
             return ItemRequirement.TYPE.id();
@@ -114,6 +129,17 @@ public final class JeiIngredientAdapterRegistry {
     }
 
     private static final class FluidAdapter implements JeiIngredientAdapter {
+        @Override public void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {
+            if (!(requirement instanceof FluidRequirement fluid)) return;
+            if (fluid.io().isInput()) {
+                parts.fluidInputs.add(new MachineRecipeDisplay.FluidInputDisplay(fluid.fluid(), fluid.amount(), fluid.consumeChance()));
+            } else {
+                var stack = fluid.stack().copy();
+                parts.fluidOutputs.add(new MachineRecipeDisplay.FluidOutputDisplay(stack, fluid.chance()));
+                parts.outputs.add(new MachineOutput.FluidOutput(stack, fluid.chance()));
+            }
+        }
+
         @Override
         public ResourceLocation typeId() {
             return FluidRequirement.TYPE.id();

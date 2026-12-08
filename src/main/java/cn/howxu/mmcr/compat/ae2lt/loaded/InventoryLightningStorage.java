@@ -7,6 +7,7 @@ import cn.howxu.mmcr.api.capability.plan.PlanningReservations;
 import cn.howxu.mmcr.api.compat.ae2lt.LightningTier;
 import cn.howxu.mmcr.compat.ae2lt.LightningStorage;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.storage.PatternReturnInventory;
+import cn.howxu.mmcr.internal.capability.NativeReservationAccess;
 import java.util.Objects;
 
 /** Lightning projection retaining the physical inventory's slot addresses, including foreign keys.
@@ -28,6 +29,15 @@ public class InventoryLightningStorage implements LightningStorage {
     }
     @Override public long extract(int slot, LightningTier tier, long amount, boolean simulate) {
         return inventory.extract(slot, key(tier), amount, simulate ? Actionable.SIMULATE : Actionable.MODULATE);
+    }
+    @Override public boolean hasFinishReceiver(LightningTier tier, PlanningReservations reservations) {
+        AEKey key = key(tier);
+        for (int slot = 0; slot < size(); slot++) {
+            if (!inventory.isAllowedIn(slot, key)) continue;
+            Object current = reservations.nativeKey(inventory, slot, storedKey(slot));
+            if (NativeReservationAccess.acceptsFinishKey(current, key, PatternReturnInventory.finishSlotLimit(inventory, slot, key))) return true;
+        }
+        return false;
     }
     @Override public long reserveOutput(LightningTier tier, long amount, PlanningReservations reservations) {
         AEKey key = key(tier);

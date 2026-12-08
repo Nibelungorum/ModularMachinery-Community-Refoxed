@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.compat.mekanism.loaded;
 
 import cn.howxu.mmcr.internal.recipe.ConditionCapture;
+import cn.howxu.mmcr.api.recipe.RecipeHeatRate;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilityRequest;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Rule;
@@ -23,7 +24,6 @@ import cn.howxu.mmcr.api.compat.mekanism.MekanismFailureReasons;
 import cn.howxu.mmcr.compat.mekanism.MekanismModifiers;
 import cn.howxu.mmcr.api.recipe.RecipeSyncCodec;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler.ResourceWakeup;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
@@ -43,7 +43,8 @@ import java.util.Objects;
  * @author howxu <dev@howxu.cn>
  */
 public record LoadedHeatRequirement(RecipeModifier.IOType io, HeatRequirement heat, List<String> tags)
-        implements MachineRequirement, ConditionCapture {
+        implements ConditionCapture, RecipeHeatRate {
+    @Override public double heatPerTick() { return heat.value(); }
     @Override public AsyncRequirementPlanner.Requirement commitRequest(int index, long parallelism) {
         boolean minimumTemperature = heat.kind() == HeatRequirement.Kind.MINIMUM_TEMPERATURE;
         double value = minimumTemperature ? heat.value() : saturatingHeatMultiply(heat.value(), parallelism);

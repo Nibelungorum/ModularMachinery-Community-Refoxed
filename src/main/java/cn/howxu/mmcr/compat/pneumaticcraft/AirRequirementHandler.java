@@ -130,9 +130,12 @@ public final class AirRequirementHandler implements RequirementHandler<AirRequir
     }
 
     @Override
+    public boolean supportsInputDebit(AirRequirement value) { return value.io().isInput() && value.consumeChance() == 1F; }
+
+    @Override
     public RequirementPlan.OperationPlan planFixed(AirRequirement requirement, List<MachineCapability> ports,
                                                    PlanningContext context) {
-        if (!requirement.io().isInput() || requirement.consumeChance() != 1F) return null;
+        if (!supportsInputDebit(requirement)) return null;
         if (!PneumaticCraftBridge.get().available()) return new RequirementPlan.OperationPlan(List.of(),
                 RequirementHandlerSupport.blocked(requirement, context, AirFailureReasons.UNAVAILABLE));
         var facets = matchingFacets(requirement, ports);

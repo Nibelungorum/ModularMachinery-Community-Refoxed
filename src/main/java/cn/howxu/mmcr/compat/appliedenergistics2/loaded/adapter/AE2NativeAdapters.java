@@ -291,6 +291,9 @@ public final class AE2NativeAdapters {
             return insert ? inventory.insert(slot, key, amount, mode(simulate))
                     : inventory.extract(slot, key, amount, mode(simulate));
         }
+        @Override public long finishSlotLimit(int slot, Object key, long visibleLimit) {
+            return PatternReturnInventory.finishSlotLimit(inventory, slot, (AEItemKey) key);
+        }
         @Override public boolean supportsLargeStacks() { return inventory instanceof PatternReturnInventory; }
         @Override public boolean requiresServerOutputPlanning() { return inventory instanceof PatternReturnInventory; }
 
@@ -379,6 +382,9 @@ public final class AE2NativeAdapters {
         @Override public long storedAmount(int slot) { return inventory.getAmount(slot); }
         @Override public long insertionBudget(Object key) {
             return inventory instanceof PatternReturnInventory returns ? returns.remainingCapacity((AEKey) key) : -1L;
+        }
+        @Override public long finishSlotLimit(int slot, Object key, long visibleLimit) {
+            return PatternReturnInventory.finishSlotLimit(inventory, slot, (AEFluidKey) key);
         }
         @Override public boolean requiresServerOutputPlanning() { return inventory instanceof PatternReturnInventory; }
         @Override public long transfer(int slot, Object resource, long amount, boolean insert, boolean simulate) {
@@ -486,6 +492,7 @@ public final class AE2NativeAdapters {
         }
 
         @Override public int getSlots() { return keys().size(); }
+        @Override public long finishSlotLimit(int slot, Object key, long visibleLimit) { return -1L; }
 
         @Override public Object reservationIdentity() { return storage.get(); }
         @Override public Object reservationSlot(int slot) { return key(slot); }
@@ -567,6 +574,7 @@ public final class AE2NativeAdapters {
         }
 
         @Override public int getTanks() { return keys().size(); }
+        @Override public long finishSlotLimit(int tank, Object key, long visibleLimit) { return -1L; }
 
         @Override public Object reservationIdentity() { return storage.get(); }
         @Override public Object reservationSlot(int tank) { return key(tank); }
@@ -659,6 +667,9 @@ public final class AE2NativeAdapters {
 
         @Override public int getSlots() { return local.getSlots(); }
         @Override public boolean requiresServerOutputPlanning() { return true; }
+        @Override public boolean hasWholeOutputReceiver(Object resource, PlanningReservations reservations) {
+            return resource instanceof ItemStack stack && !stack.isEmpty();
+        }
         @Override public long outputAvailable(Object resource, PlanningReservations reservations) {
             return admission.available(AEItemKey.of((ItemStack) resource), reservations);
         }
@@ -724,6 +735,9 @@ public final class AE2NativeAdapters {
 
         @Override public int getTanks() { return local.getTanks(); }
         @Override public boolean requiresServerOutputPlanning() { return true; }
+        @Override public boolean hasWholeOutputReceiver(Object resource, PlanningReservations reservations) {
+            return resource instanceof FluidStack stack && !stack.isEmpty();
+        }
         @Override public long outputAvailable(Object resource, PlanningReservations reservations) {
             return admission.available(AEFluidKey.of((FluidStack) resource), reservations);
         }

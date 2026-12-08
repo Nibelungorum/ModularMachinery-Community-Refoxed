@@ -1,7 +1,7 @@
 package cn.howxu.mmcr.internal.runtime;
 
 import cn.howxu.mmcr.api.capability.facet.RecipeEnergyPrefetchFacet;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeEnergyRate;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.util.SaturatingLong;
 import java.util.ArrayList;
@@ -24,7 +24,7 @@ public final class EnergyPrefetchLedger {
                                       List<RecipeEnergyPrefetchFacet> facets) {
         var planned = new HashMap<String, Long>();
         for (var requirement : requirements) {
-            if (!(requirement instanceof EnergyRequirement energy) || !energy.io().isInput()) continue;
+            if (!(requirement instanceof RecipeEnergyRate energy) || !energy.io().isInput()) continue;
             if (planned.isEmpty()) {
                 for (var facet : facets) {
                     String key = facet.reservationKey();
@@ -54,7 +54,7 @@ public final class EnergyPrefetchLedger {
             long total = 0;
             boolean checkedKeys = false;
             for (int index = 0; index < requirements.size() && !facets.isEmpty(); index++) {
-                if (!(requirements.get(index) instanceof EnergyRequirement energy) || !energy.io().isInput()) continue;
+                if (!(requirements.get(index) instanceof RecipeEnergyRate energy) || !energy.io().isInput()) continue;
                 if (!checkedKeys) {
                     var keys = new HashSet<String>();
                     for (var facet : facets) {

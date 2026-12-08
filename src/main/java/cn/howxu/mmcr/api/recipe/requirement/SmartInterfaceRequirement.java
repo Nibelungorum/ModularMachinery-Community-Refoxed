@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.SmartInterfaceRequirementSpec;
+
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.MMCR;
@@ -14,6 +17,7 @@ import net.minecraft.resources.ResourceLocation;
  */
 public record SmartInterfaceRequirement(RecipeModifier.IOType io, String interfaceType, float minValue, float maxValue)
         implements MachineRequirement {
+    @Override public SmartInterfaceRequirementSpec publicView() { return RequirementAdapters.view(this); }
     private static final ResourceLocation TYPE_ID = MMCR.id("smart_interface");
     public static final MapCodec<SmartInterfaceRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
             Codec.STRING.fieldOf("type").forGetter(value -> TYPE_ID.toString()),

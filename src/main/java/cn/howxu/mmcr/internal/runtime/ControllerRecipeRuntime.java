@@ -295,7 +295,7 @@ public final class ControllerRecipeRuntime {
             blocked.remove(this);
             setWorking(true);
             boolean timer = !lane.finishPending() && lane.timerOnly();
-            if (timer) lane.startClock(now, this::stressChanged);
+            if (timer) lane.startClock(now, this::conditionChanged);
             schedule(timer ? now + (lane.totalTick() - lane.tickCount()) + 1 : now + 1);
         }
 
@@ -314,7 +314,7 @@ public final class ControllerRecipeRuntime {
 
         void freezeClock(long now) { lane.stopClock(now); }
 
-        void stressChanged() {
+        void conditionChanged() {
             if (!current() || controller.isRedstonePaused() || !controller.recipeExecutionEligible(level)) return;
             // The port signals only a crossing for a contribution owned by this process.
             if (blocked.contains(this)) {
@@ -322,7 +322,7 @@ public final class ControllerRecipeRuntime {
             } else if (!paying && !lane.finishPending()) {
                 freezeClock(level.getGameTime() - 1);
                 cancelDeadline();
-                if (!lane.refreshStressCondition()) {
+                if (!lane.refreshWatchedConditions()) {
                     waitForChange();
                     controller.syncRecipeRuntimeFailure(lane);
                 } else arm(level.getGameTime());
@@ -357,7 +357,7 @@ public final class ControllerRecipeRuntime {
                 else afterAttempt();
             } else if (lane.timerOnly()) {
                 // A stopped clock resumes only after its network contribution is actually valid again.
-                lane.refreshStressCondition();
+                lane.refreshWatchedConditions();
                 afterAttempt();
             } else lane.processTick(this::afterAttempt);
         }

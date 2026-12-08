@@ -115,6 +115,15 @@ public final class LightningRequirementHandler implements RequirementHandler<Lig
         return new RequirementPlan.OperationPlan(List.copyOf(operations), null, simulation);
     }
 
+    @Override public boolean hasFinishReceiver(LightningRequirement requirement, List<MachineCapability> ports, PlanningContext context) {
+        if (!LightningBridge.get().available()) return RequirementHandler.super.hasFinishReceiver(requirement, ports, context);
+        for (var port : ports) {
+            var storage = storage(port);
+            if (storage != null && storage.hasFinishReceiver(requirement.tier(), context.reservations())) return true;
+        }
+        return false;
+    }
+
     private static LightningStorage storage(MachineCapability capability) {
         return capability.facet(LightningViewFacet.class).map(LightningViewFacet::storage).orElse(null);
     }

@@ -9,7 +9,7 @@ import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineRecipeDefinition;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.registration.ApiRegistrationException;
 import com.mojang.serialization.JsonOps;
@@ -44,10 +44,9 @@ public final class MachineRecipeConverter {
                     + " refers to unknown machine modifier " + id);
             return MachineModifier.recipeModifiers(modifier.modifiers());
         }).flatMap(List::stream).toList();
-        requirements.stream().filter(LevelRequirement.class::isInstance).map(LevelRequirement.class::cast).forEach(level -> {
-            if (!levels.containsKey(level.levelId())) throw new ApiRegistrationException("Recipe " + definition.id()
-                    + " refers to unknown machine level " + level.levelId());
-        });
+        for (var requirement : requirements) {
+            if (requirement instanceof StructureCondition condition) condition.validateReferences(definition.id(), levels);
+        }
         return MachineRecipe.fromCanonical(definition.id(), definition.recipePoolId(), definition.tickTime(), requirements,
                 outputs, recipeModifiers, definition.priority(), definition.maxThreads(),
                 definition.cancelRecipeOnPerTickFailure(), definition.parallelized(), definition.allowPartialOutputs(),

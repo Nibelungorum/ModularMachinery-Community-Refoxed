@@ -4,13 +4,8 @@ import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.AsyncPlanningFacet;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.InputScopeFamilies;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
 import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
-import cn.howxu.mmcr.util.IOType;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner.PreparedPlan;
 import org.jetbrains.annotations.Nullable;
 import net.minecraft.resources.ResourceLocation;
@@ -50,15 +45,7 @@ public final class ProgramStartCapture {
         for (var port : ports) {
             if (!(port instanceof FixedPlanningRoute)) return null;
         }
-        if (families.contains(MekanismRecipeTypes.CHEMICAL) && chemicalFallback(ports)) {
-            families.remove(MekanismRecipeTypes.CHEMICAL);
-        }
         return !families.isEmpty() && splitsPhysicalStorage(ports, families) ? null : families;
-    }
-
-    public static boolean chemicalFallback(List<MachineCapability> ports) {
-        return ports.stream().anyMatch(port -> port.type().id().equals(MekanismRecipeTypes.CHEMICAL)
-                && port.directions().supports(IOType.INPUT) && port.facet(AsyncPlanningFacet.class).isEmpty());
     }
 
     private static boolean splitsPhysicalStorage(List<MachineCapability> ports, Set<ResourceLocation> families) {
@@ -75,11 +62,9 @@ public final class ProgramStartCapture {
 
     private static boolean collect(List<MachineRequirement> requirements, Set<ResourceLocation> families, boolean start) {
         for (var requirement : requirements) {
-            if (!(requirement instanceof ItemRequirement || requirement instanceof FluidRequirement
-                    || requirement instanceof ResourceSearch || requirement instanceof EnergyRequirement)) return false;
+            var input = RecipeSearchInput.forRequirement(requirement);
+            if (input == null || !input.collectDescriptorFamilies(requirement, families)) return false;
             if (!requirement.io().isInput()) continue;
-            // Native resource inputs discover actual component-bearing keys. Scalar descriptors and outputs do not.
-            if (!(requirement instanceof EnergyRequirement)) families.add(requirement.type().id());
             // Start routing must still detect sources not represented in a non-legacy input scope.
             if (start) for (var id : requirement.type().capabilityIds()) {
                 if (InputScopeFamilies.isIsolated(id)) families.add(id);

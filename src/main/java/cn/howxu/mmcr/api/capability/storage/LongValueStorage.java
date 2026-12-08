@@ -7,7 +7,7 @@ import java.util.function.LongConsumer;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class LongValueStorage implements CapabilityStorage {
+public final class LongValueStorage implements CapabilityStorage.Quantity {
     private final long capacity;
     private final long transferLimit;
     private final Runnable onChange;

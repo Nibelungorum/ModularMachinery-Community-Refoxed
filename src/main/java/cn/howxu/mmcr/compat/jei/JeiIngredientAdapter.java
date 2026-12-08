@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.jei;
 
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import mezz.jei.api.ingredients.IIngredientType;
 import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
 import mezz.jei.api.ingredients.IIngredientRenderer;
@@ -20,6 +21,9 @@ public interface JeiIngredientAdapter {
     IIngredientType<?> ingredientType();
 
     Optional<JeiDisplayEntry> display(RecipeIoEntry entry);
+
+    /** Optional contribution to the native stack widgets used by transfer and overlays. */
+    default void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {}
 
     default Optional<IIngredientRenderer<?>> renderer(RecipeIoEntry entry) {
         return Optional.empty();

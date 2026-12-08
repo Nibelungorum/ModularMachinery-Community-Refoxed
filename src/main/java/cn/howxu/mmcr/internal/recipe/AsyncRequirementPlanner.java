@@ -2,7 +2,6 @@ package cn.howxu.mmcr.internal.recipe;
 
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.capability.facet.RecipeEnergyPrefetchFacet;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.util.SaturatingLong;
 
@@ -24,26 +23,15 @@ import cn.howxu.mmcr.api.capability.plan.CraftingPlan;
 import cn.howxu.mmcr.api.capability.plan.PlanningResult;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
 import cn.howxu.mmcr.MMCR;
-import cn.howxu.mmcr.compat.ae2lt.LightningFailureReasons;
-import cn.howxu.mmcr.compat.ars_nouveau.SourceFailureReasons;
-import cn.howxu.mmcr.compat.botania.ManaFailureReasons;
-import cn.howxu.mmcr.compat.pneumaticcraft.AirFailureReasons;
-import cn.howxu.mmcr.api.compat.create.CreateFailureReasons;
+import cn.howxu.mmcr.api.capability.status.FailureReasonRegistry;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
-import cn.howxu.mmcr.api.machine.level.MachineLevel;
-import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
+import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.compat.mekanism.MekanismFailureReasons;
-import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import cn.howxu.mmcr.util.IOType;
 import net.minecraft.resources.ResourceLocation;
@@ -397,7 +385,7 @@ public final class AsyncRequirementPlanner {
         private final EffectiveRecipeSet effectiveRecipes;
         private final RecipeSearchSnapshot values;
         private final List<RecipeModifier> modifiers;
-        private static final Map<ResourceLocation, FailureReason> NATIVE_REASONS = nativeReasons();
+        private final Map<ResourceLocation, FailureReason> reasons = FailureReasonRegistry.snapshot();
         private final Map<RecipeSearchPlanner.Failure, ExecutionStatus> proofFailures = new LinkedHashMap<>();
         private final Map<ResourceLocation, MachineRecipe> byId = new LinkedHashMap<>();
 
@@ -415,30 +403,6 @@ public final class AsyncRequirementPlanner {
             this.effectiveRecipes = effectiveRecipes;
             this.values = values;
             this.modifiers = List.copyOf(modifiers);
-        }
-
-        private static Map<ResourceLocation, FailureReason> nativeReasons() {
-            Map<ResourceLocation, FailureReason> reasons = new HashMap<>();
-            for (FailureReason reason : List.of(BuiltinFailureReasons.MISSING_INPUT, BuiltinFailureReasons.MISSING_OUTPUT,
-                    BuiltinFailureReasons.MISSING_ENERGY, BuiltinFailureReasons.LEVEL_INSUFFICIENT,
-                    BuiltinFailureReasons.STAGE_INSUFFICIENT, BuiltinFailureReasons.MODULE_CONNECTION,
-                    BuiltinFailureReasons.RECIPE_SEARCH, MekanismFailureReasons.CHEMICAL_TYPE_MISMATCH,
-                    MekanismFailureReasons.CHEMICAL_INPUT_MISSING, MekanismFailureReasons.CHEMICAL_OUTPUT_BLOCKED,
-                    MekanismFailureReasons.CHEMICAL_RADIOACTIVITY_REJECTED,
-                    MekanismFailureReasons.HEAT_TEMPERATURE_INSUFFICIENT, MekanismFailureReasons.HEAT_OUTPUT_BLOCKED,
-                    LightningFailureReasons.INPUT_MISSING, LightningFailureReasons.OUTPUT_BLOCKED,
-                    SourceFailureReasons.INPUT_MISSING, SourceFailureReasons.OUTPUT_BLOCKED,
-                    ManaFailureReasons.INPUT_MISSING, ManaFailureReasons.OUTPUT_BLOCKED,
-                    AirFailureReasons.MISSING_INTERFACE, AirFailureReasons.INSUFFICIENT_AIR,
-                    AirFailureReasons.INSUFFICIENT_PRESSURE, AirFailureReasons.OUTPUT_BLOCKED,
-                    CreateFailureReasons.MISSING_ROTATION, CreateFailureReasons.INSUFFICIENT_RPM,
-                    CreateFailureReasons.INSUFFICIENT_STRESS, CreateFailureReasons.INCOMPATIBLE_OUTPUT_RPM,
-                    CreateFailureReasons.INVALID_OUTPUT_RPM)) {
-                reasons.put(reason.id(), reason);
-            }
-            // Value-captured native rules use only the reasons above. Opaque extensions return
-            // their original ExecutionStatus through proofFailures, not through this native table.
-            return Map.copyOf(reasons);
         }
 
         public ControllerRuntimeSnapshot snapshot() { return snapshot; }
@@ -475,10 +439,9 @@ public final class AsyncRequirementPlanner {
                 ResourceLocation type = requirementType(candidate, failure.requirementIndex());
                 ExecutionStatus status = proofFailures.get(failure);
                 FailurePhase phase = failure.requirementIndex() >= 0 ? FailurePhase.REQUIREMENT_PLAN
-                        : failure.reasonId().equals(BuiltinFailureReasons.LEVEL_INSUFFICIENT.id())
-                        ? FailurePhase.LEVEL_CHECK : FailurePhase.RECIPE_SEARCH;
+                        : candidate.staticFailurePhase();
                 if (status == null) {
-                    FailureOccurrence occurrence = FailureOccurrence.at(NATIVE_REASONS.getOrDefault(failure.reasonId(),
+                    FailureOccurrence occurrence = FailureOccurrence.at(reasons.getOrDefault(failure.reasonId(),
                             BuiltinFailureReasons.RECIPE_SEARCH), type, phase, candidate.id(),
                             failure.requirementIndex() < 0 ? null : failure.requirementIndex(), Map.of());
                     status = ExecutionStatus.blocked(type, type, occurrence);
@@ -561,19 +524,7 @@ public final class AsyncRequirementPlanner {
     /** Static conditions also apply to the effective requirements produced by beforeStart. */
     public static @Nullable FailureReason capturedRequirementFailure(ControllerRuntimeSnapshot snapshot,
                                                                       List<MachineRequirement> requirements) {
-        for (MachineRequirement candidate : requirements) {
-            if (!(candidate instanceof LevelRequirement requirement)) continue;
-            MachineLevel required = MachineLevelRegistry.getLevel(requirement.levelId());
-            MachineLevel actual = snapshot.foundLevels().get(requirement.typeId());
-            if (required == null || actual == null || actual.priority() < required.priority()) {
-                return BuiltinFailureReasons.LEVEL_INSUFFICIENT;
-            }
-        }
-        int actualStage = Math.max(1, snapshot.structure().matchedStage());
-        for (MachineRequirement candidate : requirements) {
-            if (!(candidate instanceof StageRequirement requirement)) continue;
-            if (actualStage < requirement.minStage()) return BuiltinFailureReasons.STAGE_INSUFFICIENT;
-        }
-        return null;
+        var failure = StructureCondition.firstFailure(snapshot, requirements, false);
+        return failure == null ? null : failure.reason();
     }
 }

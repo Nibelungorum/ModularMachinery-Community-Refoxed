@@ -282,10 +282,7 @@ public final class MachineControllerRuntime {
             boolean recipeBehavior = machine != null && machine.behavior() instanceof RecipeBehavior;
             boolean factorySupported = recipeBehavior && machine.hasFactory();
             boolean factoryControllerPresent = factorySupported && components.hasFactoryScheduler();
-            int parallelControllerCount = 0;
-            for (ProcessingComponent component : components.components()) {
-                if (component.getContainer() instanceof ParallelControllerBlockEntity) parallelControllerCount++;
-            }
+            int parallelControllerCount = components.parallelControllerCount();
             long maxParallelControllerCount = machine != null && machine.parallelizable()
                     ? Math.max(1L, machine.maxParallelism()) : 0L;
             int controllerRole = machine == null ? 0 : machine.isHost() ? 1 : machine.isModule() ? 2 : 0;

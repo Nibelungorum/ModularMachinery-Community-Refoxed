@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.compat.mekanism.client;
 
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.compat.jei.MachineRecipeDisplay;
 import cn.howxu.mmcr.compat.jei.JeiDisplayEntry;
 import cn.howxu.mmcr.compat.jei.JeiIngredientAdapter;
 import cn.howxu.mmcr.compat.jei.RecipeIoEntry;
@@ -29,6 +31,13 @@ import java.util.Optional;
  */
 public final class ChemicalJeiAdapter implements JeiIngredientAdapter {
     private static final long CHEMICAL_RENDER_AMOUNT = 1000L;
+    @Override public void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {
+        if (requirement instanceof LoadedChemicalRequirement chemical && chemical.io().isInput()) {
+            parts.chemicalInput(new MachineRecipeDisplay.ChemicalInputDisplay(chemical.ingredient(),
+                    chemical.ingredient().amount(), chemical.consumeChance()));
+        }
+    }
+
     @Override
     public boolean addTransferSlots(IRecipeLayoutBuilder builder, JeiDisplayEntry entry) {
         IRecipeSlotBuilder slot = entry.role() == RecipeIngredientRole.INPUT

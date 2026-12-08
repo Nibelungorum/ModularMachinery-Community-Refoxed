@@ -5,6 +5,12 @@ import com.google.gson.JsonElement;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.api.capability.status.FailureReason;
+import cn.howxu.mmcr.internal.recipe.RecipeSearchInput;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementSpec;
+import org.jetbrains.annotations.Nullable;
 import cn.howxu.mmcr.api.recipe.MachineIngredient;
 import cn.howxu.mmcr.api.recipe.RecipeIoDeclaration;
 import com.mojang.serialization.Codec;
@@ -43,6 +49,14 @@ public interface MachineRequirement extends RecipeIoDeclaration {
     /** Equivalent search-only shape. The original handler still owns all native operations. */
     default MachineRequirement searchProjection() { return this; }
 
+    default boolean participatesInSearch() { return io().isInput(); }
+    default @Nullable RecipeSearchInput searchInput() { return scalarRule(); }
+    default RequirementSpec publicView() { return RequirementAdapters.view(this); }
+    default boolean validExecutionValue() { return io() != null; }
+    default FailureReason shortageReason() {
+        return io().isInput() ? BuiltinFailureReasons.MISSING_INPUT : BuiltinFailureReasons.MISSING_OUTPUT;
+    }
+
     /** Optional description for value-only search/async planning. Never passed to a worker as a live callback. */
     default ScalarRecipeRule scalarRule() { return null; }
 
@@ -52,6 +66,9 @@ public interface MachineRequirement extends RecipeIoDeclaration {
     default Object derivationVersion() { return null; }
 
     default boolean countsForSpecificity() { return io().isInput(); }
+
+    /** False when the recipe has a dedicated widget for this declaration instead of an ingredient slot. */
+    default boolean displaysIngredientSlot() { return true; }
 
     /** Per-craft bound; negative means batching is unproven and zero means a condition. */
     default long batchAmount(int duration) { return -1L; }
@@ -81,23 +98,8 @@ public interface MachineRequirement extends RecipeIoDeclaration {
     }
 
     static MachineRequirement fromInput(MachineIngredient ingredient) {
-        if (ingredient instanceof MachineIngredient.ItemIngredient(
-                net.minecraft.world.item.crafting.Ingredient item1, int count, DataComponentPredicateSet components,
-                float chance
-        )) {
-            return new ItemRequirement(RecipeModifier.IOType.INPUT, item1, count, ItemStack.EMPTY,
-                    1F, List.of(), components, chance);
-        }
-        if (ingredient instanceof MachineIngredient.FluidIngredient(
-                net.neoforged.neoforge.fluids.crafting.FluidIngredient fluid1, int amount, float consumeChance
-        )) {
-            return new FluidRequirement(RecipeModifier.IOType.INPUT, fluid1, amount, FluidStack.EMPTY,
-                    1F, List.of(), consumeChance);
-        }
-        if (ingredient instanceof MachineIngredient.EnergyIngredient(RecipeModifier.IOType io, long fePerTick)) {
-            return new EnergyRequirement(io, fePerTick);
-        }
-        throw new IllegalArgumentException("Unknown machine ingredient: " + ingredient);
+        if (ingredient == null) throw new IllegalArgumentException("Unknown machine ingredient: null");
+        return ingredient.toRequirement();
     }
 
     static MachineRequirement itemOutput(ItemStack stack) {

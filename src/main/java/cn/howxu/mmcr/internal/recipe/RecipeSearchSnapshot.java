@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.recipe;
 
 import cn.howxu.mmcr.api.recipe.RecipeSemantics;
+import cn.howxu.mmcr.api.capability.status.FailurePhase;
 
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
@@ -36,7 +37,13 @@ public record RecipeSearchSnapshot(Stamp stamp, List<AsyncCapabilitySnapshot> po
     public record Candidate(ResourceLocation id, int priority, int inputCount, long maximumParallelism,
                             @Nullable ResourceLocation staticFailure, List<Rule> rules, List<Scope> scopes,
                             @Nullable RecipeSearchProof.Reason proofReason,
-                            int proofRequirementIndex) {
+                            int proofRequirementIndex, FailurePhase staticFailurePhase) {
+        public Candidate(ResourceLocation id, int priority, int inputCount, long maximumParallelism,
+                         @Nullable ResourceLocation staticFailure, List<Rule> rules, List<Scope> scopes,
+                         @Nullable RecipeSearchProof.Reason proofReason, int proofRequirementIndex) {
+            this(id, priority, inputCount, maximumParallelism, staticFailure, rules, scopes, proofReason,
+                    proofRequirementIndex, FailurePhase.RECIPE_SEARCH);
+        }
         public Candidate {
             if (maximumParallelism < 1L || scopes.isEmpty()) throw new IllegalArgumentException("Invalid search candidate");
             rules = List.copyOf(rules);

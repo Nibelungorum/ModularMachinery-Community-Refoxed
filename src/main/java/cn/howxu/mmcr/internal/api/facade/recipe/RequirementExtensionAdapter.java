@@ -66,6 +66,10 @@ public final class RequirementExtensionAdapter {
                     owned(value);
                     return PlanningAdapters.unwrap(execution.plan(value.payload, PlanningAdapters.wrap(capabilities, context)));
                 }
+                public boolean hasFinishReceiver(Carrier<R> value, List<MachineCapability> capabilities, PlanningContext context) {
+                    owned(value);
+                    return execution.hasFinishReceiver(value.payload, PlanningAdapters.wrap(capabilities, context));
+                }
                 public RequirementExecutionPolicy execution(Carrier<R> value) {
                     owned(value);
                     if (value.io().isInput()) return execution.paysAtStart(value.payload)

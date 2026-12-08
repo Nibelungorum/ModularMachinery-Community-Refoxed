@@ -44,6 +44,7 @@ public final class NetworkLightningStorage implements LightningStorage {
         return key(tier).equals(address(slot)) ? storage.get().extract(LoadedLightningBridge.key(tier), amount,
                 simulate ? Actionable.SIMULATE : Actionable.MODULATE, source) : 0L;
     }
+    @Override public boolean hasFinishReceiver(LightningTier tier, PlanningReservations reservations) { return false; }
     @Override public long reserveOutput(LightningTier tier, long amount, PlanningReservations reservations) { return 0L; }
     @Override public long insert(int slot, LightningTier tier, long amount, boolean simulate) { return 0L; }
     @Override public long insert(LightningTier tier, long amount, boolean simulate) { return 0L; }

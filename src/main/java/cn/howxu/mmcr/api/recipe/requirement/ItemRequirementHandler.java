@@ -1,12 +1,14 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
 import cn.howxu.mmcr.api.capability.MachineCapability;
+import cn.howxu.mmcr.api.capability.facet.ItemHandlerFacet;
 import cn.howxu.mmcr.api.capability.plan.PlanningContext;
 import cn.howxu.mmcr.api.capability.plan.RequirementPlan;
 import cn.howxu.mmcr.api.recipe.IntegrationTypeHelper;
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.internal.capability.NativeReservationAccess;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -68,9 +70,33 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
     }
 
     @Override
+    public boolean hasFinishReceiver(ItemRequirement requirement, List<MachineCapability> ports, PlanningContext context) {
+        var output = requirement.stack(null);
+        var reservations = context.reservations();
+        for (var port : ports) {
+            var handler = port.facet(ItemHandlerFacet.class).map(ItemHandlerFacet::itemHandler).orElse(null);
+            if (handler == null) continue;
+            if (handler instanceof NativeReservationAccess access && access.hasWholeOutputReceiver(output, reservations)) return true;
+            for (int slot = 0; slot < handler.getSlots(); slot++) {
+                if (!handler.isItemValid(slot, output)) continue;
+                if (handler instanceof NativeReservationAccess access) {
+                    if (access.matchesOutputSlot(slot, output, reservations, handler.getSlotLimit(slot))) return true;
+                } else {
+                    var current = reservations.item(handler, slot);
+                    if (current.isEmpty() ? handler.getSlotLimit(slot) > 0 : ItemStack.isSameItemSameComponents(current, output)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean supportsInputDebit(ItemRequirement value) { return value.io().isInput() && value.consumeChance() == 1F && value.item() != null; }
+
+    @Override
     public RequirementPlan.OperationPlan planFixed(ItemRequirement requirement, List<MachineCapability> ports,
                                                     PlanningContext context) {
-        return requirement.io().isInput() && requirement.consumeChance() == 1F && requirement.item() != null
+        return supportsInputDebit(requirement)
                 ? NativeRequirementPlanning.fixedItemDebit(requirement, ports, context) : null;
     }
 

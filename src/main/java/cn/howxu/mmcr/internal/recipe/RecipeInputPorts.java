@@ -14,15 +14,10 @@ import cn.howxu.mmcr.api.capability.status.FailureOccurrence;
 import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirementHandler;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirementHandler;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
+import cn.howxu.mmcr.api.recipe.InputScopeFamilies;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
-import cn.howxu.mmcr.compat.pneumaticcraft.AirRequirement;
-import cn.howxu.mmcr.compat.pneumaticcraft.AirRequirementHandler;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
@@ -53,12 +48,7 @@ public final class RecipeInputPorts {
     }
 
     public static boolean accepts(MachineRequirement requirement) {
-        if (!requirement.io().isInput()) return false;
-        var handler = RequirementHandlerRegistry.handlerFor(requirement.type());
-        return requirement instanceof EnergyRequirement && handler instanceof EnergyRequirementHandler
-                || requirement instanceof AirRequirement air && air.consumeChance() == 1F && handler instanceof AirRequirementHandler
-                || requirement instanceof ItemRequirement item && item.item() != null && item.consumeChance() == 1F
-                    && handler instanceof ItemRequirementHandler;
+        return RequirementHandlerRegistry.supportsInputDebit(requirement);
     }
 
     public Debit bind(MachineControllerBlockEntity controller, MachineRequirement concrete, int index, long batches,
@@ -135,6 +125,7 @@ public final class RecipeInputPorts {
         private final InputScope scope;
         private final InputRoutingFacet routing;
         private final IntPredicate allowed;
+        private final boolean scoped;
         private final @Nullable StructureClaimRegistry claims;
         private @Nullable Set<BlockPos> cachedSharedPositions;
         private @Nullable Group fixedGroup;
@@ -147,6 +138,7 @@ public final class RecipeInputPorts {
             this.index = index;
             this.batches = batches;
             this.scope = scope;
+            scoped = scope.kind() != InputScope.Kind.LEGACY && requirement.type().capabilityIds().stream().anyMatch(InputScopeFamilies::isIsolated);
             routing = controller.componentRuntime().inputRouting();
             allowed = scope.kind() == InputScope.Kind.LEGACY ? ignored -> true : topology.routing(routing).allowed(scope);
             claims = controller.getLevel() instanceof ServerLevel level ? StructureClaimRegistry.get(level) : null;
@@ -155,8 +147,7 @@ public final class RecipeInputPorts {
         private boolean current() {
             return !controller.isRemoved() && controller.lifecycleEpoch() == lifecycle
                     && controller.componentRuntime().recipeInputPorts() == RecipeInputPorts.this
-                    && (!(requirement instanceof ItemRequirement) || scope.kind() == InputScope.Kind.LEGACY
-                        || routing.equals(controller.componentRuntime().inputRouting())) && (claims == null || !claims.isDiscarded());
+                    && (!scoped || routing.equals(controller.componentRuntime().inputRouting())) && (claims == null || !claims.isDiscarded());
         }
 
         private Group group() {

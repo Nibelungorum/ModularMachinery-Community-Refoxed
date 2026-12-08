@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.compat.pneumaticcraft;
 
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.AirRequirementSpec;
+
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
 
 import cn.howxu.mmcr.internal.recipe.ConditionCapture;
@@ -29,6 +32,7 @@ import java.util.Optional;
  */
 public record AirRequirement(RecipeModifier.IOType io, long airPerTick, float minPressure,
                               float chance, float consumeChance, List<String> tags) implements MachineRequirement, ConditionCapture {
+    @Override public AirRequirementSpec publicView() { return RequirementAdapters.view(this); }
     @Override public boolean searchAvailable() { return PneumaticCraftBridge.get().available(); }
     @Override public boolean supportsPort(MachineCapability port, AsyncCapabilitySnapshot value) { return port instanceof AirPortCapability; }
 

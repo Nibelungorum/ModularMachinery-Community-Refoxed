@@ -13,6 +13,7 @@ import java.util.Map;
 public final class FailureReasonRegistry {
     private static final Map<ResourceLocation, FailureReason> REASONS = new LinkedHashMap<>();
     private static boolean frozen;
+    private static Map<ResourceLocation, FailureReason> snapshot;
 
     private FailureReasonRegistry() {
     }
@@ -23,6 +24,13 @@ public final class FailureReasonRegistry {
         if (REASONS.putIfAbsent(reason.id(), reason) != null) {
             throw new IllegalArgumentException("Duplicate failure reason: " + reason.id());
         }
+        snapshot = null;
+    }
+
+    /** Captured once per registry revision; workers never consult a live registry. */
+    public static synchronized Map<ResourceLocation, FailureReason> snapshot() {
+        if (snapshot == null) snapshot = Map.copyOf(REASONS);
+        return snapshot;
     }
 
     public static synchronized FailureReason find(ResourceLocation id) {
@@ -44,6 +52,7 @@ public final class FailureReasonRegistry {
 
     public static synchronized void clearForTesting() {
         REASONS.clear();
+        snapshot = null;
         frozen = false;
     }
 }

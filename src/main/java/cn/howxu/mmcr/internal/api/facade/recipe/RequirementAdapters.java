@@ -27,20 +27,19 @@ import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
 public final class RequirementAdapters {
     private RequirementAdapters() {}
     public static RequirementSpec wrap(MachineRequirement value) {
-        return switch (value) {
-            case ItemRequirement v -> new ItemView(v);
-            case FluidRequirement v -> new FluidView(v);
-            case EnergyRequirement v -> new EnergyView(v);
-            case LevelRequirement v -> new LevelView(v);
-            case StageRequirement v -> new StageView(v);
-            case SmartInterfaceRequirement v -> new SmartView(v);
-            case StressRequirement v -> new StressView(v);
-            case AirRequirement v -> new AirView(v);
-            case SourceRequirement v -> new SourceView(v);
-            case ManaRequirement v -> new ManaView(v);
-            default -> new View(value);
-        };
+        return value.publicView();
     }
+    public static RequirementSpec view(MachineRequirement value) { return new View(value); }
+    public static ItemRequirementSpec view(ItemRequirement value) { return new ItemView(value); }
+    public static FluidRequirementSpec view(FluidRequirement value) { return new FluidView(value); }
+    public static EnergyRequirementSpec view(EnergyRequirement value) { return new EnergyView(value); }
+    public static LevelRequirementSpec view(LevelRequirement value) { return new LevelView(value); }
+    public static StageRequirementSpec view(StageRequirement value) { return new StageView(value); }
+    public static SmartInterfaceRequirementSpec view(SmartInterfaceRequirement value) { return new SmartView(value); }
+    public static StressRequirementSpec view(StressRequirement value) { return new StressView(value); }
+    public static AirRequirementSpec view(AirRequirement value) { return new AirView(value); }
+    public static SourceRequirementSpec view(SourceRequirement value) { return new SourceView(value); }
+    public static ManaRequirementSpec view(ManaRequirement value) { return new ManaView(value); }
     public static MachineRequirement unwrap(RequirementSpec value) {
         if (value instanceof View view) return view.delegate;
         throw new IllegalArgumentException("Requirement must be library-produced");

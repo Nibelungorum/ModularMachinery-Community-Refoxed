@@ -16,12 +16,15 @@ import net.neoforged.neoforge.fluids.FluidStack;
 public final class OutputAdapters {
     private OutputAdapters() {}
     public static OutputView wrap(MachineOutput output) {
-        return switch (output) { case MachineOutput.ItemOutput v -> new ItemView(v); case MachineOutput.FluidOutput v -> new FluidView(v); default -> new View(output); };
+        return output.publicView(null);
     }
     /** UI-owned values supply independent resources without changing ordinary runtime views. */
     public static OutputView wrap(MachineOutput output, Supplier<MachineOutput> isolatedResource) {
-        return switch (output) { case MachineOutput.ItemOutput v -> new ItemView(v, isolatedResource); case MachineOutput.FluidOutput v -> new FluidView(v, isolatedResource); default -> new View(output, isolatedResource); };
+        return output.publicView(isolatedResource);
     }
+    public static OutputView view(MachineOutput value, Supplier<MachineOutput> isolated) { return new View(value, isolated); }
+    public static ItemOutputView view(MachineOutput.ItemOutput value, Supplier<MachineOutput> isolated) { return new ItemView(value, isolated); }
+    public static FluidOutputView view(MachineOutput.FluidOutput value, Supplier<MachineOutput> isolated) { return new FluidView(value, isolated); }
     public static MachineOutput unwrap(OutputView output) { if (output instanceof View view) return view.resource(); throw new IllegalArgumentException("Output must be library-produced"); }
     public static List<OutputView> wrap(List<MachineOutput> outputs) { return outputs.stream().map(OutputAdapters::wrap).toList(); }
     public static List<MachineOutput> unwrap(List<OutputView> outputs) { return outputs.stream().map(OutputAdapters::unwrap).toList(); }
@@ -35,7 +38,6 @@ public final class OutputAdapters {
     private static class View implements OutputView {
         final MachineOutput delegate;
         final Supplier<MachineOutput> isolatedResource;
-        View(MachineOutput output) { this(output, null); }
         View(MachineOutput output, Supplier<MachineOutput> isolatedResource) { delegate = output; this.isolatedResource = isolatedResource; }
         MachineOutput resource() { return isolatedResource == null ? delegate : isolatedResource.get(); }
         public ResourceLocation kindId() { return delegate.outputType().id(); }
@@ -54,12 +56,10 @@ public final class OutputAdapters {
         }
     }
     private static final class ItemView extends View implements ItemOutputView {
-        ItemView(MachineOutput.ItemOutput value) { super(value); }
         ItemView(MachineOutput.ItemOutput value, Supplier<MachineOutput> isolatedResource) { super(value, isolatedResource); }
         public ItemStack stack() { return ((MachineOutput.ItemOutput) resource()).resolvedStack(); }
     }
     private static final class FluidView extends View implements FluidOutputView {
-        FluidView(MachineOutput.FluidOutput value) { super(value); }
         FluidView(MachineOutput.FluidOutput value, Supplier<MachineOutput> isolatedResource) { super(value, isolatedResource); }
         public FluidStack stack() { return ((MachineOutput.FluidOutput) resource()).stack().copy(); }
     }

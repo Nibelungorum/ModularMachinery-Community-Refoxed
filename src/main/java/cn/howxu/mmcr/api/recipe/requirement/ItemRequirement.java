@@ -2,7 +2,17 @@ package cn.howxu.mmcr.api.recipe.requirement;
 
 import com.google.gson.JsonElement;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
+import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.ItemRequirementSpec;
+import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
+import cn.howxu.mmcr.internal.recipe.RecipeSearchInput;
+import cn.howxu.mmcr.internal.recipe.RecipeSearchResources;
+import net.minecraft.world.item.Item;
+import net.minecraft.core.registries.BuiltInRegistries;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
@@ -28,7 +38,50 @@ import java.util.Optional;
  * @author howxu <dev@howxu.cn>
  */
 public record ItemRequirement(RecipeModifier.IOType io, @Nullable Ingredient item, int count, ItemStack stack, float chance, List<String> tags,
-                              DataComponentPredicateSet components, float consumeChance) implements MachineRequirement {
+                              DataComponentPredicateSet components, float consumeChance) implements RecipeSearchInput.Resource, RecipeItemInput {
+    @Override public ItemRequirementSpec publicView() { return RequirementAdapters.view(this); }
+    @Override public Object portKey() { return TYPE; }
+
+    @Override public @Nullable ItemRequirement replaceExactCount(Item expectedItem, int expected, int replacement) {
+        if (!io.isInput() || item == null || count != expected) return null;
+        var stacks = item.getItems();
+        return stacks.length == 1 && stacks[0].getItem() == expectedItem
+                ? new ItemRequirement(io, item, replacement, stack, chance, tags, components, consumeChance) : null;
+    }
+    @Override public long searchAmount() { return io.isInput() ? count : stack.getCount(); }
+    @Override public Object predicateKey() { return item == null ? components : List.of(item, components); }
+    @Override public boolean validResource() { return item != null; }
+    @Override public Set<AsyncResourceValue> matchingResources(RecipeSearchResources resources) {
+        if (item == null) return Set.of();
+        // Vanilla Ingredient.test uses getItems(), including tag invalidation and empty-tag behavior.
+        boolean indexed = item.getClass() == Ingredient.class && !item.isCustom();
+        var candidates = indexed ? resources.selected(type().id(), item, () -> Arrays.stream(item.getItems())
+                .map(ItemStack::getItem).map(BuiltInRegistries.ITEM::getKey).toList()) : resources.all(type().id());
+        if (indexed && components.isEmpty()) return Set.copyOf(candidates);
+        Set<AsyncResourceValue> accepted = new HashSet<>();
+        for (var value : candidates) {
+            var candidate = resources.decode(ItemStack.class, value, NativeAsyncResourceValues::item);
+            if ((indexed || item.test(candidate)) && components.matches(candidate)) accepted.add(value);
+        }
+        return Set.copyOf(accepted);
+    }
+    @Override public boolean acceptsCommitInput(AsyncResourceValue value) {
+        if (item == null) return false;
+        ItemStack candidate;
+        try { candidate = NativeAsyncResourceValues.item(value); }
+        catch (IllegalArgumentException ignored) { return false; }
+        return item.test(candidate) && components.matches(candidate);
+    }
+    @Override public AsyncResourceValue commitOutput() { return stack.isEmpty() ? null : NativeAsyncResourceValues.item(resolvedStack()); }
+    @Override public boolean validExecutionValue() { return io.isInput() ? item != null && count >= 0 : !resolvedStack().isEmpty(); }
+    @Override public @Nullable Item exactIndexItem() {
+        if (item == null || item.isCustom() || !components.isEmpty()) return null;
+        Ingredient.Value[] values;
+        try { values = item.getValues(); }
+        catch (IllegalStateException | UnsupportedOperationException ignored) { return null; }
+        return values.length == 1 && values[0] instanceof Ingredient.ItemValue value ? value.item().getItem() : null;
+    }
+
     private static final ResourceLocation TYPE_ID = ResourceLocation.fromNamespaceAndPath("minecraft", "item");
     public static final MapCodec<ItemRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
             Codec.STRING.fieldOf("type").forGetter(value -> TYPE_ID.toString()),

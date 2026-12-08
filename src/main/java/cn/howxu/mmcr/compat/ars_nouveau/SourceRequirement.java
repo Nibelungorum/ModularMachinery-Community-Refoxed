@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.compat.ars_nouveau;
 
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.SourceRequirementSpec;
+
 import cn.howxu.mmcr.api.recipe.RecipeSemantics;
 
 import cn.howxu.mmcr.api.recipe.requirement.ScalarRecipeRule;
@@ -30,6 +33,7 @@ import java.util.Objects;
  */
 public record SourceRequirement(RecipeModifier.IOType io, long amount, float chance, float consumeChance,
                                 List<String> tags) implements MachineRequirement {
+    @Override public SourceRequirementSpec publicView() { return RequirementAdapters.view(this); }
     public static final MapCodec<SourceRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
             Codec.STRING.fieldOf("type").forGetter(ignored -> ArsSourceIds.SOURCE.toString()),
             RecipeModifier.IO_TYPE_CODEC.optionalFieldOf("io", RecipeModifier.IOType.INPUT)
@@ -50,6 +54,11 @@ public record SourceRequirement(RecipeModifier.IOType io, long amount, float cha
         public RequirementPlan plan(SourceRequirement value, List<MachineCapability> capabilities,
                                     PlanningContext context) {
             return delegate.plan(value, capabilities, context);
+        }
+
+        @Override
+        public boolean hasFinishReceiver(SourceRequirement value, List<MachineCapability> ports, PlanningContext context) {
+            return delegate.hasFinishReceiver(value, ports, context);
         }
 
         @Override

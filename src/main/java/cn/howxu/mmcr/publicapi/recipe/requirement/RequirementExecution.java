@@ -11,6 +11,9 @@ import java.util.List;
 @FunctionalInterface
 public interface RequirementExecution<R> {
     RequirementPlanSpec plan(R value, PlanningView context);
+    /** Read-only routing for optional finish outputs. False means this output may be omitted;
+     * a full or temporarily blocked receiver is still a receiver. */
+    default boolean hasFinishReceiver(R value, PlanningView context) { return !context.capabilities().isEmpty(); }
     /** When true, execution records a successful one-shot payment at the original input index. */
     default boolean paysAtStart(R value) { return false; }
     default R asRetainedInput(R value) { throw new IllegalStateException("Missing read-only input projection"); }

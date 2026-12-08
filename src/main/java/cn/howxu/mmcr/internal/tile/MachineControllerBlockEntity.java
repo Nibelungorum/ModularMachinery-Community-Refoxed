@@ -36,6 +36,7 @@ import cn.howxu.mmcr.api.data.DataStorage;
 import cn.howxu.mmcr.api.data.DataValue;
 import cn.howxu.mmcr.internal.menu.ControllerUiMenu;
 import cn.howxu.mmcr.api.recipe.MachineComponentTile;
+import cn.howxu.mmcr.api.port.MachineCapacityPort;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineOutputAmount;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
@@ -55,7 +56,6 @@ import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.event.ControllerSyncEvents;
 import cn.howxu.mmcr.internal.assembly.MultiblockAssemblyService;
 import cn.howxu.mmcr.internal.assembly.PlayerInventoryStructureItemSink;
-import cn.howxu.mmcr.internal.multiblock.ComponentClaimPolicy;
 import cn.howxu.mmcr.internal.multiblock.DataStorageBindingCoordinator;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionCoordinator;
 import cn.howxu.mmcr.internal.multiblock.NetworkInterfaceBindingCoordinator;
@@ -1741,7 +1741,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
         Machine configuredMachine = runtime.currentStructureSnapshot().configuredMachine();
         if (configuredMachine == null || !configuredMachine.hasFactory()
                 || configuredMachine.behavior() instanceof TickBehavior) return null;
-        return factoryComponents().stream().findFirst().orElse(null);
+        return factoryComponents().stream().filter(FactorySchedulerBlockEntity.class::isInstance)
+                .map(FactorySchedulerBlockEntity.class::cast).findFirst().orElse(null);
     }
 
     public boolean hasFactoryController() {
@@ -1874,14 +1875,14 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     public int factorySchedulerThreadCount() {
         long total = 0;
-        for (FactorySchedulerBlockEntity scheduler : factoryComponents()) {
+        for (var scheduler : factoryComponents()) {
             total += scheduler.threadCount();
             if (total >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
         }
         return (int) total;
     }
 
-    List<FactorySchedulerBlockEntity> factoryComponents() {
+    List<MachineCapacityPort.Slots> factoryComponents() {
         return runtime.componentRuntime().factorySchedulers();
     }
 
@@ -3329,15 +3330,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
         if (level == null) return claims;
         for (BlockPos relativePos : positions) {
             BlockEntity entity = level.getBlockEntity(getBlockPos().offset(relativePos));
-            if (entity instanceof SmartInterfaceBlockEntity) {
-                claims.add(new StructureClaimRegistry.Claim(entity.getBlockPos(), ComponentClaimPolicy.SHARED_SERIALIZED));
-            } else if (entity instanceof MachineComponentTile tile) {
+            if (entity instanceof MachineComponentTile tile) {
                 claims.add(new StructureClaimRegistry.Claim(entity.getBlockPos(), tile.claimPolicy()));
-            } else if (entity instanceof ParallelControllerBlockEntity || entity instanceof FactorySchedulerBlockEntity) {
-                ComponentClaimPolicy policy = entity instanceof FactorySchedulerBlockEntity
-                        ? ComponentClaimPolicy.SHARED_CAPACITY
-                        : ComponentClaimPolicy.EXCLUSIVE;
-                claims.add(new StructureClaimRegistry.Claim(entity.getBlockPos(), policy));
             }
         }
         return claims;
@@ -3390,8 +3384,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
                                    Map<String, List<MachineModifier>> foundModifiers,
                                   Map<ResourceLocation, MachineLevel> foundLevels) {
         releaseStressContributions();
-        List<FactorySchedulerBlockEntity> previousFactories = factoryComponents();
-        for (FactorySchedulerBlockEntity factory : previousFactories) factory.bindOwner(null);
+        for (var factory : factoryComponents()) factory.bindOwner(null);
         unbindUpgradeBuses();
         List<DataStorageBlockEntity> previousDataStorages = dataStorageComponents(previousStructure);
         List<SmartInterfaceBlockEntity> previousSmartInterfaces = runtime.components().stream()
@@ -3484,22 +3477,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 nextComponents.add(new ProcessingComponent(null, smartInterface, worldPos, relativePos, matchedPattern.tagsAt(relativePos), null));
                 continue;
             }
-            if (level.getBlockEntity(worldPos) instanceof ParallelControllerBlockEntity parallel) {
-                parallel.linkControllerAppearanceSource(getBlockPos(), formedTexture);
-                nextLinkedPortPositions.add(worldPos.immutable());
-                nextComponents.add(new ProcessingComponent(null, parallel, worldPos, relativePos, matchedPattern.tagsAt(relativePos), null));
-                continue;
-            }
-            if (level.getBlockEntity(worldPos) instanceof FactorySchedulerBlockEntity scheduler) {
-                scheduler.bindOwner(this);
-                scheduler.linkControllerAppearanceSource(getBlockPos(), formedTexture);
-                nextLinkedPortPositions.add(worldPos.immutable());
-                nextComponents.add(new ProcessingComponent(null, scheduler, worldPos, relativePos, matchedPattern.tagsAt(relativePos), null));
-                continue;
-            }
-            if (!(level.getBlockEntity(worldPos) instanceof MachineComponentTile tile)) continue;
-
-            if (tile instanceof IOPortBlockEntity port) {
+            var container = level.getBlockEntity(worldPos);
+            if (!(container instanceof MachineComponentTile tile)) continue;
+            if (tile instanceof MachineCapacityPort.Slots slots) slots.bindOwner(this);
+            if (tile instanceof LinkedAppearanceBlockEntity port) {
                 port.linkControllerAppearanceSource(getBlockPos(), formedTexture);
                 nextLinkedPortPositions.add(worldPos.immutable());
             }
@@ -3508,7 +3489,6 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 nextLinkedPortPositions.add(worldPos.immutable());
             }
             var component = tile.provideComponent();
-            if (!(tile instanceof BlockEntity container)) continue;
             nextComponents.add(new ProcessingComponent(component, container, worldPos, relativePos, matchedPattern.tagsAt(relativePos)));
         }
         runtime.publishComponentState(nextComponents, foundModifiers, foundLevels, nextLinkedPortPositions);
@@ -3596,10 +3576,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             BlockEntity entity = level.getBlockEntity(getBlockPos().offset(relativePos));
             if (entity instanceof DataStorageBlockEntity) nextDataStoragePositions.add(entity.getBlockPos().immutable());
             if (entity instanceof UpgradeBusBlockEntity) nextUpgradeBusPositions.add(relativePos.immutable());
-            if (entity instanceof SmartInterfaceBlockEntity
-                    || entity instanceof ParallelControllerBlockEntity
-                    || entity instanceof FactorySchedulerBlockEntity
-                    || entity instanceof MachineComponentTile) {
+            if (entity instanceof MachineComponentTile) {
                 nextContainers.add(entity);
             }
         }
@@ -3744,7 +3721,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         if (level == null) return 0;
         int count = 0;
         for (BlockPos relativePos : positions) {
-            if (level.getBlockEntity(getBlockPos().offset(relativePos)) instanceof FactorySchedulerBlockEntity && ++count > 1) {
+            if (level.getBlockEntity(getBlockPos().offset(relativePos)) instanceof MachineCapacityPort.Slots && ++count > 1) {
                 return count;
             }
         }
@@ -3968,7 +3945,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         unbindDataStorages();
         unlinkLinkedPorts(structure, runtime.componentRuntime().linkedPortPositions());
         stopFactoryController();
-        for (FactorySchedulerBlockEntity factory : factoryComponents()) factory.bindOwner(null);
+        for (var factory : factoryComponents()) factory.bindOwner(null);
         runtime.clearAllText();
         unbindUpgradeBuses();
         cachedMachineReference = null;

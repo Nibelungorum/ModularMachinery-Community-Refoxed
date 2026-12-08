@@ -3,6 +3,11 @@ package cn.howxu.mmcr.internal.recipe;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilitySnapshot;
 
 import cn.howxu.mmcr.api.capability.MachineCapability;
+import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import net.minecraft.resources.ResourceLocation;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -12,7 +17,17 @@ import java.util.function.Supplier;
 /** Server-side capture protocol for immutable, non-scalar worker budgets.
  * @author howxu <dev@howxu.cn>
  */
-public interface ConditionCapture {
+public interface ConditionCapture extends MachineRequirement, RecipeSearchInput {
+    @Override default boolean participatesInSearch() { return io().isInput() && execution().recordsStartPayment(); }
+    @Override default RecipeSearchInput searchInput() { return this; }
+    @Override default boolean supportsSnapshot(MachineRequirement requirement, MachineCapability port, AsyncCapabilitySnapshot snapshot) {
+        return supportsPort(port, snapshot);
+    }
+    @Override default RecipeSearchSnapshot.Rule captureInput(int index, MachineRequirement requirement, List<Integer> matching, Capture capture) {
+        return captureRule(index, false, matching, capture.conditions());
+    }
+    @Override default AsyncRequirementPlanner.Requirement prepareCommit(int index, MachineRequirement requirement,
+            long parallelism, Function<ResourceLocation, Set<AsyncResourceValue>> inputs) { return commitRequest(index, parallelism); }
     boolean searchAvailable();
     default AsyncRequirementPlanner.Requirement commitRequest(int index, long parallelism) { return null; }
     default boolean matchesPort(MachineCapability port) { return true; }

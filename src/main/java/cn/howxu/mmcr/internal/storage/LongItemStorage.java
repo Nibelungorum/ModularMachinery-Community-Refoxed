@@ -9,7 +9,7 @@ import net.neoforged.neoforge.items.IItemHandlerModifiable;
  *
  * @author howxu <dev@howxu.cn>
  */
-public class LongItemStorage implements IItemHandlerModifiable {
+public class LongItemStorage implements IItemHandlerModifiable, SlotAmounts {
     private final LongSlotStorage<ItemStack> storage;
     private final Predicate<ItemStack> validator;
 

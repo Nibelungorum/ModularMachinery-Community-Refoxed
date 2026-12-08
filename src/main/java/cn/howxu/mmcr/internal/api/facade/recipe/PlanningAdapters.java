@@ -30,7 +30,6 @@ import cn.howxu.mmcr.api.capability.status.StatusSeverity;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
-import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.publicapi.recipe.IoDirection;
 import cn.howxu.mmcr.publicapi.recipe.extension.*;
@@ -168,9 +167,11 @@ public final class PlanningAdapters {
         public ReservationsView reservations() { return new Reservations(context.reservations()); }
         public RequirementPlanSpec plan(RequirementSpec requirement) {
             MachineRequirement value = RequirementAdapters.unwrap(requirement);
-            RequirementType<?> type = RequirementHandlerRegistry.canonicalType(value.type());
-            if (type != value.type()) throw new IllegalArgumentException("Requirement must have a canonical registered type");
-            return wrap(PlanningAdapters.plan(type, value, source, context));
+            return wrap(handler(value).plan(value, RequirementPlanner.matchingCapabilities(value, source), context));
+        }
+        public boolean hasFinishReceiver(RequirementSpec requirement) {
+            MachineRequirement value = RequirementAdapters.unwrap(requirement);
+            return handler(value).hasFinishReceiver(value, RequirementPlanner.matchingCapabilities(value, source), context);
         }
         public RequirementPlanSpec prepared(long maximum, List<RecipeOperation> operations) {
             return wrap(new RequirementPlan(context.requirementIndex(), maximum,
@@ -197,10 +198,10 @@ public final class PlanningAdapters {
         }
     }
     @SuppressWarnings("unchecked")
-    private static <R extends MachineRequirement> RequirementPlan plan(RequirementType<?> type, MachineRequirement value,
-            List<MachineCapability> capabilities, PlanningContext context) {
-        return ((RequirementType<R>) type).handler().plan((R) value,
-                RequirementPlanner.matchingCapabilities(value, capabilities), context);
+    private static RequirementHandler<MachineRequirement> handler(MachineRequirement value) {
+        var handler = RequirementHandlerRegistry.handlerFor(value.type());
+        if (handler == null) throw new IllegalArgumentException("Requirement must have a canonical registered type");
+        return (RequirementHandler<MachineRequirement>) handler;
     }
     public static <T> RequirementHandler.ResourceWakeup wakeup(ResourceWakeupSpec<T> spec) {
         RequirementHandler.WakeupReason reason = switch (spec.reason()) {

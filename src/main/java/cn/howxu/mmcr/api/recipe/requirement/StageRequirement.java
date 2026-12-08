@@ -3,6 +3,11 @@ package cn.howxu.mmcr.api.recipe.requirement;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.StageRequirementSpec;
+import cn.howxu.mmcr.api.capability.status.FailureReason;
+import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
@@ -12,7 +17,14 @@ import net.minecraft.resources.ResourceLocation;
 /**
  * @author howxu <dev@howxu.cn>
  */
-public record StageRequirement(RecipeModifier.IOType io, int minStage) implements MachineRequirement {
+public record StageRequirement(RecipeModifier.IOType io, int minStage) implements StructureCondition {
+    @Override public StageRequirementSpec publicView() { return RequirementAdapters.view(this); }
+    @Override public boolean displaysIngredientSlot() { return false; }
+    @Override public int checkOrder(boolean discovery) { return discovery ? -1 : 1; }
+    @Override public FailureReason checkStructure(ControllerRuntimeSnapshot snapshot) {
+        return Math.max(1, snapshot.structure().matchedStage()) < minStage ? BuiltinFailureReasons.STAGE_INSUFFICIENT : null;
+    }
+
     private static final ResourceLocation TYPE_ID = MMCR.id("stage");
     public static final MapCodec<StageRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
             Codec.STRING.fieldOf("type").forGetter(ignored -> TYPE_ID.toString()),

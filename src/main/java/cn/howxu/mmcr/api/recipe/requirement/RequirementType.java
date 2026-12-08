@@ -27,6 +27,9 @@ public interface RequirementType<R extends MachineRequirement> {
         return Set.of(id());
     }
 
+    /** Load-time validation of declared values (not rerun on live modifier or registry changes). */
+    default Consumer<List<MachineRequirement>> declarationValidator() { return null; }
+
     /** Stable contribution shared by all types subject to the same whole-recipe constraint. */
     default Consumer<List<MachineRequirement>> recipeValidator() { return null; }
 

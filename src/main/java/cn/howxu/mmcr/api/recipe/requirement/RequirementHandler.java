@@ -36,6 +36,19 @@ public interface RequirementHandler<R extends MachineRequirement> {
         throw new IllegalStateException("No read-only retained input for " + value.type().id());
     }
 
+    /**
+     * Is there a destination for this finish output, regardless of remaining capacity? Called only
+     * for optional finish outputs, with routed capabilities and earlier outputs' reservations.
+     * This is read-only: false permits discarding the entire output. A full or indeterminate
+     * destination must return true so that normal, full-quantity planning decides the outcome.
+     */
+    default boolean hasFinishReceiver(R value, List<MachineCapability> ports, PlanningContext context) {
+        return !ports.isEmpty();
+    }
+
+    /** Whether planFixed provides a deterministic input debit for this particular payload. */
+    default boolean supportsInputDebit(R value) { return false; }
+
     /** Optional exact-parallelism plan. Null retains the ordinary reservation/materialization path. */
     default RequirementPlan.OperationPlan planFixed(R value, List<MachineCapability> capabilities, PlanningContext context) {
         return null;

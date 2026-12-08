@@ -88,6 +88,9 @@ public final class EnergyRequirementHandler implements RequirementHandler<Energy
                         allowPartialOutput, false)));
     }
 
+    @Override
+    public boolean supportsInputDebit(EnergyRequirement value) { return value.io().isInput(); }
+
     /** Materializes exactly the requested parallelism without searching for an energy maximum. */
     public RequirementPlan.OperationPlan planFixed(EnergyRequirement requirement,
                                                    List<MachineCapability> candidates,

@@ -15,6 +15,8 @@ public interface PlanningView {
     List<CapabilityAccess> capabilities();
     ReservationsView reservations();
     RequirementPlanSpec plan(RequirementSpec requirement);
+    /** Delegates finish routing to the requirement's handler, against the same ports and reservations as plan. */
+    default boolean hasFinishReceiver(RequirementSpec requirement) { return !capabilities().isEmpty(); }
     RequirementPlanSpec prepared(long maxParallelism, List<RecipeOperation> operations);
     RequirementPlanSpec deferred(long maxParallelism, OperationPlanner operations, ReservationPlanner reservations);
     RequirementPlanSpec blocked(PlanStatus failure);

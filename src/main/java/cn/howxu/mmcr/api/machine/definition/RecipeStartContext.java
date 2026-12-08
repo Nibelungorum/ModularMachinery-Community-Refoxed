@@ -4,10 +4,9 @@ import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.IntegrationTypeHelper;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeItemInput;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -92,22 +91,16 @@ public final class RecipeStartContext {
     public boolean replaceExactItemInputCount(Item item, int expectedCount, int replacementCount) {
         Objects.requireNonNull(item, "item");
         if (expectedCount < 1 || replacementCount < 1) throw new IllegalArgumentException("item counts must be positive");
-        List<MachineRequirement> next = new ArrayList<>(requirements.size());
-        boolean replaced = false;
-        for (MachineRequirement requirement : requirements) {
-            if (!replaced && requirement instanceof cn.howxu.mmcr.api.recipe.requirement.ItemRequirement input
-                    && input.io() == IOType.INPUT && input.count() == expectedCount
-                    && input.item() != null && input.item().getItems().length == 1
-                    && input.item().getItems()[0].getItem() == item) {
-                next.add(new cn.howxu.mmcr.api.recipe.requirement.ItemRequirement(input.io(), input.item(),
-                        replacementCount, input.stack(), input.chance(), input.tags(), input.components(), input.consumeChance()));
-                replaced = true;
-            } else {
-                next.add(requirement);
-            }
+        for (int index = 0; index < requirements.size(); index++) {
+            if (!(requirements.get(index) instanceof RecipeItemInput input) || !input.io().isInput()) continue;
+            var replacement = input.replaceExactCount(item, expectedCount, replacementCount);
+            if (replacement == null) continue;
+            var next = new ArrayList<>(requirements);
+            next.set(index, replacement);
+            setRequirements(next);
+            return true;
         }
-        if (replaced) setRequirements(next);
-        return replaced;
+        return false;
     }
 
     public List<MachineRequirement> requirements() {

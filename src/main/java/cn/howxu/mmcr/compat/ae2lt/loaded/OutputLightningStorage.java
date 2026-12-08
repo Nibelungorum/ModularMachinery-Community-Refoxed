@@ -27,6 +27,8 @@ public final class OutputLightningStorage extends InventoryLightningStorage {
         this.changed = changed;
         this.localBuffer = localBuffer;
     }
+    // Network output supports both tiers even when the network is full or temporarily offline.
+    @Override public boolean hasFinishReceiver(LightningTier tier, PlanningReservations reservations) { return true; }
     @Override public long reserveOutput(LightningTier tier, long amount, PlanningReservations reservations) {
         MEStorage storage = network.get();
         long accepted = 0L;

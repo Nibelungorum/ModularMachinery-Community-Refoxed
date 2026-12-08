@@ -12,6 +12,9 @@ import java.util.List;
  * @author howxu <dev@howxu.cn>
  */
 public interface ChemicalOutputAdmission {
+    /** Whole-storage route, independent of current capacity or local tank contents. */
+    default boolean acceptsOutputType(ChemicalStack identity) { return true; }
+
     long outputAvailable(ChemicalStack identity, PlanningReservations reservations);
 
     List<CapabilityRequests.ResourceAction<ChemicalStack>> reserveOutput(

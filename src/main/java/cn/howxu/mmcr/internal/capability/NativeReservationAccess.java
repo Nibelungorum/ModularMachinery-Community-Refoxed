@@ -20,11 +20,31 @@ public interface NativeReservationAccess {
 
     long storedAmount(int slot);
 
+    /** Structural slot limit for this key, not remaining space; negative means this view cannot insert. */
+    default long finishSlotLimit(int slot, Object key, long visibleLimit) { return visibleLimit; }
+
+    /** Compares the physical key, including other resource families hidden by a typed slot projection. */
+    default boolean matchesOutputSlot(int slot, Object resource, PlanningReservations reservations, long visibleLimit) {
+        Object key = resourceKey(resource);
+        if (key == null) return false;
+        Object current = reservations.nativeKey(reservationIdentity(), reservationSlot(slot), storedKey(slot));
+        return acceptsFinishKey(current, key, finishSlotLimit(slot, key, visibleLimit));
+    }
+
+    static boolean acceptsFinishKey(Object current, Object wanted, long slotLimit) {
+        return wanted != null && slotLimit >= 0L && (current == null ? slotLimit > 0L : wanted.equals(current));
+    }
+
     /** Remaining inventory-wide budget for a complete resource key, or -1 when only slots are bounded. */
     default long insertionBudget(Object key) { return -1L; }
 
     /** Worker slot snapshots cannot represent shared insertion budgets. */
     default boolean requiresServerOutputPlanning() { return false; }
+
+    /** A whole destination (e.g. a network) remains a route at zero capacity. */
+    default boolean hasWholeOutputReceiver(Object resource, PlanningReservations reservations) {
+        return outputAvailable(resource, reservations) >= 0L;
+    }
 
     /** Whole-destination output capacity, or -1 to use ordinary slot planning. */
     default long outputAvailable(Object resource, PlanningReservations reservations) { return -1L; }

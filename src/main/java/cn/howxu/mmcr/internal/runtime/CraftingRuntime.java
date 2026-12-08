@@ -37,11 +37,9 @@ import cn.howxu.mmcr.api.recipe.EffectiveRecipe;
 import cn.howxu.mmcr.api.recipe.EffectiveRecipeResolver;
 import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeEnergyRate;
+import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
+import cn.howxu.mmcr.api.recipe.requirement.WatchedCondition;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementExecutionPolicy;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
@@ -56,11 +54,8 @@ import cn.howxu.mmcr.api.capability.facet.RecipeEnergyPrefetchFacet;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.internal.capability.CapabilityFactories;
 import cn.howxu.mmcr.api.capability.plan.LaneReservations;
-import cn.howxu.mmcr.api.compat.create.CreateFailureReasons;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
 import cn.howxu.mmcr.internal.recipe.RecipeThread;
-import cn.howxu.mmcr.compat.create.StressSession;
-import cn.howxu.mmcr.compat.create.StressRequirement;
 import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
 import cn.howxu.mmcr.internal.sync.FailureStatusCodec;
 import cn.howxu.mmcr.internal.sync.FailureStatusMigration;
@@ -76,7 +71,6 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.neoforged.neoforge.fluids.FluidStack;
 import com.mojang.serialization.JsonOps;
 import org.jetbrains.annotations.Nullable;
 
@@ -209,13 +203,13 @@ public final class CraftingRuntime {
     boolean timerOnly() {
         var behavior = recipeBehavior(controller.executionRuntimeSnapshot());
         return behavior != null && !behavior.hasRecipeTick() && !components.hasTickFacets() && activePrefetches.isEmpty()
-                && perTickRequirements().stream().allMatch(r -> r instanceof StressRequirement && r.io().isInput());
+                && perTickRequirements().stream().allMatch(r -> r.io().isInput() && r instanceof WatchedCondition);
     }
 
     void startClock(long now, Runnable conditionChanged) {
         clockStart = now;
-        if (!perTickRequirements().isEmpty()) {
-            laneReservations.holding(StressSession.class, StressSession::new).whenConditionChanges(conditionChanged);
+        for (var requirement : perTickRequirements()) {
+            if (requirement instanceof WatchedCondition condition) condition.watch(laneReservations, conditionChanged);
         }
     }
 
@@ -229,7 +223,7 @@ public final class CraftingRuntime {
         return (int) Math.min(totalTick(), activeRecipe.getTick() + Math.max(0L, now - clockStart));
     }
 
-    boolean refreshStressCondition() {
+    boolean refreshWatchedConditions() {
         if (perTickRequirements().isEmpty()) return true;
         var recipe = activeRecipe;
         var plan = planPerTick(context(controller.executionRuntimeSnapshot()));
@@ -251,7 +245,7 @@ public final class CraftingRuntime {
     boolean wakesFor(ResourceAvailabilityNotifier.Reason reason, @Nullable Object resource) {
         if (finishPending()) return reason == ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY;
         if (failure == null || failure.reason() == null) return false;
-        // Retained Create loads have their own threshold-specific subscriber.
+        // A retained clock condition has its own threshold-specific notification.
         if (timerOnly() && isPowerWait(failure) && !perTickRequirements().isEmpty()) return false;
         for (var requirement : effectiveRequirements) {
             for (var wake : RequirementHandlerRegistry.resourceWakeupsFor(requirement)) {
@@ -384,15 +378,11 @@ public final class CraftingRuntime {
     }
 
     private MachineRequirement finishRequirement(MachineOutput output, List<String> tags) {
-        if (output == null || !Float.isFinite(output.chance()) || output.chance() < 0F || output.chance() > 1F
-                || output instanceof MachineOutput.ItemOutput item && item.stack().isEmpty()
-                || output instanceof MachineOutput.FluidOutput fluid && fluid.stack().isEmpty()) {
+        if (output == null || !output.validExecutionValue()) {
             throw new IllegalArgumentException("Recipe outputs must contain valid, non-empty values");
         }
         MachineRequirement requirement = OutputRegistry.toRequirement(output, tags);
-        if (requirement == null || requirement.io() != IOType.OUTPUT
-                || requirement instanceof ItemRequirement item && item.stack().isEmpty()
-                || requirement instanceof FluidRequirement fluid && fluid.stack().isEmpty()) {
+        if (requirement == null || requirement.io() != IOType.OUTPUT || !requirement.validExecutionValue()) {
             throw new IllegalArgumentException("Output type must produce an output requirement: " + output.outputType().id());
         }
         return requirement;
@@ -493,7 +483,7 @@ public final class CraftingRuntime {
                 .withReservationOwner(laneReservations).forPatternStart(inputs, source);
         var facets = prefetchFacets(inputs);
         var requirements = facets.isEmpty() ? recipe.requirements() : recipe.requirements().stream()
-                .filter(req -> !(req instanceof EnergyRequirement && req.io().isInput())).toList();
+                .filter(req -> !RecipeEnergyRate.isInput(req)).toList();
         var planned = context.planStartRequirements(requirements,
                 recipe.parallelismLimit(), false);
         if (!planned.successful() || planned.plan() == null) return 0;
@@ -574,12 +564,9 @@ public final class CraftingRuntime {
     private static Map<Object, Long> promisedOutputTotals(List<MachineOutput> outputs, long parallelism) {
         Map<Object, Long> totals = new LinkedHashMap<>();
         for (MachineOutput output : outputs) {
-            if (output instanceof MachineOutput.ItemOutput item && item.components().hasNonExactValues()) {
-                throw new IllegalArgumentException("Non-exact output components");
-            }
             long amount = MachineOutput.scaledAmount(output);
             if (amount <= 0L) throw new IllegalArgumentException("Invalid output amount");
-            var identity = output.aggregationIdentity();
+            var identity = output.patternPromiseIdentity();
             if (identity == null) throw new IllegalArgumentException("Unknown output identity");
             Object key = List.of(output.outputType(), identity);
             // Two independent chance rolls are not interchangeable with one larger chance stack.
@@ -1511,16 +1498,10 @@ public final class CraftingRuntime {
             var a = before.get(i);
             var b = after.get(i);
             if (b == null || a.outputType() != b.outputType() || a.chance() != b.chance()) return false;
-            if (a instanceof MachineOutput.ItemOutput item && b instanceof MachineOutput.ItemOutput other) {
-                if (!MachineOutput.sameItemOutputResource(item, other)) return false;
-            } else if (a instanceof MachineOutput.FluidOutput fluid && b instanceof MachineOutput.FluidOutput other) {
-                if (fluid.stack().getAmount() != other.stack().getAmount()
-                        || !FluidStack.isSameFluidSameComponents(fluid.stack(), other.stack())) return false;
-            } else if (!a.equals(b)) {
+            if (!a.sameResource(b, () -> {
                 var ops = registryAccess().createSerializationContext(NbtOps.INSTANCE);
-                if (!MachineOutput.CODEC.encodeStart(ops, a).getOrThrow()
-                        .equals(MachineOutput.CODEC.encodeStart(ops, b).getOrThrow())) return false;
-            }
+                return MachineOutput.CODEC.encodeStart(ops, a).getOrThrow().equals(MachineOutput.CODEC.encodeStart(ops, b).getOrThrow());
+            })) return false;
         }
         return true;
     }
@@ -1636,7 +1617,7 @@ public final class CraftingRuntime {
     public void resume() {
         if (active() && !errorPaused()) {
             status = failure == null ? CraftingStatus.working() : CraftingStatus.failure(failureUnloc(failure));
-            if (timerOnly() && !perTickRequirements().isEmpty()) refreshStressCondition();
+            if (timerOnly() && !perTickRequirements().isEmpty()) refreshWatchedConditions();
             controller.recipeRuntime().resume(this);
         }
     }
@@ -2238,8 +2219,12 @@ public final class CraftingRuntime {
         return status;
     }
 
-    private static boolean isPowerWait(ExecutionStatus status) {
-        return status != null && CreateFailureReasons.isPowerFailure(status.reason());
+    private boolean isPowerWait(ExecutionStatus status) {
+        if (status == null) return false;
+        for (var requirement : effectiveRequirements) {
+            if (requirement instanceof WatchedCondition condition && condition.retainsInputOn(status.reason())) return true;
+        }
+        return false;
     }
 
     private CraftingStatus finishBlocked(@Nullable ExecutionStatus nextFailure) {
@@ -2324,7 +2309,7 @@ public final class CraftingRuntime {
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
             if (requirement.io() != RecipeModifier.IOType.INPUT) continue;
-            if (!facets.isEmpty() && requirement instanceof EnergyRequirement) continue;
+            if (!facets.isEmpty() && RecipeEnergyRate.isInput(requirement)) continue;
             indexes.add(index);
         }
         return List.copyOf(indexes);
@@ -2401,7 +2386,7 @@ public final class CraftingRuntime {
             Set<Integer> unpaidInputs = new HashSet<>(preflightIndexes);
             List<Integer> energyIndexes = new ArrayList<>();
             for (int index = 0; index < requirements.size(); index++) {
-                if (requirements.get(index) instanceof EnergyRequirement energy && energy.io() == IOType.INPUT) {
+                if (RecipeEnergyRate.isInput(requirements.get(index))) {
                     unpaidInputs.add(index);
                     energyIndexes.add(index);
                 }
@@ -2739,7 +2724,7 @@ public final class CraftingRuntime {
     private static long prefetchedEnergyPerTick(List<MachineRequirement> requirements, long parallelism) {
         long total = 0L;
         for (MachineRequirement requirement : requirements) {
-            if (requirement instanceof EnergyRequirement energy && energy.io() == RecipeModifier.IOType.INPUT) {
+            if (requirement instanceof RecipeEnergyRate energy && energy.io().isInput()) {
                 total = SaturatingLong.add(total, SaturatingLong.multiply(energy.fePerTick(), parallelism));
             }
         }
@@ -2966,8 +2951,8 @@ public final class CraftingRuntime {
         for (int index = 0; index < source.size(); index++) {
             MachineRequirement requirement = source.get(index);
             if (requirement.io() == RecipeModifier.IOType.INPUT) {
-                if (requirement instanceof LevelRequirement || requirement instanceof StageRequirement) continue;
-                if (hasPrefetches && requirement instanceof EnergyRequirement) continue;
+                if (requirement instanceof StructureCondition) continue;
+                if (hasPrefetches && RecipeEnergyRate.isInput(requirement)) continue;
                 // A zero payment bit records the actual inventory effect, not a future obligation.
                 if (consumedAtStart.contains(index) || retainedInputs.contains(index)) continue;
                 requirements.add(requirement);

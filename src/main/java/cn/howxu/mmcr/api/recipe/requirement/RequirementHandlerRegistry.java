@@ -90,6 +90,10 @@ public final class RequirementHandlerRegistry {
         return policy == null ? RequirementExecutionPolicy.LEGACY : policy;
     }
 
+    public static boolean supportsInputDebit(MachineRequirement requirement) {
+        return requirement.io().isInput() && Boolean.TRUE.equals(dispatch(requirement, (handler, value) -> handler.supportsInputDebit(value)));
+    }
+
     public static CapabilityResult checkStart(MachineRequirement requirement, List<MachineCapability> ports, PlanningContext context) {
         CapabilityResult result = dispatch(requirement, (handler, value) -> handler.checkStart(value, ports, context));
         if (result == null) throw new IllegalStateException("Missing startup handler: " + requirement.type().id());

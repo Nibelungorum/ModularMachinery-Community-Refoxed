@@ -66,9 +66,8 @@ public final class RecipeFinishContext {
     public void setOutputs(List<MachineOutput> outputs) {
         List<MachineOutput> copies = MachineOutput.copyList(Objects.requireNonNull(outputs, "outputs"));
         for (MachineOutput output : copies) {
-            if (output instanceof MachineOutput.ItemOutput item && item.stack().isEmpty()
-                    || output instanceof MachineOutput.FluidOutput fluid && fluid.stack().isEmpty()) {
-                throw new IllegalArgumentException("Built-in recipe outputs must not be empty");
+            if (!output.validExecutionValue()) {
+                throw new IllegalArgumentException("Invalid recipe output: " + output.outputType().id());
             }
         }
         this.outputs = new ArrayList<>(copies);
