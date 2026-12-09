@@ -19,7 +19,6 @@ final class RecipeSearchTestSupport {
     static final ResourceLocation ITEM = BuiltinCapabilityDefinitions.ITEM_TYPE.id();
     static final AsyncResourceValue IRON = new AsyncResourceValue(ResourceLocation.parse("minecraft:iron_ingot"), "{}");
     static final Scope LEGACY = new Scope(InputScope.legacy(), Set.of());
-    static final Overlap NO_OVERLAP = new Overlap(Set.of(), false, false, false);
 
     private RecipeSearchTestSupport() {}
 
@@ -55,7 +54,7 @@ final class RecipeSearchTestSupport {
     static Candidate candidate(String id, long maximum, List<Rule> rules, List<Scope> scopes) {
         return new Candidate(ResourceLocation.parse("test:" + id), 0, (int) rules.stream()
                 .filter(rule -> rule.direction() == IOType.INPUT).count(), maximum, null, rules, scopes,
-                NO_OVERLAP, null, -1);
+                null, -1);
     }
 
     static AsyncCapabilitySnapshot pool(long available) {

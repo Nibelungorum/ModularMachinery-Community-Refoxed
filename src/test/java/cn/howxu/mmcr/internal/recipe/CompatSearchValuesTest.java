@@ -48,7 +48,6 @@ import cn.howxu.mmcr.compat.pneumaticcraft.PneumaticRecipeTypes;
 import cn.howxu.mmcr.internal.capability.CapabilityFactories;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Candidate;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Kind;
-import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Overlap;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Rule;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Scope;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
@@ -129,20 +128,11 @@ class CompatSearchValuesTest {
                         false, true, Set.of(), null, List.of(), AirFailureReasons.OUTPUT_BLOCKED.id(), condition));
             }
             var candidate = new Candidate(MMCR.id("expected_air"), 0, 0, 100L, null, rules,
-                    List.of(new Scope(InputScope.legacy(), Set.of())), new Overlap(Set.of(), false, false, false), null, -1);
+                    List.of(new Scope(InputScope.legacy(), Set.of())), null, -1);
             var snapshot = new RecipeSearchSnapshot(new RecipeSearchSnapshot.Stamp(0, 0, 0, 0, 0, 0, 0, 100, 1),
                     List.of(), List.of(candidate));
-            AtomicInteger draws = new AtomicInteger();
-            var planner = new RecipeSearchPlanner(snapshot, () -> {
-                draws.incrementAndGet();
-                return 0.5D;
-            });
-            var result = CompletableFuture.supplyAsync(planner::advance).join();
-            assertThat(result).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class,
-                    match -> assertThat(match.parallelism()).isEqualTo(count == 1 ? 35L : 17L));
-            assertThat(draws).hasValue(count);
-            assertThat(planner.advance()).isSameAs(result);
-            assertThat(draws).hasValue(count);
+            assertThat(CompatSearchCaptureTest.advance(snapshot)).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class,
+                    batch -> assertThat(batch.candidates().getFirst().recipeId()).isEqualTo(candidate.id()));
         }
     }
 
@@ -237,24 +227,36 @@ class CompatSearchValuesTest {
             var capabilities = new CapabilitySnapshot(List.of());
             var recipe = CompatSearchCaptureTest.recipe(List.of(requirement), false);
             CompatSearchCaptureTest.assertEquivalent(capabilities, recipe);
-            var expected = new CraftingContext(capabilities).planStartResult(recipe, 16L);
+            var expected = new CraftingContext(capabilities).planRequirements(recipe.requirements().stream()
+                .filter(rule -> RecipeSearchCapture.searchesInput(rule.searchProjection())).toList(), 1L, Map.of());
             var request = AsyncRequirementPlanner.captureRecipeSearch(CompatSearchCaptureTest.runtime(), List.of(recipe), 16L,
                     capabilities, List.of(), 0L, new EffectiveRecipeSet.Cache());
-            var result = request.result(CompletableFuture.supplyAsync(() -> request.newPlanner().advance()).join());
+            var result = request.result(CompletableFuture.supplyAsync(() -> request.newPlanner().advance(1)).join());
             assertThat(result.failure()).isNull();
-            assertThat(result.result().failureReport().primary().reason()).isSameAs(expected.failure().reason());
+            if (expected.successful()) assertThat(result.matches()).extracting(match -> match.recipe()).containsExactly(recipe);
+            else assertThat(result.missed().failureReport().primary().reason()).isSameAs(expected.failure().reason());
         }
     }
 
     @Test
-    void thirdPartyFacetsRemainBehindLiveCapabilityProof() {
-        var air = CompatSearchCaptureTest.recipe(List.of(AirRequirement.input(1L, 0F)), false);
-        var stress = CompatSearchCaptureTest.recipe(List.of(StressRequirement.input(1D, 1D)), false);
-        assertThat(CompatSearchCaptureTest.capture(new CapabilitySnapshot(List.of(new AirPort(100, IOType.INPUT))),
-                List.of(air)).candidates().getFirst().proofReason()).isEqualTo(RecipeSearchProof.Reason.LIVE_CAPABILITY);
-        assertThat(CompatSearchCaptureTest.capture(new CapabilitySnapshot(List.of(
-                new StressPort(new Object(), IOType.INPUT, 16D, 100D, 0D))), List.of(stress))
-                .candidates().getFirst().proofReason()).isEqualTo(RecipeSearchProof.Reason.LIVE_CAPABILITY);
+    void continuous_third_party_conditions_wait_for_the_server_admission_check() {
+        var air = AirRequirement.input(20L, 2F);
+        var stress = StressRequirement.input(1D, 32D);
+        for (var requirement : List.<MachineRequirement>of(air, stress)) {
+            var port = requirement == air ? new AirPort(0, IOType.INPUT)
+                    : new StressPort(new Object(), IOType.INPUT, 16D, 100D, 0D);
+            var capabilities = new CapabilitySnapshot(List.of(port));
+            var recipe = CompatSearchCaptureTest.recipe(List.of(requirement), false);
+            var capture = CompatSearchCaptureTest.capture(capabilities, List.of(recipe));
+            assertThat(CompatSearchCaptureTest.advance(capture)).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class,
+                    batch -> assertThat(batch.candidates()).extracting(RecipeSearchPlanner.BaseCandidate::recipeId)
+                            .containsExactly(recipe.id()));
+            // Both guarded ports assert server affinity when touched by their real registered handler.
+            var live = new CraftingContext(capabilities).planRequirements(List.of(requirement), 1L, Map.of());
+            assertThat(live.successful()).isFalse();
+            assertThat(live.failure().reason()).isIn(AirFailureReasons.INSUFFICIENT_PRESSURE,
+                    AirFailureReasons.INSUFFICIENT_AIR, CreateFailureReasons.INSUFFICIENT_RPM);
+        }
     }
 
     private static void assertEquivalent(List<? extends MachineRequirement> requirements, List<? extends Fixture> fixtures,
@@ -262,11 +264,13 @@ class CompatSearchValuesTest {
         List<MachineRequirement> values = new ArrayList<>(requirements);
         var recipe = CompatSearchCaptureTest.recipe(values, partial);
         var capabilities = new CapabilitySnapshot(new ArrayList<>(fixtures));
-        var expected = new CraftingContext(capabilities).planStartResult(recipe, 16L);
+        var expected = new CraftingContext(capabilities).planRequirements(recipe.requirements().stream()
+                .filter(rule -> RecipeSearchCapture.searchesInput(rule.searchProjection())).toList(), 1L, Map.of());
         Map<Object, Integer> identities = new IdentityHashMap<>();
         List<Rule> rules = new ArrayList<>();
         for (int index = 0; index < requirements.size(); index++) {
             var requirement = requirements.get(index);
+            if (!RecipeSearchCapture.searchesInput(requirement.searchProjection())) continue;
             boolean output = requirement.io() == RecipeModifier.IOType.OUTPUT;
             IOType direction = output ? IOType.OUTPUT : IOType.INPUT;
             Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -293,14 +297,14 @@ class CompatSearchValuesTest {
             }
         }
         var candidate = new Candidate(recipe.id(), 0, recipe.inputRequirementCount(), 16L, null, rules,
-                List.of(new Scope(InputScope.legacy(), Set.of())), new Overlap(Set.of(), false, false, false), null, -1);
+                List.of(new Scope(InputScope.legacy(), Set.of())), null, -1);
         var snapshot = new RecipeSearchSnapshot(new RecipeSearchSnapshot.Stamp(0, 0, 0, 0, 0, 0, 0, 16, 1),
                 List.of(), List.of(candidate));
         var actual = CompatSearchCaptureTest.advance(snapshot);
         String description = requirements + " ports=" + fixtures;
         if (expected.successful()) {
-            assertThat(actual).as(description).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class,
-                    match -> assertThat(match.parallelism()).as(description).isEqualTo(expected.plan().parallelism()));
+            assertThat(actual).as(description).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class,
+                    batch -> assertThat(batch.candidates().getFirst().recipeId()).as(description).isEqualTo(recipe.id()));
         } else assertThat(actual).as(description).isInstanceOfSatisfying(RecipeSearchPlanner.NoMatch.class,
                 result -> assertThat(result.failures()).singleElement().satisfies(failure ->
                         assertThat(failure.reasonId()).as(description).isEqualTo(expected.failure().reason().id())));

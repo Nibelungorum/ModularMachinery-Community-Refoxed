@@ -14,12 +14,14 @@ import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.compat.ars_nouveau.ArsNouveauRecipeTypes;
+import cn.howxu.mmcr.compat.ars_nouveau.SourceFailureReasons;
 import cn.howxu.mmcr.compat.ars_nouveau.SourceRequirement;
 import cn.howxu.mmcr.compat.ars_nouveau.SourceRequirementHandler;
 import cn.howxu.mmcr.compat.ars_nouveau.loaded.SourcePortCapability;
 import cn.howxu.mmcr.compat.ars_nouveau.loaded.SourcePortStorage;
 import cn.howxu.mmcr.compat.botania.BotaniaRecipeTypes;
 import cn.howxu.mmcr.compat.botania.ManaPortCapability;
+import cn.howxu.mmcr.compat.botania.ManaFailureReasons;
 import cn.howxu.mmcr.compat.botania.ManaRequirement;
 import cn.howxu.mmcr.compat.botania.ManaRequirementHandler;
 import cn.howxu.mmcr.compat.botania.ManaStorage;
@@ -49,6 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author howxu <dev@howxu.cn>
  */
 class CompatSearchCaptureTest {
+    private AutoCloseable reasons;
     private ServerThreadTestScope server;
     private RequirementHandlerRegistry.TestScope requirements;
     private OutputRegistry.TestScope outputs;
@@ -61,6 +64,7 @@ class CompatSearchCaptureTest {
     @BeforeEach
     void setup() throws Exception {
         server = ServerThreadTestScope.open();
+        reasons = TestBootstrap.openFailureReasons(() -> { SourceFailureReasons.register(); ManaFailureReasons.register(); });
         requirements = RequirementHandlerRegistry.openTestScope();
         outputs = OutputRegistry.openTestScope();
         sourceNative = SourceRequirement.supportsSearchSnapshot();
@@ -79,6 +83,7 @@ class CompatSearchCaptureTest {
         else ManaRequirement.installUnavailableHandler();
         outputs.close();
         requirements.close();
+        reasons.close();
         server.close();
     }
 
@@ -143,17 +148,7 @@ class CompatSearchCaptureTest {
             var snapshot = capture(capabilities(sourcePort, sourcePort, manaPort, manaPort),
                     List.of(recipe(requirements, false)));
             assertThat(snapshot.candidates().getFirst().proofReason()).isNull();
-            AtomicInteger draws = new AtomicInteger();
-            var planner = new RecipeSearchPlanner(snapshot, () -> {
-                draws.incrementAndGet();
-                return 0.5D;
-            });
-            var result = CompletableFuture.supplyAsync(planner::advance).join();
-            assertThat(result).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class,
-                    match -> assertThat(match.parallelism()).isEqualTo(count == 1 ? 7L : 3L));
-            assertThat(draws).hasValue(requirements.size());
-            assertThat(planner.advance()).isSameAs(result);
-            assertThat(draws).hasValue(requirements.size());
+            assertThat(advance(snapshot)).isInstanceOf(RecipeSearchPlanner.Batch.class);
             assertThat(source.amount()).isEqualTo(source.capacity() - 50L);
             assertThat(mana.amount()).isEqualTo(mana.capacity() - 50L);
         }
@@ -167,8 +162,8 @@ class CompatSearchCaptureTest {
         var recipe = recipe(List.of(SourceRequirement.input(20L)), false);
         var snapshot = capture(capabilities, List.of(recipe));
         source.setAmount(0L);
-        assertThat(advance(snapshot)).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class,
-                match -> assertThat(match.parallelism()).isEqualTo(5L));
+        assertThat(advance(snapshot)).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class,
+                batch -> assertThat(batch.candidates().getFirst().recipeId()).isEqualTo(recipe.id()));
         assertEquivalent(capabilities, recipe);
         SourceRequirement.installHandler((value, ports, context) -> { throw new AssertionError("not a native planner"); });
         assertThat(capture(capabilities, List.of(recipe)).candidates().getFirst().proofReason())
@@ -183,16 +178,12 @@ class CompatSearchCaptureTest {
                 new SourcePortCapability(null, source, IOType.OUTPUT));
         var retained = recipe(List.of(SourceRequirement.input(20L, 0F), SourceRequirement.output(10L, 0.5F)), false);
         var snapshot = capture(capabilities, List.of(retained));
-        AtomicInteger samples = new AtomicInteger();
-        var result = new RecipeSearchPlanner(snapshot, () -> { samples.incrementAndGet(); return 0.75D; }).advance();
-        assertThat(result).isInstanceOf(RecipeSearchPlanner.Match.class);
-        assertThat(samples).hasValue(1);
+        assertThat(advance(snapshot)).isInstanceOf(RecipeSearchPlanner.Batch.class);
         var consumed = recipe(List.of(SourceRequirement.input(20L, 0.5F), SourceRequirement.input(20L)), false);
-        var consumedSnapshot = capture(capabilities, List.of(consumed));
-        assertThat(new RecipeSearchPlanner(consumedSnapshot, () -> 0.25D).advance())
-                .isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> assertThat(match.parallelism()).isEqualTo(2L));
-        assertThat(new RecipeSearchPlanner(consumedSnapshot, () -> 0.75D).advance())
-                .isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> assertThat(match.parallelism()).isEqualTo(5L));
+        source.setAmount(39L);
+        assertThat(advance(capture(capabilities, List.of(consumed)))).isInstanceOf(RecipeSearchPlanner.NoMatch.class);
+        source.setAmount(40L);
+        assertThat(advance(capture(capabilities, List.of(consumed)))).isInstanceOf(RecipeSearchPlanner.Batch.class);
     }
 
     @Test
@@ -201,12 +192,14 @@ class CompatSearchCaptureTest {
                 SourceRequirement.output(1L), ManaRequirement.output(1L))) {
             var capabilities = capabilities();
             var recipe = recipe(List.of(requirement), false);
-            var expected = new CraftingContext(capabilities).planStartResult(recipe, 16L);
+            var expected = new CraftingContext(capabilities).planRequirements(recipe.requirements().stream()
+                .filter(rule -> RecipeSearchCapture.searchesInput(rule.searchProjection())).toList(), 1L, Map.of());
             var request = AsyncRequirementPlanner.captureRecipeSearch(runtime(), List.of(recipe), 16L,
                     capabilities, List.of(), 0L, new EffectiveRecipeSet.Cache());
-            var result = request.result(CompletableFuture.supplyAsync(() -> request.newPlanner().advance()).join());
+            var result = request.result(CompletableFuture.supplyAsync(() -> request.newPlanner().advance(1)).join());
             assertThat(result.failure()).isNull();
-            assertThat(result.result().failureReport().primary().reason()).isSameAs(expected.failure().reason());
+            if (expected.successful()) assertThat(result.matches()).extracting(match -> match.recipe()).containsExactly(recipe);
+            else assertThat(result.missed().failureReport().primary().reason()).isSameAs(expected.failure().reason());
         }
     }
 
@@ -221,18 +214,19 @@ class CompatSearchCaptureTest {
         var fallback = recipe(List.of(ManaRequirement.input(1L)), false);
         assertThat(specific.hasOverlappingInputs(fallback)).isTrue();
         assertThat(advance(capture(capabilities, List.of(specific, fallback))))
-                .isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> assertThat(match.conflictProne()).isTrue());
+                .isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch -> assertThat(batch.candidates())
+                        .extracting(RecipeSearchPlanner.BaseCandidate::recipeId).containsExactly(fallback.id()));
     }
 
     static void assertEquivalent(CapabilitySnapshot capabilities, MachineRecipe recipe) {
-        var expected = new CraftingContext(capabilities).planStartResult(recipe, 16L);
+        var expected = new CraftingContext(capabilities).planRequirements(recipe.requirements().stream()
+                .filter(rule -> RecipeSearchCapture.searchesInput(rule.searchProjection())).toList(), 1L, Map.of());
         var snapshot = capture(capabilities, List.of(recipe));
         assertThat(snapshot.candidates().getFirst().proofReason()).isNull();
         var actual = advance(snapshot);
         if (expected.successful()) {
-            assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> {
-                assertThat(match.parallelism()).isEqualTo(expected.plan().parallelism());
-                assertThat(match.scope()).isEqualTo(expected.plan().inputScope());
+            assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch -> {
+                assertThat(batch.candidates().getFirst().scope()).isEqualTo(expected.plan().inputScope());
             });
         } else assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.NoMatch.class, result ->
                 assertThat(result.failures()).singleElement().satisfies(failure ->
@@ -240,7 +234,7 @@ class CompatSearchCaptureTest {
     }
 
     static RecipeSearchPlanner.Outcome advance(RecipeSearchSnapshot snapshot) {
-        return CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join();
+        return CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join();
     }
 
     static RecipeSearchSnapshot capture(CapabilitySnapshot capabilities, List<MachineRecipe> recipes) {

@@ -1,263 +1,235 @@
 package cn.howxu.mmcr.internal.runtime;
 
-import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.capability.status.FailureReason;
-import cn.howxu.mmcr.api.machine.BlockArray;
-import cn.howxu.mmcr.api.machine.Machine;
-import cn.howxu.mmcr.api.machine.MachineControllerSpec;
 import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
 import cn.howxu.mmcr.api.machine.definition.RecipeStartContext;
-import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.OutputType;
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
+import cn.howxu.mmcr.api.recipe.RecipeRegistry;
+import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
-import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
+import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier.Reason;
 import cn.howxu.mmcr.test.ConfigTestSupport;
-import cn.howxu.mmcr.test.RuntimeTestFixtures;
+import cn.howxu.mmcr.test.RecipeTestMachine;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
-import com.electronwill.nightconfig.core.CommentedConfig;
 import com.mojang.serialization.Codec;
-import net.minecraft.core.BlockPos;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.neoforged.fml.config.IConfigSpec;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static cn.howxu.mmcr.test.RecipeTestMachine.item;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.craftingRuntime;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.endLevelTick;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.materialMatch;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.runLevelTick;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
-/** Output compatibility at the real capture, paid-tick and finish boundaries.
+/** Registered addon outputs at admission, the final paid tick and whole-batch delivery.
  * @author howxu <dev@howxu.cn>
  */
 class OutputProgramCompatibilityTest {
-    private static final ResourceLocation MACHINE = MMCR.id("test_cube");
-    private ServerThreadTestScope serverThread;
+    private ServerThreadTestScope thread;
     private OutputRegistry.TestScope outputs;
+    private Map<ResourceLocation, MachineRecipe> previous;
+    private RecipeTestMachine cell;
+    private CraftingRuntime lane;
 
-    @BeforeAll
-    static void bootstrap() throws Exception {
-        TestBootstrap.bootstrap();
+    @BeforeAll static void bootstrap() throws Exception {
         TestBootstrap.bootstrapCapabilities();
-        CommentedConfig config = CommentedConfig.inMemory();
-        ServerConfig.SPEC.correct(config);
-        var constructor = Class.forName("net.neoforged.fml.config.LoadedConfig").getDeclaredConstructors()[0];
-        constructor.setAccessible(true);
-        ServerConfig.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) constructor.newInstance(config, null, null));
+        ConfigTestSupport.ensureServerConfigLoaded();
     }
-
-    @BeforeEach
-    void prepare() throws Exception {
-        serverThread = ServerThreadTestScope.open();
+    @BeforeEach void prepare() throws Exception {
+        thread = ServerThreadTestScope.open();
+        previous = RecipeRegistry.dynamicSnapshot();
         outputs = OutputRegistry.openTestScope();
         OutputRegistry.register(CodecOutput.TYPE);
         OutputRegistry.register(AdaptedOutput.TYPE);
     }
-
-    @AfterEach
-    void cleanup() throws Exception {
+    @AfterEach void cleanup() throws Exception {
         try {
-            ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
+            if (cell != null) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(cell.level()));
+            RecipeRegistry.replaceDynamic(previous);
             outputs.close();
-        } finally {
-            serverThread.close();
+        } finally { thread.close(); }
+    }
+
+    private void start(RecipeBehavior behavior, MachineOutput output) {
+        cell = RecipeTestMachine.form("addon_finish", 0, behavior);
+        cell.stock(Items.COPPER_INGOT, 1);
+        cell.energy().energyStorage().setAmount(100);
+        var pool = cell.owner().currentRecipePoolId();
+        var base = MachineRecipe.fromCanonical(pool.withSuffix("_recipe"), pool, 1,
+                List.of(item(Items.COPPER_INGOT), new EnergyRequirement(7)), List.of(), List.of(), 0, 1, false, false, false, Set.of());
+        var recipe = MachineRecipe.withAdditionalOutputs(base, List.of(output));
+        RecipeRegistry.replaceDynamic(Map.of(recipe.id(), recipe));
+        assertThat(RecipeRegistry.getRecipe(recipe.id())).as("catalog admission").isSameAs(recipe);
+        lane = craftingRuntime(cell.owner());
+        var receipts = new ArrayList<Boolean>();
+        cell.owner().submitRecipeCandidate(materialMatch(cell.owner(), recipe), receipts::add);
+        assertThat(receipts).as("addon output %s; input remaining %s", output, cell.input().itemHandler().amount(0)).containsExactly(true);
+        assertThat(cell.input().itemHandler().amount(0)).isZero();
+        assertThat(energy()).isEqualTo(100);
+        assertThat(cell.output().itemHandler().amount(0)).isZero();
+    }
+
+    /** Isolates the restored-definition boundary from any rejection of a fresh, opaque recipe at admission. */
+    private void restoreOutput(RecipeBehavior behavior, MachineOutput effective) {
+        start(behavior, new MachineOutput.ItemOutput(new ItemStack(Items.IRON_NUGGET), 1F));
+        var owned = lane.activeRecipe();
+        owned.setEffectiveExecutionSnapshot(new RecipeStartContext.ExecutionSnapshot(1, owned.effectiveRequirements(), List.of(effective)));
+        if (effective instanceof CodecOutput) {
+            var paid = lane.ledger().state();
+            var checkpoint = new CompoundTag();
+            lane.save(checkpoint, cell.level().registryAccess());
+            lane.invalidate();
+            lane.load(checkpoint, cell.owner().resourceDomain(), cell.level().registryAccess());
+            assertThat(lane.ledger().state()).isEqualTo(paid);
+        } else {
+            // Malformed adapter values need not be accepted by the NBT decoder; exercise runtime restore itself.
+            lane.invalidate();
+            var current = cell.owner().executionRuntimeSnapshot();
+            lane.restore(owned, cell.owner().resourceDomain(), current.structure().version(), current.capabilityVersion(), current.modifierVersion(), current.stateVersion());
         }
+        lane.rebindCurrentVersions();
+        assertThat(lane.activeOutputs()).containsExactly(effective);
+        assertThat(cell.input().itemHandler().amount(0)).isZero();
+    }
+    private long energy() { return cell.energy().energyStorage().getAmountAsLong(); }
+    private void tick() { runLevelTick(cell.level()); endLevelTick(cell.level()); }
+    private void finalPayment() {
+        tick();
+        assertThat(energy()).isEqualTo(93);
+        assertThat(lane.finishPending()).isTrue();
+        assertThat(lane.ledger().state().finalTickPaid()).isTrue();
+        assertThat(cell.output().itemHandler().amount(0)).isZero();
+    }
+    private void assertBlocked(FailureReason reason) {
+        assertThat(lane.active()).isTrue();
+        assertThat(lane.finishPending()).isTrue();
+        assertThat(lane.ledger().state().finalTickPaid()).isTrue();
+        assertThat(lane.ledger().state().outputPaid()).isFalse();
+        assertThat(lane.failure().reason()).isEqualTo(reason);
+        assertThat(lane.failure().failure().trace().frames().getFirst().phase()).isEqualTo(FailurePhase.FINISH);
+        assertThat(energy()).isEqualTo(93);
+        assertThat(cell.output().itemHandler().amount(0)).isZero();
     }
 
-    @ParameterizedTest
-    @EnumSource(MachineWorkMode.class)
-    void codec_only_output_captures_and_blocks_at_finish_without_free_completion(MachineWorkMode mode) {
-        Fixture fixture = fixture(mode, RecipeBehavior.defaults(), new CodecOutput(37L));
-        assertThatCode(() -> fixture.runtime.ensureInstalledProgram()).doesNotThrowAnyException();
-        var installed = fixture.runtime.installedProgram();
-        assertThat(installed).isNotNull();
-        assertThat(installed.program().finish().requiresCompatibility()).isTrue();
-        assertThat(fixture.output.itemHandler().amount(0)).isZero();
-        long afterStart = fixture.energy.energyStorage().getAmountAsLong();
-        advance(fixture, installed, mode, 1L);
-        assertThat(fixture.energy.energyStorage().getAmountAsLong()).isEqualTo(afterStart - 7L);
-        assertBlocked(fixture.runtime, BuiltinFailureReasons.FINISH);
-        var paid = fixture.runtime.ledger().state();
-        LevelStub.setGameTime(fixture.runtime.controller().getLevel(), 100L);
-        assertThat(installed.tryAttempt(100L, 100L)).isTrue();
-        assertThatCode(installed::advance).doesNotThrowAnyException();
-        assertThat(fixture.runtime.ledger().state()).isEqualTo(paid);
-        assertThat(fixture.runtime.activeOutputs()).containsExactly(new CodecOutput(37L));
-        assertThat(fixture.output.itemHandler().amount(0)).isZero();
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void a_codec_only_output_is_not_free_completion(boolean restored) {
+        if (restored) restoreOutput(RecipeBehavior.defaults(), new CodecOutput(37));
+        else start(RecipeBehavior.defaults(), new CodecOutput(37));
+        finalPayment(); tick();
+        assertBlocked(BuiltinFailureReasons.FINISH);
+        var paid = lane.ledger().state();
+        cell.owner().notifyResourceAvailability(Reason.OUTPUT_CAPACITY, null);
+        tick();
+        assertBlocked(BuiltinFailureReasons.FINISH);
+        assertThat(lane.ledger().state()).isEqualTo(paid);
+        assertThat(lane.activeOutputs()).containsExactly(new CodecOutput(37));
     }
 
-    @ParameterizedTest
-    @EnumSource(MachineWorkMode.class)
-    void before_finish_can_replace_codec_only_output_after_the_final_tick_is_paid(MachineWorkMode mode) {
-        AtomicInteger callbacks = new AtomicInteger();
-        Fixture fixture = fixture(mode, RecipeBehavior.builder().beforeFinish(context -> {
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void before_finish_can_replace_a_serializable_output_without_a_native_adapter(boolean restored) {
+        var callbacks = new AtomicInteger();
+        var behavior = RecipeBehavior.builder().beforeFinish(context -> {
             callbacks.incrementAndGet();
-            assertThat(context.outputs()).containsExactly(new CodecOutput(37L));
-            context.setOutputs(List.of(new AdaptedOutput(2L)));
-        }).build(), new CodecOutput(37L));
-        var captured = fixture.runtime.captureProgramCompilation();
-        assertThat(captured).isNotNull();
+            assertThat(context.outputs()).containsExactly(new CodecOutput(37));
+            assertThat(energy()).isEqualTo(93);
+            assertThat(cell.output().itemHandler().amount(0)).isZero();
+            context.setOutputs(List.of(new AdaptedOutput(2)));
+        }).build();
+        if (restored) restoreOutput(behavior, new CodecOutput(37));
+        else start(behavior, new CodecOutput(37));
+        finalPayment();
         assertThat(callbacks).hasValue(0);
-        assertThat(fixture.output.itemHandler().amount(0)).isZero();
-        var installed = fixture.runtime.installCompiledProgram(captured.identity(), captured.compile());
-        long afterStart = fixture.energy.energyStorage().getAmountAsLong();
-        advance(fixture, installed, mode, 1L);
+        tick(); tick();
         assertThat(callbacks).hasValue(1);
-        assertThat(fixture.energy.energyStorage().getAmountAsLong()).isEqualTo(afterStart - 7L);
-        assertThat(installed.ledger().state().outputPaid()).isTrue();
-        assertThat(fixture.runtime.active()).isFalse();
-        assertThat(fixture.output.itemHandler().getStackInSlot(0).is(Items.GOLD_NUGGET)).isTrue();
-        assertThat(fixture.output.itemHandler().amount(0)).isEqualTo(2L);
-        assertThat(installed.advance()).isFalse();
+        assertThat(energy()).isEqualTo(93);
+        assertThat(lane.ledger().state().outputPaid()).isTrue();
+        assertThat(lane.active()).isFalse();
+        assertThat(cell.output().itemHandler().getStackInSlot(0).getItem()).isEqualTo(Items.GOLD_NUGGET);
+        assertThat(cell.output().itemHandler().amount(0)).isEqualTo(2);
     }
 
-    @ParameterizedTest
-    @ValueSource(longs = {0L, -1L, -2L, -3L})
+    @ParameterizedTest @ValueSource(longs = {0, -1, -2, -3})
     void invalid_restored_adapter_output_never_becomes_an_empty_or_input_finish(long amount) {
-        Fixture fixture = fixture(MachineWorkMode.SYNC, RecipeBehavior.defaults(), new CodecOutput(37L));
-        var active = new ActiveMachineRecipe(fixture.runtime.recipe(), 1L);
-        active.setEffectiveExecutionSnapshot(new RecipeStartContext.ExecutionSnapshot(1,
-                List.of(new EnergyRequirement(7L)), List.of(new AdaptedOutput(amount))));
-        active.setInputConsumptionPlan(new ActiveMachineRecipe.InputConsumptionPlan(List.of(0)));
-        var snapshot = fixture.runtime.controller().currentRuntimeSnapshot();
-        fixture.runtime.restore(active, null, snapshot.structure().version(), snapshot.capabilityVersion(),
-                snapshot.modifierVersion(), snapshot.stateVersion());
-        var captured = fixture.runtime.captureProgramCompilation();
-        assertThat(captured).isNotNull();
-        assertThat(captured.finish().requiresCompatibility()).isTrue();
-        var installed = fixture.runtime.installCompiledProgram(captured.identity(), captured.compile());
-        long beforeTick = fixture.energy.energyStorage().getAmountAsLong();
-        advance(fixture, installed, MachineWorkMode.SYNC, 1L);
-        assertBlocked(fixture.runtime, BuiltinFailureReasons.INVALID_OUTPUTS);
-        assertThat(fixture.energy.energyStorage().getAmountAsLong()).isEqualTo(beforeTick - 7L);
-        assertThat(fixture.output.itemHandler().amount(0)).isZero();
+        restoreOutput(RecipeBehavior.defaults(), new AdaptedOutput(amount));
+        finalPayment(); tick();
+        assertBlocked(BuiltinFailureReasons.INVALID_OUTPUTS);
     }
 
-    @Test
-    void dynamic_finish_retains_unknown_output_until_a_later_callback_explicitly_replaces_it() {
-        AtomicInteger callbacks = new AtomicInteger();
-        Fixture fixture = fixture(MachineWorkMode.SYNC, RecipeBehavior.builder().beforeFinish(context -> {
-            if (callbacks.incrementAndGet() > 1) context.setOutputs(List.of(new AdaptedOutput(2L)));
-        }).build(), new CodecOutput(37L));
-        var installed = fixture.runtime.ensureInstalledProgram();
-        advance(fixture, installed, MachineWorkMode.SYNC, 1L);
-        assertBlocked(fixture.runtime, BuiltinFailureReasons.FINISH);
-        assertThat(fixture.output.itemHandler().amount(0)).isZero();
-        long afterFinalTick = fixture.energy.energyStorage().getAmountAsLong();
-        long paidAttempts = installed.ledger().state().paidAttempts();
-        LevelStub.setGameTime(fixture.runtime.controller().getLevel(), 100L);
-        assertThat(installed.tryAttempt(100L, 100L)).isTrue();
-        assertThat(installed.advance()).isTrue();
-        assertThat(callbacks).hasValue(2);
-        assertThat(fixture.energy.energyStorage().getAmountAsLong()).isEqualTo(afterFinalTick);
-        assertThat(installed.ledger().state().paidAttempts()).isEqualTo(paidAttempts);
-        assertThat(installed.ledger().state().outputPaid()).isTrue();
-        assertThat(fixture.output.itemHandler().amount(0)).isEqualTo(2L);
+    @Test void retrying_an_undeliverable_batch_does_not_call_a_returned_finish_hook_again() {
+        var callbacks = new AtomicInteger();
+        restoreOutput(RecipeBehavior.builder().beforeFinish(ctx -> {
+            if (callbacks.incrementAndGet() > 1) ctx.setOutputs(List.of(new AdaptedOutput(2)));
+        }).build(), new CodecOutput(37));
+        finalPayment(); tick();
+        assertBlocked(BuiltinFailureReasons.FINISH);
+        var paid = lane.ledger().state();
+        cell.owner().notifyResourceAvailability(Reason.OUTPUT_CAPACITY, null);
+        tick();
+        assertThat(callbacks).hasValue(1);
+        assertThat(lane.ledger().state()).isEqualTo(paid);
+        assertBlocked(BuiltinFailureReasons.FINISH);
     }
 
-    @Test
-    void async_finish_context_copy_reports_invalid_output_without_escaping() {
-        Fixture fixture = fixture(MachineWorkMode.SYNC, RecipeBehavior.defaults(), new CodecOutput(37L));
-        var installed = fixture.runtime.ensureInstalledProgram();
-        outputs.close();
-        LevelStub.setGameTime(fixture.runtime.controller().getLevel(), 1L);
-        fixture.runtime.tick();
-        assertThatCode(() -> assertThat(fixture.runtime.prepareAsyncFinish()).isFalse()).doesNotThrowAnyException();
-        assertBlocked(fixture.runtime, BuiltinFailureReasons.INVALID_OUTPUTS);
-        assertThat(installed.ledger().state().outputPaid()).isFalse();
-        assertThat(fixture.output.itemHandler().amount(0)).isZero();
-    }
-
-    @Test
-    void output_losing_canonical_registration_is_contained_during_capture_and_finish_context_copy() {
-        Fixture fixture = fixture(MachineWorkMode.SYNC, RecipeBehavior.defaults(), new CodecOutput(37L));
-        outputs.close();
-        var installed = fixture.runtime.ensureInstalledProgram();
-        assertThat(installed).isNotNull();
-        advance(fixture, installed, MachineWorkMode.SYNC, 1L);
-        assertBlocked(fixture.runtime, BuiltinFailureReasons.INVALID_OUTPUTS);
-        assertThat(fixture.output.itemHandler().amount(0)).isZero();
-    }
-
-    @Test
-    void normal_output_keeps_a_fixed_finish_binding_even_if_another_capture_occurs() {
-        Fixture fixture = fixture(MachineWorkMode.SYNC, RecipeBehavior.defaults(),
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void losing_an_output_registration_before_or_after_the_final_debit_does_not_escape_or_deliver(boolean afterDebit) {
+        var adapted = new AdaptedOutput(2);
+        start(RecipeBehavior.builder().beforeStart(ctx -> ctx.setOutputs(List.of(adapted))).build(),
                 new MachineOutput.ItemOutput(new ItemStack(Items.IRON_NUGGET), 1F));
-        var installed = fixture.runtime.ensureInstalledProgram();
-        assertThat(installed.finishRequirements()).isNotNull().hasSize(1);
-        assertThat(installed.program().finish().requiresCompatibility()).isFalse();
-        fixture.runtime.captureProgramCompilation();
-        advance(fixture, installed, MachineWorkMode.SYNC, 1L);
-        assertThat(installed.ledger().state().outputPaid()).isTrue();
-        assertThat(fixture.output.itemHandler().getStackInSlot(0).is(Items.IRON_NUGGET)).isTrue();
-        assertThat(fixture.runtime.active()).isFalse();
+        assertThat(lane.activeOutputs()).containsExactly(adapted);
+        if (afterDebit) finalPayment();
+        outputs.close();
+        if (!afterDebit) assertThatCode(this::finalPayment).doesNotThrowAnyException();
+        assertThatCode(this::tick).doesNotThrowAnyException();
+        assertBlocked(BuiltinFailureReasons.INVALID_OUTPUTS);
     }
 
-    private static void assertBlocked(CraftingRuntime runtime, FailureReason reason) {
-        assertThat(runtime.active()).isTrue();
-        assertThat(runtime.finishPending()).isTrue();
-        assertThat(runtime.ledger().state().finalTickPaid()).isTrue();
-        assertThat(runtime.ledger().state().outputPaid()).isFalse();
-        assertThat(runtime.failure().reason()).isEqualTo(reason);
-        assertThat(runtime.failure().failure().trace().frames().getFirst().phase()).isEqualTo(FailurePhase.FINISH);
+    @Test void observing_a_normal_output_keeps_the_paid_definition_and_does_not_deliver_it() {
+        start(RecipeBehavior.defaults(), new MachineOutput.ItemOutput(new ItemStack(Items.IRON_NUGGET), 1F));
+        var paid = lane.ledger().state();
+        var shown = cell.owner().recipeOutputs();
+        ((MachineOutput.ItemOutput) shown.getFirst().output()).stack().setCount(64);
+        assertThat(lane.ledger().state()).isEqualTo(paid);
+        finalPayment(); tick(); tick();
+        assertThat(lane.ledger().state().outputPaid()).isTrue();
+        assertThat(lane.active()).isFalse();
+        assertThat(cell.output().itemHandler().getStackInSlot(0).getItem()).isEqualTo(Items.IRON_NUGGET);
+        assertThat(cell.output().itemHandler().amount(0)).isOne();
     }
-
-    private static void advance(Fixture fixture, InstalledRecipeProgram installed, MachineWorkMode mode, long time) {
-        LevelStub.setGameTime(fixture.runtime.controller().getLevel(), time);
-        if (mode != MachineWorkMode.SYNC) assertThat(fixture.runtime.prepareInstalledTick(time)).isTrue();
-        assertThat(installed.tryAttempt(time, time)).isTrue();
-        assertThatCode(installed::advance).doesNotThrowAnyException();
-    }
-
-    private static Fixture fixture(MachineWorkMode mode, RecipeBehavior behavior, MachineOutput output) {
-        ConfigTestSupport.setMachineWorkMode(mode);
-        var energy = RuntimeTestFixtures.energyInput(new BlockPos(1, 0, 0));
-        energy.energyStorage().setAmount(100L);
-        var bus = RuntimeTestFixtures.itemOutput(new BlockPos(2, 0, 0));
-        var controller = RuntimeTestFixtures.controller(MACHINE, energy, bus);
-        Machine original = controller.structureSnapshot().configuredMachine();
-        controller.setMachine(new Machine() {
-            public ResourceLocation registryName() { return original.registryName(); }
-            public BlockArray pattern() { return original.pattern(); }
-            public MachineControllerSpec controller() { return original.controller(); }
-            public RecipeBehavior behavior() { return behavior; }
-        });
-        RuntimeTestFixtures.republish(controller);
-        var runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        var recipe = MachineRecipe.fromCanonical(MMCR.id("output_program_compatibility"), MACHINE, 1,
-                List.of(new EnergyRequirement(7L)), List.of(output), List.of(), 0, 1,
-                false, false, false, Set.of());
-        assertThat(runtime.start(recipe, 1L).isCrafting()).isTrue();
-        return new Fixture(runtime, energy, bus);
-    }
-
-    /** @author howxu <dev@howxu.cn> */
-    private record Fixture(CraftingRuntime runtime, EnergyInputHatchBlockEntity energy, ItemOutputBusBlockEntity output) { }
 
     /** A registered, serializable extension without an execution adapter. @author howxu <dev@howxu.cn> */
     private record CodecOutput(long amount) implements MachineOutput {
         private static final OutputType<CodecOutput> TYPE = new OutputType.Definition<>(
-                MMCR.id("test_codec_only_output"), Codec.LONG.xmap(CodecOutput::new, CodecOutput::amount).fieldOf("amount"),
+                MMCR.id("test_codec_only_output"), RecordCodecBuilder.mapCodec(i -> i.group(
+                        Codec.STRING.fieldOf("type").forGetter(CodecOutput::type),
+                        Codec.LONG.fieldOf("amount").forGetter(CodecOutput::amount)
+                ).apply(i, (id, amount) -> new CodecOutput(amount))),
                 (output, chance) -> output, (output, modifiers) -> output, output -> output);
         public OutputType<CodecOutput> outputType() { return TYPE; }
         public float chance() { return 1F; }
@@ -268,14 +240,16 @@ class OutputProgramCompatibilityTest {
      */
     private record AdaptedOutput(long amount) implements MachineOutput {
         private static final OutputType<AdaptedOutput> TYPE = new OutputType.Definition<>(
-                MMCR.id("test_adapted_output"), Codec.LONG.xmap(AdaptedOutput::new, AdaptedOutput::amount).fieldOf("amount"),
+                MMCR.id("test_adapted_output"), RecordCodecBuilder.mapCodec(i -> i.group(
+                        Codec.STRING.fieldOf("type").forGetter(AdaptedOutput::type),
+                        Codec.LONG.fieldOf("amount").forGetter(AdaptedOutput::amount)
+                ).apply(i, (id, amount) -> new AdaptedOutput(amount))),
                 (output, chance) -> output, (output, modifiers) -> output, output -> output,
                 OutputType.Presentation.defaults(MMCR.id("test_adapted_output")), "test_adapted_output",
                 (output, tags) -> output.amount() == 0L ? null : output.amount() == -3L
-                        ? new ItemRequirement(RecipeModifier.IOType.OUTPUT, null, 0, ItemStack.EMPTY)
+                        ? new ItemRequirement(IOType.OUTPUT, null, 0, ItemStack.EMPTY)
                         : output.amount() < 0L ? new EnergyRequirement(11L)
-                        : new ItemRequirement(RecipeModifier.IOType.OUTPUT, null, 0,
-                        new ItemStack(Items.GOLD_NUGGET, (int) output.amount()), 1F, tags),
+                        : new ItemRequirement(IOType.OUTPUT, null, 0, new ItemStack(Items.GOLD_NUGGET, (int) output.amount()), 1F, tags),
                 requirement -> false);
         public OutputType<AdaptedOutput> outputType() { return TYPE; }
         public float chance() { return amount == -2L ? Float.NaN : 1F; }

@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.compat.botania;
 
+import cn.howxu.mmcr.RecipeGameTestSequence;
+import static cn.howxu.mmcr.RecipeGameTestSteps.*;
+
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
@@ -21,11 +24,9 @@ import cn.howxu.mmcr.compat.botania.BotaniaManaRecipeGameTestFixtures.MachineFix
 import cn.howxu.mmcr.compat.botania.loaded.ManaPortBlockEntity;
 import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
 import cn.howxu.mmcr.internal.api.facade.runtime.IoAdapters;
-import cn.howxu.mmcr.internal.recipe.FactoryRecipeThread;
-import cn.howxu.mmcr.internal.recipe.FactorySearchContext;
+import cn.howxu.mmcr.internal.recipe.RecipeSearchPlanner;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
 import cn.howxu.mmcr.internal.recipe.EffectiveRecipeSet;
-import cn.howxu.mmcr.internal.recipe.RecipeSearchContextKey;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
@@ -49,6 +50,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import static cn.howxu.mmcr.compat.botania.BotaniaManaRecipeGameTestFixtures.*;
 
@@ -63,7 +65,8 @@ public final class BotaniaManaRecipeGameTest {
     public static final ResourceLocation TAGGED_RECIPE_ID = MMCR.id("botania_mana_task9_tagged");
 
     public static void registerMachines(RegisterMachineDefinitionsEvent event) {
-        event.registerMachine(MACHINE_ID, machine -> machine.maxParallelism(3).parallelizable(true));
+        event.registerMachine(MACHINE_ID, machine -> machine.maxParallelism(3).parallelizable(true)
+                .recipeBehavior(hooks -> hooks.beforeStart(ctx -> { if (admissionClosed(ctx.machineContext().level(), ctx.machineContext().controllerPos())) ctx.cancel(); })));
     }
 
     public static void registerStructures(RegisterMachineStructuresEvent event) {
@@ -87,192 +90,238 @@ public final class BotaniaManaRecipeGameTest {
                         300, List.of("selected")))).custom(BotaniaIo.manaOutput(100)));
     }
 
+    private static void withLoadedPools(GameTestHelper helper, boolean tabletOnly, Consumer<MachineFixture> scenario) {
+        var fixture = tabletOnly ? tabletMachine(helper) : machine(helper);
+        setAdmissionClosed(fixture.crafting(), true);
+        afterLoad(helper, fixture.controller(), () -> scenario.accept(fixture));
+    }
+
     public void multiplePoolsLowerParallelismAndConsumeOnlyAtStart(GameTestHelper helper) {
-        MachineFixture fixture = machine(helper);
+        withLoadedPools(helper, false, fixture -> checkMultiplePools(helper, fixture));
+    }
+
+    private void checkMultiplePools(GameTestHelper helper, MachineFixture fixture) {
         fixture.firstInput().receiveMana(400);
         fixture.secondInput().receiveMana(350);
         // Neither input alone can supply the batch. Both outputs are needed to accept it.
         fixture.firstOutput().storage().setAmount(BotaniaManaIds.CAPACITY - 100);
         fixture.secondOutput().storage().setAmount(BotaniaManaIds.CAPACITY - 100);
         CraftingRuntime crafting = fixture.crafting();
-        crafting.start(recipe(helper, RECIPE_ID), 3);
+        singleBatchCandidate(helper, crafting, recipe(helper, RECIPE_ID), 3, true);
         helper.assertTrue(crafting.active() && crafting.parallelism() == 2 && fixture.inputAmount() == 150,
                 "Discovered input pools share 600 mana and lower the requested triple batch to two");
         helper.assertTrue(fixture.firstInput().storage().amount() < 400 && fixture.secondInput().storage().amount() < 350,
                 "Both physical inputs contribute to the single start debit");
-        complete(helper, crafting, fixture);
-        crafting.finish();
-        helper.assertTrue(!crafting.active() && fixture.inputAmount() == 150
-                        && fixture.firstOutput().storage().amount() == BotaniaManaIds.CAPACITY
-                        && fixture.secondOutput().storage().amount() == BotaniaManaIds.CAPACITY,
-                "Completion splits exactly 200 mana over the two outputs without a second parallel scaling");
-        crafting.tick();
-        crafting.finish();
-        helper.assertTrue(fixture.inputAmount() == 150 && fixture.outputAmount() == 2L * BotaniaManaIds.CAPACITY,
-                "Repeated idle lifecycle entrypoints cannot duplicate output or consume another start");
-        helper.succeed();
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(3, () -> {
+            helper.assertTrue(crafting.tickCount() == 3 && fixture.inputAmount() == 150 && fixture.outputAmount() == 2L * BotaniaManaIds.CAPACITY - 200,
+                    "Full work progress precedes any output or repeated input");
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(!crafting.active() && fixture.inputAmount() == 150
+                            && fixture.firstOutput().storage().amount() == BotaniaManaIds.CAPACITY
+                            && fixture.secondOutput().storage().amount() == BotaniaManaIds.CAPACITY,
+                    "Completion splits exactly 200 mana over the two outputs without a second parallel scaling");
+            post(helper);
+            helper.assertTrue(fixture.inputAmount() == 150 && fixture.outputAmount() == 2L * BotaniaManaIds.CAPACITY,
+                    "Repeated idle lifecycle entrypoints cannot duplicate output or consume another start");
+            sequence.succeed();
+        });
     }
 
     public void droppedTabletWakesBlockedInputSearch(GameTestHelper helper) {
-        MachineFixture fixture = synchronousMachine(helper);
-        var factory = fixture.factory();
-        factory.ensureBaseLane(fixture.controller());
-        long searchTime = helper.getLevel().getGameTime() - 1;
-        factory.tick(List.of(recipe(helper, RECIPE_ID)), 1, searchTime);
-        FactoryRecipeThread lane = baseLane(factory);
-        RecipeSearchContextKey key = lane.searchFailureKey();
-        helper.assertTrue(key != null && !lane.canSearch(searchTime, key) && !lane.runtime().active()
-                        && lane.runtime().failure() != null
-                        && lane.runtime().failure().reason().equals(ManaFailureReasons.INPUT_MISSING),
-                "Missing real mana blocks the controller lane with typed input failure and search backoff");
-        helper.assertTrue(fixture.firstInput().storage().move(300, true, true) == 300,
-                "Input simulation reports the available transfer");
-        helper.assertTrue(fixture.inputAmount() == 0, "Simulation does not mutate pool storage");
-        helper.assertTrue(!lane.canSearch(searchTime, key), "Simulation does not wake the blocked lane");
-        ItemEntity tablet = tablet(helper, fixture.firstInput(), 300);
-        try {
-            helper.assertTrue(new AABB(fixture.firstInput().getBlockPos()).intersects(tablet.getBoundingBox()),
+        withLoadedPools(helper, true, fixture -> checkTabletWake(helper, fixture));
+    }
+
+    private void checkTabletWake(GameTestHelper helper, MachineFixture fixture) {
+        setAdmissionClosed(fixture.crafting(), false);
+        var discovery = fixture.controller().recipeRuntime();
+        var lane = fixture.crafting();
+        class State {
+            long captures;
+            ItemEntity tablet;
+        }
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.until(() -> helper.assertTrue(discovery.collectionsForTesting() > 0 && !lane.active() && lane.failure() != null
+                        && lane.failure().reason().equals(ManaFailureReasons.INPUT_MISSING),
+                "Initial whole-machine discovery reports missing real mana: collections=" + discovery.collectionsForTesting()
+                        + ", active=" + lane.active() + ", failure=" + lane.failure()));
+        sequence.after(0, () -> {
+            state.captures = discovery.collectionsForTesting();
+            helper.assertTrue(fixture.firstInput().storage().move(300, true, true) == 300,
+                    "Input simulation reports the available transfer");
+            helper.assertTrue(fixture.inputAmount() == 0, "Simulation does not mutate pool storage");
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(discovery.collectionsForTesting() == state.captures && !lane.active(), "Simulation does not wake discovery");
+            state.tablet = tablet(helper, fixture.firstInput(), 300);
+            helper.assertTrue(new AABB(fixture.firstInput().getBlockPos()).intersects(state.tablet.getBoundingBox()),
                     "Dropped tablet is inside the actual input pool ticker scan");
-            helper.assertTrue(ManaItem.LOOKUP.find(tablet.getItem()).canDrainManaToPool(fixture.firstInput()),
+            helper.assertTrue(ManaItem.LOOKUP.find(state.tablet.getItem()).canDrainManaToPool(fixture.firstInput()),
                     "Native tablet permission allows draining into this input pool");
-            helper.assertTrue(mana(tablet) == 300, "Dropped tablet starts with the required mana");
+            helper.assertTrue(mana(state.tablet) == 300, "Dropped tablet starts with the required mana");
             fixture.firstInput().tickMana();
             helper.assertTrue(fixture.inputAmount() == 300, "Pool ticker transfers the tablet mana into real storage");
-            helper.assertTrue(mana(tablet) == 0, "Pool ticker drains the native tablet exactly once");
+            helper.assertTrue(mana(state.tablet) == 0, "Pool ticker drains the native tablet exactly once");
             IOPortBlockEntity.flushStorageChanges(helper.getLevel());
-            helper.assertTrue(lane.canSearch(searchTime, key), "Flushed real input change emits matching INPUT_AVAILABLE");
             long epoch = fixture.controller().resourceAvailabilityEpoch();
             IOPortBlockEntity.flushStorageChanges(helper.getLevel());
-            helper.assertTrue(fixture.controller().resourceAvailabilityEpoch() == epoch && mana(tablet) == 0,
+            helper.assertTrue(fixture.controller().resourceAvailabilityEpoch() == epoch && mana(state.tablet) == 0,
                     "Clean repeated flush neither republishes availability nor drains the tablet again");
-            factory.tick(List.of(recipe(helper, RECIPE_ID)), 1, searchTime);
-            helper.assertTrue(lane.runtime().active(), "Woken search starts in the controller-local synchronous fixture");
-            helper.assertTrue(lane.runtime().parallelism() == 1, "Woken search commits a single batch");
+        });
+        sequence.after(1, () -> helper.assertTrue(discovery.collectionsForTesting() == state.captures + 1,
+                "Real native insertion wakes one discovery: before=" + state.captures + ", after=" + discovery.collectionsForTesting()));
+        sequence.until(() -> helper.assertTrue(lane.active(), "Woken search returns a paid candidate: " + lane.failure()));
+        sequence.after(0, () -> {
+            helper.assertTrue(lane.parallelism() == 1, "Woken search commits a single batch");
             helper.assertTrue(fixture.inputAmount() == 0, "Woken start consumes the transferred mana once");
-            complete(helper, lane.runtime(), fixture);
-            lane.runtime().finish();
-            helper.assertTrue(!lane.runtime().active() && fixture.outputAmount() == 100 && fixture.inputAmount() == 0,
+            state.tablet.discard();
+        });
+        sequence.after(3, () -> {
+            helper.assertTrue(lane.tickCount() == 3 && fixture.outputAmount() == 0, "Woken batch reaches completion before delivery");
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(!lane.active() && fixture.outputAmount() == 100 && fixture.inputAmount() == 0,
                     "Woken recipe consumes the tablet's mana once and completes once");
-        } finally {
-            tablet.discard();
-            factory.clear();
-        }
-        helper.succeed();
+            sequence.succeed();
+        });
     }
 
     public void outputCapacityRetriesAfterNativeItemDrain(GameTestHelper helper) {
-        MachineFixture fixture = machine(helper);
+        withLoadedPools(helper, false, fixture -> checkOutputRetry(helper, fixture));
+    }
+
+    private void checkOutputRetry(GameTestHelper helper, MachineFixture fixture) {
         fixture.firstInput().receiveMana(600);
         CraftingRuntime crafting = fixture.crafting();
-        crafting.start(recipe(helper, RECIPE_ID), 2);
-        complete(helper, crafting, fixture);
-        fixture.firstOutput().storage().setAmount(BotaniaManaIds.CAPACITY - 100);
-        fixture.secondOutput().storage().setAmount(BotaniaManaIds.CAPACITY);
-        helper.assertTrue(crafting.prepareAsyncFinish(), "Prepare the exact active parallel batch for completion");
-        crafting.finish();
-        long blockedAmount = fixture.outputAmount();
-        helper.assertTrue(crafting.active() && crafting.finishPending() && crafting.parallelism() == 2
-                        && crafting.failure() != null && crafting.failure().reason().equals(ManaFailureReasons.OUTPUT_BLOCKED)
-                        && fixture.inputAmount() == 0 && blockedAmount == 2L * BotaniaManaIds.CAPACITY - 100,
-                "Capacity for only one output blocks the whole committed batch without partial insertion");
+        singleBatchCandidate(helper, crafting, recipe(helper, RECIPE_ID), 2, true);
+        class State {
+            long blockedAmount;
+            int tabletMana;
+        }
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(3, () -> {
+            helper.assertTrue(crafting.tickCount() == 3 && fixture.inputAmount() == 0 && fixture.outputAmount() == 0, "Restored-sized batch has not delivered early");
+            fixture.firstOutput().storage().setAmount(BotaniaManaIds.CAPACITY - 100);
+            fixture.secondOutput().storage().setAmount(BotaniaManaIds.CAPACITY);
+        });
+        sequence.after(1, () -> {
+            state.blockedAmount = fixture.outputAmount();
+            helper.assertTrue(crafting.active() && crafting.finishPending() && crafting.parallelism() == 2
+                            && crafting.failure() != null && crafting.failure().reason().equals(ManaFailureReasons.OUTPUT_BLOCKED)
+                            && fixture.inputAmount() == 0 && state.blockedAmount == 2L * BotaniaManaIds.CAPACITY - 100,
+                    "Only half the batch fits: input=" + fixture.inputAmount() + ", output=" + state.blockedAmount
+                            + ", parallel=" + crafting.parallelism() + ", pending=" + crafting.finishPending() + ", failure=" + crafting.failure());
 
-        var factory = fixture.factory();
-        factory.ensureBaseLane(fixture.controller());
-        IOPortBlockEntity.flushStorageChanges(helper.getLevel());
-        long searchTime = helper.getLevel().getGameTime() - 1;
-        // Save the blocked normal execution while the independent factory base lane searches for output space.
-        CompoundTag saved = new CompoundTag();
-        crafting.save(saved, helper.getLevel().registryAccess());
-        crafting.invalidate();
-        factory.tick(List.of(recipe(helper, OUTPUT_WAIT_ID)), 1, searchTime);
-        FactoryRecipeThread lane = baseLane(factory);
-        RecipeSearchContextKey key = lane.searchFailureKey();
-        helper.assertTrue(key != null && !lane.canSearch(searchTime, key) && lane.runtime().failure() != null
-                        && lane.runtime().failure().reason().equals(ManaFailureReasons.OUTPUT_BLOCKED),
-                "Insufficient output capacity also blocks recipe search with targeted backoff");
-        crafting.load(saved, fixture.controller().resourceDomain(), helper.getLevel().registryAccess());
-        helper.assertTrue(crafting.active() && crafting.finishPending() && crafting.parallelism() == 2,
-                "Blocked finish restores the complete committed parallel batch");
-        helper.assertTrue(fixture.firstOutput().storage().move(100, false, true) == 100,
-                "Output simulation reports the available drain");
-        helper.assertTrue(fixture.outputAmount() == blockedAmount, "Simulated draining does not mutate real output");
-        helper.assertTrue(!lane.canSearch(searchTime, key), "Simulated draining cannot wake a capacity-blocked lane");
-        ItemEntity tablet = tablet(helper, fixture.firstOutput(), 0);
-        try {
+            IOPortBlockEntity.flushStorageChanges(helper.getLevel());
+            CompoundTag saved = new CompoundTag();
+            crafting.save(saved, helper.getLevel().registryAccess());
+            crafting.invalidate();
+            var candidate = AsyncRequirementPlanner.captureRecipeSearch(fixture.controller().executionRuntimeSnapshot(),
+                    List.of(recipe(helper, OUTPUT_WAIT_ID)), 1, fixture.snapshot(), List.of(), 0, new EffectiveRecipeSet.Cache()).search(1);
+            helper.assertTrue(candidate.matches().size() == 1, "Blocked finish space is not a start search filter");
+            crafting.load(saved, fixture.controller().resourceDomain(), helper.getLevel().registryAccess());
+            crafting.rebindCurrentVersions();
+            helper.assertTrue(crafting.active() && crafting.finishPending() && crafting.parallelism() == 2,
+                    "Blocked finish restores the complete committed parallel batch");
+            helper.assertTrue(fixture.firstOutput().storage().move(100, false, true) == 100,
+                    "Output simulation reports the available drain");
+            helper.assertTrue(fixture.outputAmount() == state.blockedAmount, "Simulated draining does not mutate real output");
+            post(helper);
+            helper.assertTrue(crafting.finishPending() && fixture.outputAmount() == state.blockedAmount, "Simulated drain cannot deliver a blocked batch");
+            ItemEntity tablet = tablet(helper, fixture.firstOutput(), 0);
             helper.assertTrue(ManaItem.LOOKUP.find(tablet.getItem()).canReceiveManaFromPool(fixture.firstOutput()),
                     "Native tablet permission allows charging from this output pool");
             helper.assertTrue(fixture.firstOutput().transferManaItem(tablet), "Native output pool charges a real tablet");
             int extracted = mana(tablet);
             helper.assertTrue(extracted >= 100, "Native item charging frees enough output capacity for the blocked batch");
-            helper.assertTrue(fixture.outputAmount() + extracted == blockedAmount, "Native item charging conserves mana");
+            helper.assertTrue(fixture.outputAmount() + extracted == state.blockedAmount, "Native item charging conserves mana");
             IOPortBlockEntity.flushStorageChanges(helper.getLevel());
-            helper.assertTrue(lane.canSearch(searchTime, key), "Flushed native item charging emits matching OUTPUT_CAPACITY");
-            makeFinishEligible(helper, crafting);
-            crafting.finish();
-            helper.assertTrue(!crafting.active() && fixture.inputAmount() == 0
-                            && fixture.outputAmount() + mana(tablet) == blockedAmount + 200,
-                    "Freed capacity accepts the restored full batch once without reconsuming input");
-            crafting.tick();
-            crafting.finish();
-            helper.assertTrue(fixture.outputAmount() + mana(tablet) == blockedAmount + 200,
-                    "Repeated completion cannot duplicate restored output");
-        } finally {
+            state.tabletMana = mana(tablet);
             tablet.discard();
-            factory.clear();
-        }
-        helper.succeed();
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(!crafting.active() && fixture.inputAmount() == 0
+                            && fixture.outputAmount() + state.tabletMana == state.blockedAmount + 200,
+                    "Freed capacity accepts the restored full batch once without reconsuming input");
+            post(helper);
+            helper.assertTrue(fixture.outputAmount() + state.tabletMana == state.blockedAmount + 200,
+                    "Repeated completion cannot duplicate restored output");
+            sequence.succeed();
+        });
     }
 
     public void activeControllerSaveRestoreKeepsConsumedMana(GameTestHelper helper) {
-        MachineFixture fixture = machine(helper);
+        withLoadedPools(helper, false, fixture -> checkControllerRestore(helper, fixture));
+    }
+
+    private void checkControllerRestore(GameTestHelper helper, MachineFixture fixture) {
         fixture.firstInput().receiveMana(400);
         fixture.secondInput().receiveMana(350);
-        fixture.factory().ensureBaseLane(fixture.controller());
         CraftingRuntime crafting = fixture.crafting();
-        crafting.start(recipe(helper, RECIPE_ID), 3);
-        crafting.tick();
-        crafting.pause();
-        helper.assertTrue(crafting.active() && crafting.snapshot().status().getStatus() == CraftingStatus.Status.PAUSED
-                        && fixture.inputAmount() == 150 && fixture.outputAmount() == 0,
-                "Active paused execution has already consumed its two-batch input and no output");
-        CompoundTag saved = fixture.controller().saveWithoutMetadata(helper.getLevel().registryAccess());
-        CompoundTag savedRuntime = saved.getCompound("crafting_runtime");
-        int[] consumed = savedRuntime.getCompound("recipe").getCompound("inputConsumptionPlan")
-                .getIntArray("consumedInputBatches");
-        helper.assertTrue(savedRuntime.getBoolean("active")
-                        && consumed.length > 0 && consumed[0] == 1,
-                "Controller NBT carries the real active execution and its consumed-at-start mana marker");
-        MachineControllerBlockEntity original = fixture.controller();
-        original.setRemoved();
-        MachineControllerBlockEntity replacement = new MachineControllerBlockEntity(original.getBlockPos(), original.getBlockState());
-        replacement.setLevel(helper.getLevel());
-        helper.getLevel().setBlockEntity(replacement);
-        replacement.setMachine(MachineRegistry.getMachine(MACHINE_ID));
-        replacement.loadWithComponents(saved, helper.getLevel().registryAccess());
-        replacement.onLoad();
-        form(helper, replacement, fixture.ports());
-        helper.assertTrue(replacement.runtimeRestorationComplete(), "Replacement controller reconstructs linked topology before restore");
-        CraftingRuntime restored = runtime(replacement).craftingRuntime();
-        helper.assertTrue(restored.active() && restored.parallelism() == 2 && restored.tickCount() > 0
-                        && restored.activeRecipe().inputConsumptionPlan().consumedBatches(0) == 1
-                        && fixture.inputAmount() == 150 && fixture.outputAmount() == 0,
-                "Real replacement BE restores progress and consumed-at-start markers without another debit");
-        restored.resume();
-        complete(helper, restored, fixture);
-        restored.finish();
-        helper.assertTrue(!restored.active() && fixture.inputAmount() == 150 && fixture.outputAmount() == 200,
-                "Restored controller completes only the original committed batch");
-        restored.tick();
-        restored.finish();
-        helper.assertTrue(fixture.inputAmount() == 150 && fixture.outputAmount() == 200,
-                "Finished restored execution remains idempotent");
-        helper.succeed();
+        singleBatchCandidate(helper, crafting, recipe(helper, RECIPE_ID), 3, true);
+        class State {
+            CraftingRuntime restored;
+        }
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(1, () -> {
+            int earned = crafting.tickCount();
+            crafting.pause();
+            helper.assertTrue(earned == 1 && crafting.tickCount() == earned,
+                    "Pausing after the first elapsed server tick must preserve earned progress: before=" + earned + ", after=" + crafting.tickCount());
+            helper.assertTrue(crafting.active() && crafting.snapshot().status().getStatus() == CraftingStatus.Status.PAUSED
+                            && fixture.inputAmount() == 150 && fixture.outputAmount() == 0,
+                    "Active paused execution has already consumed its two-batch input and no output");
+            CompoundTag saved = fixture.controller().saveWithoutMetadata(helper.getLevel().registryAccess());
+            CompoundTag savedRuntime = saved.getCompound("crafting_runtime");
+            int[] consumed = savedRuntime.getCompound("recipe").getCompound("inputConsumptionPlan")
+                    .getIntArray("consumedInputBatches");
+            helper.assertTrue(savedRuntime.getBoolean("active")
+                            && consumed.length > 0 && consumed[0] == 1,
+                    "Controller NBT carries the real active execution and its consumed-at-start mana marker");
+            MachineControllerBlockEntity original = fixture.controller();
+            original.setRemoved();
+            MachineControllerBlockEntity replacement = new MachineControllerBlockEntity(original.getBlockPos(), original.getBlockState());
+            replacement.setLevel(helper.getLevel());
+            helper.getLevel().setBlockEntity(replacement);
+            replacement.setMachine(MachineRegistry.getMachine(MACHINE_ID));
+            replacement.loadWithComponents(saved, helper.getLevel().registryAccess());
+            replacement.onLoad();
+            form(helper, replacement, fixture.ports());
+            helper.assertTrue(replacement.runtimeRestorationComplete(), "Replacement controller reconstructs linked topology before restore");
+            state.restored = runtime(replacement).craftingRuntime();
+            helper.assertTrue(state.restored.active() && state.restored.parallelism() == 2 && state.restored.tickCount() > 0
+                            && state.restored.activeRecipe().inputConsumptionPlan().consumedBatches(0) == 1
+                            && fixture.inputAmount() == 150 && fixture.outputAmount() == 0,
+                    "Replacement BE after paid progress: active=" + state.restored.active() + ", parallel=" + state.restored.parallelism()
+                            + ", progress=" + state.restored.tickCount() + ", input=" + fixture.inputAmount() + ", output=" + fixture.outputAmount());
+            state.restored.resume();
+        });
+        sequence.after(2, () -> {
+            helper.assertTrue(state.restored.tickCount() == 3 && fixture.outputAmount() == 0, "Restored batch waits until its finish tick");
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(!state.restored.active() && fixture.inputAmount() == 150 && fixture.outputAmount() == 200,
+                    "Restored controller completes only the original committed batch");
+            post(helper);
+            helper.assertTrue(fixture.inputAmount() == 150 && fixture.outputAmount() == 200,
+                    "Finished restored execution remains idempotent");
+            sequence.succeed();
+        });
     }
 
     public void taggedQueriesAndPlanningUseRealPoolStorage(GameTestHelper helper) {
-        MachineFixture fixture = synchronousMachine(helper);
-        fixture.secondInput().receiveMana(900);
-        asyncTaggedSearchReselectsExecutableCandidate(helper, fixture);
+        withLoadedPools(helper, true, fixture -> {
+            fixture.secondInput().receiveMana(900);
+            setAdmissionClosed(fixture.crafting(), false);
+            asyncTaggedSearchReselectsExecutableCandidate(helper, fixture);
+        });
+    }
+
+    private static void checkTaggedPools(GameTestHelper helper, MachineFixture fixture) {
         fixture.firstInput().receiveMana(100);
         fixture.firstOutput().storage().setAmount(BotaniaManaIds.CAPACITY - 50);
         fixture.secondOutput().storage().setAmount(BotaniaManaIds.CAPACITY - 150);
@@ -312,7 +361,10 @@ public final class BotaniaManaRecipeGameTest {
     }
 
     public void staleAsyncPlansRevalidateAfterNativeAndRecipeChanges(GameTestHelper helper) {
-        MachineFixture fixture = machine(helper);
+        withLoadedPools(helper, false, fixture -> checkStalePlans(helper, fixture));
+    }
+
+    private void checkStalePlans(GameTestHelper helper, MachineFixture fixture) {
         fixture.firstInput().receiveMana(900);
         var inputPrepared = new CraftingContext(fixture.firstInput().capabilitySnapshot())
                 .planAsync(List.of(ManaRequirement.input(300)), 2);
@@ -320,7 +372,7 @@ public final class BotaniaManaRecipeGameTest {
         ItemEntity inputTablet = tablet(helper, fixture.firstInput(), 100);
         try {
             fixture.firstInput().transferManaItem(inputTablet);
-            fixture.crafting().start(recipe(helper, RECIPE_ID), 3);
+            singleBatchCandidate(helper, fixture.crafting(), recipe(helper, RECIPE_ID), 3, true);
             helper.assertTrue(fixture.crafting().active() && fixture.inputAmount() == 100 && mana(inputTablet) == 0,
                     "Native insertion and a competing real start change the captured live input");
             var planned = CompletableFuture.supplyAsync(inputPrepared::plan).join();
@@ -343,14 +395,14 @@ public final class BotaniaManaRecipeGameTest {
                 .planAsync(List.of(ManaRequirement.output(300)), 2);
         helper.assertTrue(outputPrepared.initialMainThreadRequirements().isEmpty(), "Output mana also captures on the server thread");
         ItemEntity outputTablet = tablet(helper, fixture.firstOutput(), 0);
-        try {
-            // Leave only 100 mana item space so native output transfer frees precisely that much pool space.
-            ManaItem item = ManaItem.LOOKUP.find(outputTablet.getItem());
-            item.addMana(item.getMaxMana() - 100);
-            fixture.firstOutput().transferManaItem(outputTablet);
-            fixture.crafting().start(recipe(helper, ASYNC_FILL_ID), 1);
-            complete(helper, fixture.crafting(), fixture);
-            fixture.crafting().finish();
+        // Leave only 100 mana item space so native output transfer frees precisely that much pool space.
+        ManaItem item = ManaItem.LOOKUP.find(outputTablet.getItem());
+        item.addMana(item.getMaxMana() - 100);
+        fixture.firstOutput().transferManaItem(outputTablet);
+        singleBatchCandidate(helper, fixture.crafting(), recipe(helper, ASYNC_FILL_ID), 1, true);
+        outputTablet.discard();
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(4, () -> {
             helper.assertTrue(!fixture.crafting().active()
                             && fixture.firstOutput().storage().amount() == BotaniaManaIds.CAPACITY - 200,
                     "Native item drain followed by real completion changes the captured output capacity");
@@ -362,10 +414,8 @@ public final class BotaniaManaRecipeGameTest {
             helper.assertTrue(!result.success() && result.status().reason().equals(ManaFailureReasons.OUTPUT_BLOCKED)
                             && fixture.firstOutput().storage().amount() == BotaniaManaIds.CAPACITY - 200,
                     "Stale output commit refuses a 600 total when only 200 space remains, without partial insertion");
-        } finally {
-            outputTablet.discard();
-        }
-        helper.succeed();
+            sequence.succeed();
+        });
     }
 
     private static ItemEntity tablet(GameTestHelper helper, ManaPortBlockEntity port, int amount) {
@@ -388,40 +438,27 @@ public final class BotaniaManaRecipeGameTest {
                 fixture.secondOutput().capabilitySnapshot().capabilities().getFirst());
         var snapshot = fixture.controller().currentRuntimeSnapshot();
         long catalogVersion = RecipeRegistry.catalogForPool(MACHINE_ID).version();
-        var request = AsyncRequirementPlanner.captureRecipeSearch(snapshot, candidates, 1, capabilities,
+        var request = AsyncRequirementPlanner.captureRecipeSearch(snapshot, candidates, 1, new CapabilitySnapshot(capabilities),
                 List.of(), catalogVersion, new EffectiveRecipeSet.Cache());
-        var worker = CompletableFuture.supplyAsync(request::search).join();
-        helper.assertTrue(worker.failure() == null && worker.result() != null && worker.result().success(),
-                "Immutable worker search returns a candidate without live native access");
-        helper.assertTrue(worker.result().recipe().id().equals(TAGGED_RECIPE_ID),
-                "Higher-priority tagged candidate remains provisional until main-thread tag planning");
-        helper.assertTrue(worker.requiresMainThreadReplan(),
-                "A rich wrong-tag pool cannot make tagged mana a fully planned worker candidate");
-        helper.assertTrue(fixture.firstInput().storage().amount() == 0,
-                "Worker search cannot mutate the empty selected pool");
-        helper.assertTrue(fixture.secondInput().storage().amount() == 900,
-                "Worker search cannot consume wrong-tag mana");
-        var context = new FactorySearchContext(snapshot, candidates, capabilities, List.of(), catalogVersion,
-                fixture.controller().resourceAvailabilityEpoch(), 1, helper.getLevel().getGameTime());
-        FactoryRecipeThread lane = FactoryRecipeThread.base(fixture.controller());
-        try {
-            helper.assertTrue(lane.startSearchResult(context, candidates, snapshot.structure().version(),
-                             new FactoryRecipeThread.SearchResult(worker.result(), worker.failure(),
-                                     worker.requiresMainThreadReplan())).ownsStart(),
-                    "Main-thread fallback searches the whole candidate set and starts an executable recipe");
-            helper.assertTrue(lane.runtime().active() && lane.runtime().recipe().id().equals(OUTPUT_WAIT_ID),
-                    "Empty selected pool rejects the provisional tagged candidate and selects the output-only fallback");
-            complete(helper, lane.runtime(), fixture);
-            lane.runtime().finish();
-            helper.assertTrue(!lane.runtime().active() && fixture.outputAmount() == 200,
-                    "Reselected candidate completes its real output rather than repeatedly failing tagged starts");
-            helper.assertTrue(fixture.firstInput().storage().amount() == 0,
-                    "Fallback never debits the empty selected input");
-            helper.assertTrue(fixture.secondInput().storage().amount() == 900,
-                    "Fallback never debits the rich wrong-tag input");
-        } finally {
-            lane.runtime().invalidate();
+        var planner = request.newPlanner();
+        var outcome = CompletableFuture.supplyAsync(() -> planner.advance(1)).join();
+        while (outcome instanceof RecipeSearchPlanner.NeedsProof proof) {
+            planner.acceptProof(request.prove(proof.request()));
+            outcome = CompletableFuture.supplyAsync(() -> planner.advance(1)).join();
         }
+        var batch = request.result(outcome);
+        helper.assertTrue(batch.matches().size() == 1 && batch.matches().getFirst().recipe().id().equals(OUTPUT_WAIT_ID),
+                "Discovery rejects the wrong-tag pool and returns only the executable fallback");
+        var crafting = fixture.crafting();
+        fixture.controller().submitRecipeCandidate(batch.matches().getFirst(), paid -> helper.assertTrue(paid, "Fallback starts on payment"));
+        setAdmissionClosed(crafting, true);
+        helper.assertTrue(crafting.active() && crafting.recipe().id().equals(OUTPUT_WAIT_ID), "Real slot starts the output-only fallback");
+        helper.startSequence().thenExecuteAfter(4, () -> {
+            helper.assertTrue(!crafting.active() && fixture.outputAmount() == 200 && fixture.firstInput().storage().amount() == 0
+                            && fixture.secondInput().storage().amount() == 900,
+                    "Fallback completes its own batch without consuming the wrong-tag input");
+            checkTaggedPools(helper, fixture);
+        });
     }
 
     private static int mana(ItemEntity tablet) { return ManaItem.LOOKUP.find(tablet.getItem()).getMana(); }

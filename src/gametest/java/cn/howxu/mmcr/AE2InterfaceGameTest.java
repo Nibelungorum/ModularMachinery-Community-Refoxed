@@ -1,5 +1,6 @@
 package cn.howxu.mmcr;
 
+import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import appeng.api.AECapabilities;
 import appeng.api.behaviors.GenericSlotCapacities;
 import appeng.api.behaviors.GenericInternalInventory;
@@ -40,8 +41,6 @@ import cn.howxu.mmcr.compat.extendedae.loaded.menu.ExtendedAEMenuTypes;
 import com.glodblock.github.extendedae.client.ExSemantics;
 import com.glodblock.github.extendedae.config.EAEConfig;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.TransferFacet;
 import cn.howxu.mmcr.api.machine.BlockArray;
@@ -128,8 +127,6 @@ public class AE2InterfaceGameTest {
     private static final long MANUAL_ITEM_AMOUNT = 4L;
 
     public void interfaceFeedsMmcrInputs(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
         helper.assertTrue(AE2Bridge.get().available(),
                 "AE2 must be loaded for this integration test");
 
@@ -214,7 +211,6 @@ public class AE2InterfaceGameTest {
 
             genericInv.insert(0, AEItemKey.of(Items.IRON_INGOT), INITIAL_ITEM_COUNT, Actionable.MODULATE);
             genericInv.insert(1, AEFluidKey.of(Fluids.WATER), INITIAL_FLUID_AMOUNT, Actionable.MODULATE);
-            GenericStackInv storageInv = entity.getInterfaceLogic().getStorage();
             entity.getInterfaceLogic().getConfig().setStack(0,
                     new GenericStack(AEItemKey.of(Items.IRON_INGOT), 8L));
             entity.getInterfaceLogic().getConfig().setStack(1,
@@ -268,21 +264,25 @@ public class AE2InterfaceGameTest {
 
         helper.runAtTickTime(60, () -> {
             helper.runAfterDelay(40, () -> {
-                int polls = 0;
-                while (!controller.structureSnapshot().formed() && polls++ < 100) {
-                    controller.serverTick();
-                }
                 InputInterfaceBlockEntity entity = helper.getBlockEntity(portPos);
                 helper.assertTrue(controller.structureSnapshot().formed(),
                         "MMCR multiblock containing AE2 input interface forms");
                 helper.assertTrue(entity.nativeItemHandler().getStackInSlot(0).getCount() <= INITIAL_ITEM_COUNT - 1L,
                         "MMCR recipe consumes an iron ingot from the AE2 local inventory amount="
-                                + entity.nativeItemHandler().getStackInSlot(0).getCount());
+                                + entity.nativeItemHandler().getStackInSlot(0).getCount() + ", search="
+                                + controller.recipeRuntime().collectionsForTesting() + "/" + controller.recipeRuntime().submissionsForTesting()
+                                + "/" + controller.recipeRuntime().slotPlacementsForTesting() + ", active=" + controller.runtimeSnapshot().crafting());
                 helper.assertTrue(entity.nativeFluidHandler().getFluidInTank(1).getAmount() <= INITIAL_FLUID_AMOUNT - 1_000L,
                         "MMCR recipe consumes 1000 mB of water from the AE2 local inventory fluidAmount="
                                 + entity.nativeFluidHandler().getFluidInTank(1).getAmount());
                 helper.assertTrue(controller.runtimeSnapshot().crafting().recipeId() == null,
                         "MMCR controller reports the recipe has completed");
+                ItemOutputBusBlockEntity output = helper.getBlockEntity(outputPos);
+                long delivered = output.itemHandler().amount(0);
+                helper.assertTrue(output.itemHandler().resource(0).is(Items.IRON_NUGGET) && delivered > 0
+                                && delivered + entity.nativeItemHandler().getStackInSlot(0).getCount() == INITIAL_ITEM_COUNT
+                                && delivered * 1_000L + entity.nativeFluidHandler().getFluidInTank(1).getAmount() == INITIAL_FLUID_AMOUNT,
+                        "Every delivered nugget has one real iron and 1000 mB of water paid through the controller: nuggets=" + delivered);
                 helper.assertTrue(controller.runtimeSnapshot().linkedPortPositions().contains(portWorldPos),
                         "MMCR controller links the AE2 input interface as an input port");
 

@@ -292,7 +292,7 @@ class RecipeCandidateIndexTest {
     }
 
     @Test
-    void worker_level_failure_snapshot_preserves_sync_pending_input_conflict() {
+    void worker_level_failure_does_not_hold_an_available_fallback() {
         MachineRecipe specific = RecipeTestSupport.create(id("worker_level_blocked_specific"), MACHINE, 20,
                 List.of(), List.of(), List.of(), 0, 1, false, List.of(), List.of(
                 new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY),
@@ -308,7 +308,7 @@ class RecipeCandidateIndexTest {
                 RecipeSearchTask.PlanningValue.success(fallback.id()))).compute();
 
         assertThat(result.recipe()).isEqualTo(fallback);
-        assertThat(result.hasMoreSpecificPendingInputCandidate()).isTrue();
+        assertThat(result.hasMoreSpecificPendingInputCandidate()).isFalse();
     }
 
     @Test

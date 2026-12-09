@@ -1,21 +1,16 @@
 package cn.howxu.mmcr.internal.runtime;
 
 import cn.howxu.mmcr.MMCR;
-import cn.howxu.mmcr.test.ConfigTestSupport;
-import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
-import cn.howxu.mmcr.api.capability.CapabilityHost;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
-import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.capability.CapabilityType;
 import cn.howxu.mmcr.api.capability.CapabilityView;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.CapabilityFacet;
+import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.capability.facet.RecipeEnergyPrefetchFacet;
 import cn.howxu.mmcr.api.capability.facet.TickFacet;
-import cn.howxu.mmcr.api.capability.tick.CapabilityTickContext;
-import cn.howxu.mmcr.api.capability.tick.CapabilityTickResult;
 import cn.howxu.mmcr.api.capability.plan.CapabilityOperation;
 import cn.howxu.mmcr.api.capability.plan.CapabilityResult;
 import cn.howxu.mmcr.api.capability.plan.RequirementPlan;
@@ -24,55 +19,50 @@ import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
 import cn.howxu.mmcr.api.capability.status.FailureOccurrence;
 import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.capability.status.FailureReason;
+import cn.howxu.mmcr.api.capability.tick.CapabilityTickContext;
+import cn.howxu.mmcr.api.capability.tick.CapabilityTickResult;
 import cn.howxu.mmcr.api.compat.create.CreateFailureReasons;
 import cn.howxu.mmcr.api.compat.create.StressFacet;
 import cn.howxu.mmcr.api.compat.create.StressState;
+import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
-import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.compat.create.CreateBridgeBootstrap;
 import cn.howxu.mmcr.compat.create.StressRequirement;
 import cn.howxu.mmcr.compat.create.StressSession;
-import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
-import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
-import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
+import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier.Reason;
+import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
-import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
-import cn.howxu.mmcr.registry.ModBlockEntities;
-import cn.howxu.mmcr.registry.ModBlocks;
+import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
-import cn.howxu.mmcr.test.RecipeTestSupport;
+import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.util.IOType;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.level.block.entity.BlockEntity;
-import net.neoforged.neoforge.server.ServerLifecycleHooks;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import sun.misc.Unsafe;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -80,870 +70,560 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static cn.howxu.mmcr.test.RecipeTestMachine.item;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.beginLevelTick;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.endLevelTick;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.runLevelTick;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * Exercises real recipe runtimes and planning with in-memory native stress facets.
- *
- * @author howxu <dev@howxu.cn>
+/** Exercises real recipe lifecycles and planning with counted native stress facets.
+ * @author HowXu {@literal <dev@howxu.cn>}
  */
 class CraftingRuntimeStressTest {
+    private static final ResourceLocation POOL = MMCR.id("stress_lifecycle");
+    private static final StressRequirement LOAD = StressRequirement.input(8, 32);
+    private static final StressRequirement GENERATOR = StressRequirement.output(16, 64);
+    private final StressCapability input = new StressCapability(IOType.INPUT);
+    private final StressCapability output = new StressCapability(IOType.OUTPUT);
+    private ServerThreadTestScope server;
     private RequirementHandlerRegistry.TestScope requirements;
-    private Field currentServerField;
-    private MinecraftServer previousServer;
+    private MachineControllerBlockEntity controller;
+    private ServerLevel level;
+    private CraftingRuntime lane;
 
-    @BeforeAll
-    static void bootstrap() throws Exception {
-        TestBootstrap.bootstrap();
+    @BeforeAll static void bootstrap() throws Exception {
+        TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
     }
-
-    @BeforeEach
-    void registerStress() throws ReflectiveOperationException {
+    @BeforeEach void registerStress() throws ReflectiveOperationException {
+        server = ServerThreadTestScope.open();
         requirements = RequirementHandlerRegistry.openTestScope();
         RequirementHandlerRegistry.register(StressRequirement.TYPE);
         CreateBridgeBootstrap.installForTesting(() -> true);
-        currentServerField = ServerLifecycleHooks.class.getDeclaredField("currentServer");
-        currentServerField.setAccessible(true);
-        previousServer = (MinecraftServer) currentServerField.get(null);
-        // Same server identity/thread setup used by RecipeThreadTest; no server is started.
-        Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        MinecraftServer server = (MinecraftServer) ((Unsafe) unsafeField.get(null)).allocateInstance(DedicatedServer.class);
-        Field serverThread = MinecraftServer.class.getDeclaredField("serverThread");
-        serverThread.setAccessible(true);
-        serverThread.set(server, Thread.currentThread());
-        currentServerField.set(null, server);
     }
-
-    @AfterEach
-    void cleanup() throws ReflectiveOperationException {
+    @AfterEach void close() throws ReflectiveOperationException {
         try {
-            requirements.close();
+            if (level != null) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
             CreateBridgeBootstrap.resetForTesting();
-            RecipeRegistry.clearForTesting();
-        } finally {
-            if (currentServerField != null) currentServerField.set(null, previousServer);
-        }
+            requirements.close();
+        } finally { server.close(); }
     }
 
-    @Test
-    void consumedItemDoesNotRenumberPersistentStressOnSyncOrAsyncFallback() {
-        ItemInputBusBlockEntity items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        ItemStack stack = new ItemStack(Items.IRON_INGOT);
-        stack.set(DataComponents.MAX_STACK_SIZE, 64);
-        items.itemHandler().setContents(0, stack, 1);
-        StressCapability input = new StressCapability(IOType.INPUT);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-        attach(controller, input);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        MachineRecipe recipe = recipe(20, List.of(
-                new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY),
-                stressInput()));
-
-        assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-        StressSession owner = input.onlyOwner();
-        assertThat(input.indexes(owner)).containsExactly(1);
-        runtime.tick();
-        runtime.tick();
-        assertThat(items.itemHandler().amount(0)).isZero();
-        assertThat(input.indexes(owner)).containsExactly(1);
-        assertThat(input.baseStress()).isEqualTo(8D);
-
-        var prepared = runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot());
-        assertThat(prepared).isNotNull();
-        assertThat(prepared.initialMainThreadRequirements()).contains(1);
-        assertThat(runtime.commitAsyncTick(null)).isTrue();
-        assertThat(runtime.completeAsyncTickAfterInputs()).isTrue();
-        runtime.completeAsyncTickAfterRecipe();
-        assertThat(input.indexes(owner)).containsExactly(1);
-        assertThat(input.baseStress()).isEqualTo(8D);
+    private void form(int slots, List<IOPortBlockEntity> nativePorts, MachineCapability... facets) {
+        var ports = new ArrayList<>(nativePorts);
+        for (int i = 0; i < facets.length; i++) ports.add(RuntimeTestFixtures.capabilityPort(new BlockPos(i, 0, 2), facets[i]));
+        var blocks = ports.toArray(IOPortBlockEntity[]::new);
+        controller = slots == 0 ? RuntimeTestFixtures.formedController(new DynamicMachine(POOL, POOL.getPath(),
+                RuntimeTestFixtures.portPattern(blocks)), blocks) : RuntimeTestFixtures.formedFactory(POOL, slots, 1, blocks);
+        level = (ServerLevel) controller.getLevel();
+        lane = RuntimeTestFixtures.craftingRuntime(controller);
+    }
+    private static MachineRecipe recipe(String name, int duration, MachineRequirement... requirements) {
+        return MachineRecipe.fromCanonical(MMCR.id(name), POOL, duration, List.of(requirements), List.of(), List.of(),
+                0, 1, false, false, false, Set.of());
+    }
+    // Known-ID admission, not material discovery: the native Create search projection requires a kinetic BE.
+    private List<Boolean> submit(MachineRecipe recipe) {
+        var receipts = new ArrayList<Boolean>();
+        lane.slot().submit(recipe, 1, null, receipts::add);
+        return receipts;
+    }
+    private FactoryRuntime factory() { return RuntimeTestFixtures.controllerRuntime(controller).factoryRuntime(); }
+    private CraftingRuntime payPattern(MachineRecipe recipe) {
+        var reservation = factory().reservePatternStart(recipe, 1, List.of());
+        assertThat(reservation).as("lane for %s", recipe.id()).isNotNull();
+        assertThat(reservation.runtime().commitPatternStart(reservation.preparedStart())).isTrue();
+        factory().rememberPatternStartedRecipe(reservation);
+        return reservation.runtime();
+    }
+    private void tick() { runLevelTick(level); endLevelTick(level); }
+    private void contributions(double load, double generated) {
+        assertThat(input.baseStress()).as("input base stress").isEqualTo(load);
+        assertThat(output.baseStress()).as("generated capacity").isEqualTo(generated);
     }
 
-    @Test
-    void lanesSharingPortsHaveIndependentOwnersAndCancellation() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        MachineControllerBlockEntity controller = controller(input);
-        CraftingRuntime first = new CraftingRuntime(controller, controller.componentRuntime());
-        CraftingRuntime second = new CraftingRuntime(controller, controller.componentRuntime());
-        MachineRecipe recipe = recipe(20, List.of(stressInput()));
-        assertThat(first.start(recipe, 1).isCrafting()).isTrue();
-        assertThat(second.start(recipe, 1).isCrafting()).isTrue();
+    @Test void consumed_item_keeps_its_original_stress_index_without_reapplying_a_valid_clock_condition() {
+        var iron = RuntimeTestFixtures.itemInput(BlockPos.ZERO.east());
+        iron.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 1);
+        form(0, List.of(iron), input);
+        assertThat(submit(recipe("watched_load", 30, item(Items.IRON_INGOT), LOAD))).containsExactly(true);
+        var owner = input.onlyOwner();
+        assertThat(iron.itemHandler().amount(0)).isZero();
+        assertThat(input.indexes(owner)).containsExactly(1);
+        int admitted = input.applyCalls;
+        for (int i = 0; i < 4; i++) tick();
+        input.changeSpeed(48);
+        for (int i = 0; i < 4; i++) tick();
+        assertThat(lane.tickCount()).isEqualTo(8);
+        assertThat(input.applyCalls).isEqualTo(admitted);
+        assertThat(input.baseStress()).isEqualTo(8D);
+        beginLevelTick(level, true);
+        input.changeSpeed(16);
+        endLevelTick(level);
+        assertThat(lane.failure().reason()).isEqualTo(CreateFailureReasons.INSUFFICIENT_RPM);
+        for (int i = 0; i < 4; i++) tick();
+        assertThat(lane.tickCount()).isEqualTo(8);
+        assertThat(input.indexes(owner)).containsExactly(1);
+        input.changeSpeed(64);
+        tick();
+        assertThat(lane.failure()).isNull();
+        assertThat(input.indexes(owner)).containsExactly(1);
+        for (int i = 0; i < 22; i++) tick();
+        assertThat(lane.tickCount()).isEqualTo(30);
+        tick();
+        assertThat(lane.active()).isFalse();
+        contributions(0, 0);
+    }
+
+    @Test void two_paid_factory_ids_on_one_port_can_be_cancelled_independently() {
+        form(2, List.of(), input, output);
+        var first = payPattern(recipe("load_a", 20, LOAD, GENERATOR));
+        var second = payPattern(recipe("load_b", 20, LOAD, GENERATOR));
+        tick();
+        contributions(16, 32);
         assertThat(input.contributions).hasSize(2);
-        assertThat(input.baseStress()).isEqualTo(16D);
-
         first.invalidate();
-        assertThat(input.contributions).hasSize(1);
-        second.tick();
-        assertThat(input.baseStress()).isEqualTo(8D);
+        tick();
+        assertThat(second.tickCount()).isEqualTo(2);
+        contributions(8, 16);
         second.invalidate();
-        assertThat(input.baseStress()).isZero();
+        contributions(0, 0);
     }
 
-    @Test
-    void outputListedFirstCannotSupplyPowerUntilEveryTickInputCommits() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        EnergyInputHatchBlockEntity energy = RuntimeTestFixtures.energyInput(new BlockPos(1, 0, 0));
+    @Test void output_listed_first_cannot_supply_power_if_a_later_native_energy_debit_fails() {
+        var energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
         energy.energyStorage().setAmount(100);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), energy);
-        attach(controller, input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(20, List.of(stressOutput(), stressInput(), new EnergyRequirement(2))), 1)
-                .isCrafting()).isTrue();
-        assertThat(output.baseStress()).isZero();
+        form(0, List.of(energy), input, output);
+        assertThat(submit(recipe("output_first", 20, GENERATOR, LOAD, new EnergyRequirement(2)))).containsExactly(true);
+        contributions(8, 0);
         input.onApply = () -> energy.energyStorage().setAmount(0);
-
-        runtime.tick();
-
-        assertThat(runtime.failure()).isNotNull();
+        tick();
+        assertThat(lane.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_ENERGY);
+        assertThat(lane.tickCount()).isZero();
         assertThat(output.applyCalls).isZero();
-        assertThat(output.baseStress()).isZero();
-        assertThat(input.baseStress()).isZero();
+        contributions(0, 0);
     }
 
-    @Test
-    void successfulSyncAndAsyncTicksActivateOutputButPowerWaitRemovesIt() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(20, List.of(stressOutput(), stressInput())), 1).isCrafting()).isTrue();
-        assertThat(output.baseStress()).isZero();
-        runtime.tick();
-        assertThat(output.baseStress()).isEqualTo(16D);
-        input.actualRpm = 0;
-        runtime.tick();
-        assertThat(output.baseStress()).isZero();
-        assertThat(input.baseStress()).isEqualTo(8D);
-
+    @ParameterizedTest @ValueSource(strings = {"rpm", "overstressed", "stopped"})
+    void only_the_retained_load_survives_a_power_wait_until_a_network_wakeup(String shortage) {
+        form(0, List.of(), input, output);
+        assertThat(submit(recipe("power_wait", 20, GENERATOR, LOAD))).containsExactly(true);
+        contributions(8, 0);
+        tick();
+        contributions(8, 16);
+        var failure = switch (shortage) {
+            case "rpm" -> { input.actualRpm = 16; yield CreateFailureReasons.INSUFFICIENT_RPM; }
+            case "overstressed" -> { input.overstressed = true; yield CreateFailureReasons.INSUFFICIENT_STRESS; }
+            case "stopped" -> { input.actualRpm = 0; yield CreateFailureReasons.MISSING_ROTATION; }
+            default -> throw new AssertionError(shortage);
+        };
+        tick();
+        assertThat(lane.tickCount()).isOne();
+        assertThat(lane.failure().reason()).isEqualTo(failure);
+        contributions(8, 0);
         input.actualRpm = 64;
-        assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNotNull();
-        assertThat(runtime.commitAsyncTick(null)).isTrue();
-        assertThat(runtime.completeAsyncTickAfterInputs()).isTrue();
-        runtime.completeAsyncTickAfterRecipe();
-        assertThat(output.baseStress()).isEqualTo(16D);
-        input.actualRpm = 16;
-        runtime.tick();
-        assertThat(runtime.failure().reason()).isEqualTo(CreateFailureReasons.INSUFFICIENT_RPM);
-        assertThat(output.baseStress()).isZero();
-        assertThat(input.baseStress()).isEqualTo(8D);
-        input.actualRpm = 64;
-        input.overstressed = true;
-        assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNotNull();
-        assertThat(runtime.commitAsyncTick(null)).isFalse();
-        assertThat(output.baseStress()).isZero();
-        assertThat(input.baseStress()).isEqualTo(8D);
+        input.overstressed = false;
+        controller.notifyResourceAvailability(Reason.INPUT_AVAILABLE, Items.IRON_INGOT);
+        tick();
+        contributions(8, 0);
+        controller.notifyResourceAvailability(Reason.ENERGY_AVAILABLE, input.type());
+        tick();
+        assertThat(lane.tickCount()).isEqualTo(2);
+        contributions(8, 16);
     }
 
-    @Test
-    void createPlanningPowerWaitsReleaseOutputButKeepOldInput() {
-        for (FailureReason reason : List.of(CreateFailureReasons.INSUFFICIENT_RPM,
-                CreateFailureReasons.INSUFFICIENT_STRESS, CreateFailureReasons.MISSING_ROTATION)) {
-            StressCapability input = new StressCapability(IOType.INPUT);
-            StressCapability output = new StressCapability(IOType.OUTPUT);
-            MachineControllerBlockEntity controller = controller(input, output);
-            CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-            assertThat(runtime.start(recipe(20, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-            runtime.tick();
-            if (reason == CreateFailureReasons.INSUFFICIENT_RPM) input.actualRpm = 16;
-            else if (reason == CreateFailureReasons.INSUFFICIENT_STRESS) input.overstressed = true;
-            else input.actualRpm = 0;
-            runtime.tick();
-            assertThat(runtime.failure().reason()).isEqualTo(reason);
-            assertThat(output.baseStress()).isZero();
-            assertThat(input.baseStress()).isEqualTo(8D);
-            runtime.invalidate();
-        }
-    }
-
-    @Test
-    void nonPowerCallbackWaitReleasesAllAndSuccessfulRetryReacquires() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(20, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-        runtime.tick();
+    @Test void a_non_power_callback_wait_releases_both_contributions_and_the_original_lazy_can_reacquire_them() {
+        input.tickFacet = true;
+        form(0, List.of(), input, output);
+        assertThat(submit(recipe("callback_wait", 20, LOAD, GENERATOR))).containsExactly(true);
+        tick();
+        long nextLazy = level.getGameTime() + 60;
+        contributions(8, 16);
         input.tickFailure = BuiltinFailureReasons.RECIPE_BEHAVIOR;
-        runtime.tick();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
+        tick();
+        assertThat(lane.failure().reason()).isEqualTo(BuiltinFailureReasons.RECIPE_BEHAVIOR);
+        contributions(0, 0);
         input.tickFailure = null;
-        runtime.tick();
-        assertThat(input.baseStress()).isEqualTo(8D);
-        assertThat(output.baseStress()).isEqualTo(16D);
+        while (level.getGameTime() < nextLazy - 1) tick();
+        assertThat(lane.tickCount()).isOne();
+        contributions(0, 0);
+        tick();
+        assertThat(lane.tickCount()).isEqualTo(2);
+        contributions(8, 16);
     }
 
-    @Test
-    void pauseAndExplicitControllerCleanupReleaseAllWithoutCancellingRecipe() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(20, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-        runtime.tick();
-        runtime.pause();
-        runtime.tick();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        assertThat(runtime.active()).isTrue();
-        runtime.resume();
-        runtime.tick();
-        assertThat(output.baseStress()).isEqualTo(16D);
-        runtime.releaseStressContributions();
-        runtime.releaseStressContributions();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
+    @Test void pause_resume_explicit_cleanup_and_factory_clear_release_every_real_lane() {
+        form(2, List.of(), input, output);
+        var first = payPattern(recipe("factory_load_a", 20, LOAD, GENERATOR));
+        var second = payPattern(recipe("factory_load_b", 20, LOAD, GENERATOR));
+        tick();
+        contributions(16, 32);
+        factory().pause(); tick();
+        contributions(0, 0);
+        assertThat(first.tickCount()).isOne();
+        assertThat(second.tickCount()).isOne();
+        factory().resume(); tick();
+        contributions(16, 32);
+        factory().cancelAsyncState();
+        contributions(0, 0);
+        tick(); contributions(16, 32);
+        factory().releaseStressContributions(); factory().releaseStressContributions();
+        contributions(0, 0);
+        tick(); contributions(16, 32);
+        factory().clear(); tick();
+        contributions(0, 0);
+        assertThat(factory().activeRuntimes()).isEmpty();
     }
 
-    @Test
-    void finishPendingAndBlockedPhysicalOutputsNeverKeepStressActive() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        ItemOutputBusBlockEntity items = RuntimeTestFixtures.itemOutput(new BlockPos(1, 0, 0));
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-        attach(controller, input, output);
-        for (int slot = 0; slot < items.itemHandler().size(); slot++) {
-            items.itemHandler().setContents(slot, new ItemStack(Items.COBBLESTONE, 64), 64);
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void final_payment_releases_load_and_generation_even_if_the_item_output_is_blocked(boolean blocked) {
+        var items = RuntimeTestFixtures.itemOutput(BlockPos.ZERO.east());
+        if (blocked) for (int i = 0; i < items.itemHandler().size(); i++)
+            items.itemHandler().setContents(i, new ItemStack(Items.COBBLESTONE), 64);
+        form(0, List.of(items), input, output);
+        var source = recipe("finish_load", 1, LOAD, GENERATOR, MachineRequirement.itemOutput(new ItemStack(Items.IRON_NUGGET)));
+        assertThat(submit(source)).containsExactly(true);
+        tick();
+        assertThat(lane.finishPending()).isTrue();
+        contributions(0, 0);
+        tick();
+        if (blocked) {
+            assertThat(lane.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_OUTPUT);
+            assertThat(lane.finishPending()).isTrue();
+            assertThat(items.itemHandler().amount(0)).isEqualTo(64);
+            contributions(0, 0);
+            items.itemHandler().setContents(0, ItemStack.EMPTY, 0);
+            controller.notifyResourceAvailability(Reason.OUTPUT_CAPACITY, Items.IRON_NUGGET);
+            tick();
         }
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("runtime_stress_blocked_output"), MMCR.id("test_cube"), 1,
-                List.of(), List.of(), List.of(), 0, 1, false, List.of(),
-                List.of(stressInput(), stressOutput(),
-                        new ItemRequirement(RecipeModifier.IOType.OUTPUT, null, 0, new ItemStack(Items.IRON_NUGGET))));
-        assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-        runtime.tick();
-        assertThat(runtime.finishPending()).isTrue();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        runtime.finish();
-        assertThat(runtime.failure()).isNotNull();
-        assertThat(runtime.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_OUTPUT);
-        assertThat(runtime.active()).isTrue();
-        assertThat(runtime.finishPending()).isTrue();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        items.itemHandler().setContents(0, ItemStack.EMPTY, 0);
-        LevelStub.setGameTime(controller.getLevel(), controller.getLevel().getGameTime() + 20);
-        assertThat(runtime.shouldRetryFinish()).isTrue();
-        runtime.finish();
-        assertThat(runtime.active()).isFalse();
-        assertThat(runtime.failure()).isNull();
+        assertThat(lane.active()).isFalse();
+        assertThat(lane.failure()).isNull();
         assertThat(items.itemHandler().getStackInSlot(0).is(Items.IRON_NUGGET)).isTrue();
-        assertThat(items.itemHandler().amount(0)).isEqualTo(1);
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
+        assertThat(items.itemHandler().amount(0)).isOne();
+        assertThat(output.applyCalls).isOne();
+        contributions(0, 0);
     }
 
-    @Test
-    void asyncFinishTransitionAndCompletionReleaseAll() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(1, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-        assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNotNull();
-        assertThat(runtime.commitAsyncTick(null)).isTrue();
-        assertThat(runtime.completeAsyncTickAfterInputs()).isTrue();
-        runtime.completeAsyncTickAfterRecipe();
-        assertThat(runtime.finishPending()).isTrue();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        runtime.finish();
-        assertThat(runtime.active()).isFalse();
-        assertThat(output.applyCalls).isEqualTo(1);
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void replaced_components_release_old_facets_on_invalidation_or_rebind(boolean rebind) {
+        form(0, List.of(), input, output);
+        assertThat(submit(recipe("replace_ports", 20, LOAD, GENERATOR))).containsExactly(true);
+        tick(); contributions(8, 16);
+        controller.componentRuntime().replaceComponents(List.of());
+        RuntimeTestFixtures.republish(controller);
+        if (rebind) lane.rebindCurrentVersions(); else tick();
+        contributions(0, 0);
     }
 
-    @Test
-    void componentReplacementReleasesTrackedOldFacetsOnInvalidationAndRebind() {
-        for (boolean rebind : List.of(false, true)) {
-            StressCapability oldInput = new StressCapability(IOType.INPUT);
-            StressCapability oldOutput = new StressCapability(IOType.OUTPUT);
-            MachineControllerBlockEntity controller = controller(oldInput, oldOutput);
-            CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-            assertThat(runtime.start(recipe(20, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-            runtime.tick();
-            controller.componentRuntime().replaceComponents(List.of());
-            RuntimeTestFixtures.republish(controller);
-            if (rebind) runtime.rebindCurrentVersions();
-            else runtime.tick();
-            assertThat(oldInput.baseStress()).isZero();
-            assertThat(oldOutput.baseStress()).isZero();
-        }
-    }
-
-    @Test
-    void failedPartialStartAndOutputCommitLeaveNoContributions() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        MachineControllerBlockEntity controller = controller(input);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
+    @Test void partial_start_releases_prior_load_and_a_fresh_admission_can_acquire_both_indexes() {
+        form(0, List.of(), input);
         input.failOnApply = 2;
-        assertThat(runtime.start(recipe(20, List.of(stressInput(), stressInput())), 1).isCrafting()).isFalse();
-        assertThat(runtime.active()).isFalse();
-        assertThat(input.baseStress()).isZero();
-
-        input.failOnApply = 0;
-        assertThat(runtime.start(recipe(20, List.of(stressInput(), stressInput())), 1).isCrafting()).isTrue();
-        assertThat(input.baseStress()).isEqualTo(16D);
-        runtime.invalidate();
-        assertThat(input.baseStress()).isZero();
-
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        controller = controller(output);
-        runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        output.failOnApply = 2;
-        assertThat(runtime.start(recipe(20, List.of(stressOutput(), stressOutput())), 1).isCrafting()).isTrue();
-        runtime.tick();
-        assertThat(runtime.failure()).isNotNull();
-        assertThat(output.baseStress()).isZero();
+        var source = recipe("partial_load", 20, LOAD, LOAD);
+        assertThat(submit(source)).containsExactly(false);
+        assertThat(lane.active()).isFalse();
+        contributions(0, 0);
+        assertThat(submit(source)).containsExactly(true);
+        assertThat(input.indexes(input.onlyOwner())).containsExactly(0, 1);
+        contributions(16, 0);
+        lane.invalidate();
+        contributions(0, 0);
     }
 
-    @Test
-    void prefetchFilteringPreservesOriginalStressIndexAndFailureCannotActivateOutput() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        PrefetchCapability prefetch = new PrefetchCapability();
-        MachineControllerBlockEntity controller = controller(prefetch, input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        MachineRecipe recipe = recipe(20, List.of(new EnergyRequirement(2), stressInput(), stressOutput()));
-        assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-        StressSession owner = input.onlyOwner();
-        assertThat(input.indexes(owner)).containsExactly(1);
-        runtime.tick();
-        assertThat(input.indexes(owner)).containsExactly(1);
-        assertThat(output.indexes(owner)).containsExactly(2);
-        runtime.invalidate();
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void partial_or_throwing_output_commit_leaves_no_generated_stress(boolean throwing) {
+        form(0, List.of(), input, output);
+        assertThat(submit(recipe("failed_generator", 20, LOAD, GENERATOR, GENERATOR))).containsExactly(true);
+        if (throwing) output.onApply = () -> { throw new IllegalStateException("native stress write"); };
+        else output.failOnApply = 2;
+        tick();
+        assertThat(lane.failure()).isNotNull();
+        assertThat(lane.tickCount()).isZero();
+        assertThat(output.applyCalls).isEqualTo(throwing ? 1 : 2);
+        contributions(0, 0);
+    }
+
+    @Test void prefetched_energy_preserves_original_load_indexes_and_rejection_cannot_activate_the_generator() {
+        var prefetch = new PrefetchCapability();
+        form(0, List.of(), prefetch, input, output);
+        var source = recipe("prefetched_load", 20, new EnergyRequirement(2), LOAD, GENERATOR);
+        assertThat(submit(source)).containsExactly(true);
+        var session = input.onlyOwner();
+        tick();
+        assertThat(input.indexes(session)).containsExactly(1);
+        assertThat(output.indexes(session)).containsExactly(2);
+        lane.invalidate();
         prefetch.failCommit = true;
-        assertThat(runtime.start(recipe, 1).isCrafting()).isFalse();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
+        assertThat(submit(source)).containsExactly(false);
+        contributions(0, 0);
     }
 
-    @Test
-    void ownerBoundContextKeepsIndexesAndAsyncDescriptorsNeverTouchNativeState() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressSession owner = new StressSession();
-        CraftingContext context = new CraftingContext(new CapabilitySnapshot(List.of(input)))
-                .withReservationOwner(owner);
-        var prepared = context.planAsync(List.of(stressInput()), 1, List.of(3));
-        assertThat(prepared.initialMainThreadRequirements()).containsExactly(3);
-        assertThat(input.applyCalls).isZero();
-        var plan = context.planRequirements(List.of(stressInput()), 1, Map.of(), List.of(3));
-        assertThat(plan.successful()).isTrue();
-        assertThat(plan.plan().commit()).isTrue();
-        assertThat(input.indexes(owner)).containsExactly(3);
-        owner.releaseAll();
-    }
-
-    @Test
-    void pattern_context_preserves_the_real_stress_owner_with_and_without_routing() {
-        for (boolean routed : List.of(false, true)) {
-            StressCapability input = new StressCapability(IOType.INPUT);
-            StressSession owner = new StressSession();
-            BlockPos position = new BlockPos(1, 0, 0);
-            CapabilitySnapshot snapshot = routed ? new CapabilitySnapshot(List.of(input),
-                    List.of(new InputRoutingFacet(1, List.of(new InputRoutingFacet.Source(0, position)),
-                            List.of(new InputRoutingFacet.Port(position, true)))))
-                    : new CapabilitySnapshot(List.of(input));
-            CraftingContext context = new CraftingContext(snapshot).withReservationOwner(owner)
-                    .forPatternStart(List.of(), position);
-            var result = context.planRequirements(List.of(stressInput()), 1, Map.of(), List.of(3));
-            assertThat(result.successful()).isTrue();
-            assertThat(result.plan().commit()).isTrue();
-            assertThat(input.onlyOwner()).isSameAs(owner);
-            assertThat(input.indexes(owner)).containsExactly(3);
-            owner.releaseAll();
-            assertThat(input.baseStress()).isZero();
-        }
-    }
-
-    @Test
-    void factoryPauseCancelAndClearReleaseEveryRealLane() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        FactoryRuntime factory = new FactoryRuntime();
-        factory.ensureBaseLane(controller);
-        factory.setLaneLimit(2);
-        MachineRecipe recipe = new MachineRecipe(MMCR.id("runtime_stress_factory"), MMCR.id("test_cube"), 20,
-                List.of(stressInput(), stressOutput()), List.of(), List.of(), 0, 2, false, false, false, Set.of());
-        List<FactoryRuntime.PatternLane> lanes = factory.reservePatternStarts(recipe, 2, List.of());
-        assertThat(lanes).hasSize(2);
-        for (FactoryRuntime.PatternLane lane : lanes) {
-            assertThat(lane.runtime().commitPatternStart(lane.preparedStart())).isTrue();
-            lane.runtime().tick();
-        }
-        assertThat(output.baseStress()).isEqualTo(32D);
-        factory.pause();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        factory.resume();
-        factory.activeRuntimes().forEach(CraftingRuntime::tick);
-        assertThat(output.baseStress()).isEqualTo(32D);
-        factory.cancelAsyncState();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        factory.activeRuntimes().forEach(CraftingRuntime::tick);
-        factory.releaseStressContributions();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        factory.activeRuntimes().forEach(CraftingRuntime::tick);
-        factory.clear();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        assertThat(factory.activeRuntimes()).isEmpty();
-    }
-
-    @Test
-    void discardedAsyncPreparationCleansCancellationButKeepsPowerWaitInput() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(20, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-        runtime.tick();
-        assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNotNull();
-        runtime.discardAsyncTickPreparation();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        runtime.tick();
+    @Test void explicit_cancellation_on_a_power_failure_also_releases_the_retained_input() {
+        form(0, List.of(), input, output);
+        var source = new MachineRecipe(MMCR.id("cancel_load"), POOL, 20, List.of(LOAD, GENERATOR),
+                List.of(), List.of(), 0, 1, true, false, false, Set.of());
+        assertThat(submit(source)).containsExactly(true);
+        tick(); contributions(8, 16);
         input.actualRpm = 0;
-        assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNotNull();
-        assertThat(runtime.commitAsyncTick(null)).isFalse();
-        runtime.discardAsyncTickPreparation();
-        assertThat(input.baseStress()).isEqualTo(8D);
-        assertThat(output.baseStress()).isZero();
-        input.actualRpm = 64;
-        assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNotNull();
-        runtime.discardAsyncTickPreparation();
-        assertThat(input.baseStress()).isZero();
+        tick();
+        assertThat(lane.active()).isFalse();
+        contributions(0, 0);
     }
 
-    @Test
-    void pooledContextResetRemovesPreviousLaneOwner() throws Exception {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        CraftingContext context = new CraftingContext(new CapabilitySnapshot(List.of(input)))
-                .withReservationOwner(new StressSession());
+    @Test void restoring_a_paid_recipe_releases_old_contributions_and_only_the_next_tick_reacquires_them() {
+        form(0, List.of(), input, output);
+        var source = recipe("restore_load", 20, LOAD, GENERATOR);
+        var previous = RecipeRegistry.dynamicSnapshot();
+        try {
+            RecipeRegistry.replaceDynamic(Map.of(source.id(), source));
+            assertThat(submit(source)).containsExactly(true);
+            tick(); contributions(8, 16);
+            var saved = new CompoundTag();
+            lane.save(saved, level.registryAccess());
+            lane.invalidate();
+            lane.load(saved, controller.resourceDomain(), level.registryAccess());
+            lane.rebindCurrentVersions();
+            endLevelTick(level);
+            assertThat(lane.active()).isTrue();
+            assertThat(lane.tickCount()).isOne();
+            contributions(0, 0);
+            tick();
+            assertThat(lane.tickCount()).isEqualTo(2);
+            contributions(8, 16);
+        } finally { RecipeRegistry.replaceDynamic(previous); }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void replacement_during_output_notification_keeps_the_new_payment_and_its_own_load(boolean throwAfter) {
+        var oldInput = new StressCapability(IOType.INPUT, List.of("old"));
+        var newInput = new StressCapability(IOType.INPUT, List.of("new"));
+        var items = RuntimeTestFixtures.itemInput(BlockPos.ZERO.east());
+        items.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 2);
+        form(0, List.of(items), oldInput, newInput, output);
+        assertThat(submit(recipe("old_load", 20, item(Items.IRON_INGOT), StressRequirement.input(8, 32, List.of("old")), GENERATOR))).containsExactly(true);
+        var oldPayment = lane.ledger();
+        var replacement = recipe("new_load", 20, item(Items.IRON_INGOT), StressRequirement.input(8, 32, List.of("new")));
+        var newPayment = new AtomicReference<RecipeCommitLedger>();
+        output.onApply = () -> {
+            lane.invalidate();
+            assertThat(submit(replacement)).containsExactly(true);
+            newPayment.set(lane.ledger());
+            if (throwAfter) throw new IllegalStateException("old stress apply notification");
+        };
+        tick();
+        assertThat(lane.ledger()).isSameAs(newPayment.get()).isNotSameAs(oldPayment);
+        assertThat(lane.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.READY);
+        assertThat(lane.failure()).isNull();
+        assertThat(lane.tickCount()).isZero();
+        assertThat(items.itemHandler().amount(0)).isZero();
+        assertThat(oldInput.baseStress()).isZero();
+        assertThat(output.baseStress()).isZero();
+        assertThat(newInput.baseStress()).isEqualTo(8D);
+        assertThat(newInput.indexes(newInput.onlyOwner())).containsExactly(1);
+    }
+
+    @Test void upfront_energy_shortage_releases_all_load_and_only_a_successful_debit_reacquires_it() {
+        var energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        energy.energyStorage().setAmount(100);
+        form(0, List.of(energy), input, output);
+        assertThat(submit(recipe("energy_wait", 20, LOAD, new EnergyRequirement(2), GENERATOR))).containsExactly(true);
+        tick(); contributions(8, 16);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(98);
+        energy.energyStorage().setAmount(0);
+        tick();
+        assertThat(lane.active()).isTrue();
+        assertThat(lane.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_ENERGY);
+        contributions(0, 0);
+        energy.energyStorage().setAmount(100);
+        controller.notifyResourceAvailability(Reason.ENERGY_AVAILABLE, new CapabilityType(EnergyRequirement.TYPE.id()));
+        tick();
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(98);
+        assertThat(lane.tickCount()).isEqualTo(2);
+        contributions(8, 16);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void partial_native_input_after_resume_or_port_migration_cannot_replay_or_cancel_another_owner(boolean migrate) {
+        RequirementHandlerRegistry.register(CommitHookRequirement.TYPE);
+        var first = new StressCapability(IOType.INPUT, List.of("first"));
+        var next = new StressCapability(IOType.INPUT, List.of("first"));
+        var second = new StressCapability(IOType.INPUT, List.of("second"));
+        var hook = new CommitHookCapability();
+        next.actualRpm = 0;
+        var items = RuntimeTestFixtures.itemInput(BlockPos.ZERO.east());
+        items.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 2);
+        form(2, List.of(items), first, next, second, output, hook);
+        var load = StressRequirement.input(8, 32, List.of("first"));
+        var other = payPattern(recipe("other_owner", 200, load));
+        var otherSession = first.onlyOwner();
+        var subject = payPattern(recipe("partial_native", 200, item(Items.IRON_INGOT), load,
+                new CommitHookRequirement(RecipeModifier.IOType.INPUT), StressRequirement.input(8, 32, List.of("second")), GENERATOR));
+        var session = second.onlyOwner();
+        tick();
+        assertThat(subject.tickCount()).isOne();
+        if (migrate) { first.actualRpm = 0; next.actualRpm = 64; }
+        else { subject.pause(); subject.resume(); }
+        var selected = migrate ? next : first;
+        int applies = selected.applyCalls;
+        var commits = new AtomicInteger();
+        hook.onCommit = () -> {
+            commits.incrementAndGet();
+            items.itemHandler().extractItem(0, 1, false);
+            second.actualRpm = 0;
+        };
+        tick();
+        assertThat(subject.failure().reason()).isEqualTo(CreateFailureReasons.MISSING_ROTATION);
+        assertThat(selected.applyCalls).isEqualTo(applies + 1);
+        assertThat(commits.get()).isOne();
+        assertThat(items.itemHandler().amount(0)).isZero();
+        var isolated = subject.ledger().state();
+        var checks = new SoftAssertions();
+        checks.assertThat(isolated.phase()).as("after the extension spent iron").isEqualTo(RecipeCommitLedger.Phase.ERROR_PAUSED);
+        checks.assertThat(first.indexes(session)).isEmpty();
+        checks.assertThat(next.indexes(session)).isEmpty();
+        checks.assertThat(second.indexes(session)).isEmpty();
+        checks.assertThat(output.indexes(session)).isEmpty();
+        var failedFirst = selected.applyCalls;
+        var failedSecond = second.applyCalls;
+        first.actualRpm = second.actualRpm = 64;
+        next.actualRpm = 0;
+        items.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 1);
+        controller.notifyResourceAvailability(Reason.ENERGY_AVAILABLE, first.type());
+        subject.resume();
+        tick();
+        checks.assertThat(subject.tickCount()).isOne();
+        checks.assertThat(subject.ledger().state()).isEqualTo(isolated);
+        checks.assertThat(commits.get()).isOne();
+        checks.assertThat(items.itemHandler().amount(0)).isOne();
+        checks.assertThat(selected.applyCalls).isEqualTo(failedFirst);
+        checks.assertThat(second.applyCalls).isEqualTo(failedSecond);
+        checks.assertThat(first.indexes(otherSession)).containsExactly(0);
+        checks.assertThat(other.active()).isTrue();
+        checks.assertThat(first.baseStress()).isEqualTo(8D);
+        checks.assertThat(next.baseStress()).isZero();
+        checks.assertThat(second.baseStress()).isZero();
+        checks.assertThat(output.baseStress()).isZero();
+        checks.assertAll();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void owner_bound_planning_keeps_original_indexes_with_or_without_pattern_routing(boolean routed) {
+        var owner = new StressSession();
+        var pos = BlockPos.ZERO.east();
+        var snapshot = routed ? new CapabilitySnapshot(List.of(input), List.of(new InputRoutingFacet(1,
+                List.of(new InputRoutingFacet.Source(0, pos)), List.of(new InputRoutingFacet.Port(pos, true))))) : new CapabilitySnapshot(List.of(input));
+        var context = new CraftingContext(snapshot).withReservationOwner(owner).forPatternStart(List.of(), pos);
+        assertThat(context.planAsync(List.of(LOAD), 1, List.of(3)).initialMainThreadRequirements()).containsExactly(3);
+        assertThat(input.applyCalls).isZero();
+        var plan = context.planRequirements(List.of(LOAD), 1, Map.of(), List.of(3));
+        assertThat(plan.plan().commit()).isTrue();
+        assertThat(input.onlyOwner()).isSameAs(owner);
+        assertThat(input.indexes(owner)).containsExactly(3);
+        owner.releaseAll(); contributions(0, 0);
+    }
+
+    @Test void a_reused_planning_context_cannot_spend_on_behalf_of_its_old_owner() throws Exception {
+        var snapshot = new CapabilitySnapshot(List.of(input));
+        var context = new CraftingContext(snapshot).withReservationOwner(new StressSession());
         var reset = CraftingContext.class.getDeclaredMethod("resetFor", CapabilitySnapshot.class, List.class);
         reset.setAccessible(true);
-        reset.invoke(context, new CapabilitySnapshot(List.of(input)), List.of());
-        var result = context.planRequirements(List.of(stressInput()), 1, Map.of());
-        assertThat(result.successful()).isTrue();
-        assertThat(result.plan().commit()).isFalse();
-        assertThat(result.plan().failure().reason()).isEqualTo(CreateFailureReasons.MISSING_RECIPE_SCOPE);
-        assertThat(input.baseStress()).isZero();
+        reset.invoke(context, snapshot, List.of());
+        var plan = context.planRequirements(List.of(LOAD), 1, Map.of()).plan();
+        assertThat(plan.commit()).isFalse();
+        assertThat(plan.failure().reason()).isEqualTo(CreateFailureReasons.MISSING_RECIPE_SCOPE);
+        contributions(0, 0);
     }
 
-    @Test
-    void cancellingRecipeOnPowerFailureReleasesInputAsWell() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        MachineRecipe recipe = new MachineRecipe(MMCR.id("runtime_stress_cancel"), MMCR.id("test_cube"), 20,
-                List.of(stressInput(), stressOutput()), List.of(), List.of(), 0, 1, true, false, false, Set.of());
-        assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-        runtime.tick();
-        input.actualRpm = 0;
-        runtime.tick();
-        assertThat(runtime.active()).isFalse();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-    }
-
-    @Test
-    void restoringAnActiveRecipeReleasesOldContributionsUntilTheNextRunnableTick() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(20, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-        runtime.tick();
-        ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
-        runtime.restore(runtime.activeRecipe(), null, snapshot.structure().version(), snapshot.capabilityVersion(),
-                snapshot.modifierVersion(), snapshot.stateVersion());
-        assertThat(runtime.active()).isTrue();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        runtime.tick();
-        assertThat(input.baseStress()).isEqualTo(8D);
-        assertThat(output.baseStress()).isEqualTo(16D);
-    }
-
-    @Test
-    void throwingOutputCommitCleansEvenTheContributionAppliedBeforeTheException() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(runtime.start(recipe(20, List.of(stressInput(), stressOutput())), 1).isCrafting()).isTrue();
-        output.onApply = () -> { throw new IllegalStateException("expected native commit failure"); };
-        runtime.tick();
-        assertThat(runtime.failure()).isNotNull();
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"direct", "installed", "async-fallback"})
-    void stress_output_replacement_keeps_new_payment_inputs_and_contributions(String entry) throws Exception {
-        for (boolean throwAfterReplacement : new boolean[] {false, true}) {
-            StressCapability oldInput = new StressCapability(IOType.INPUT, List.of("old"));
-            StressCapability newInput = new StressCapability(IOType.INPUT, List.of("new"));
-            StressCapability output = new StressCapability(IOType.OUTPUT);
-            ItemInputBusBlockEntity items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-            items.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT, 2), 2L);
-            MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-            attach(controller, oldInput, newInput, output);
-            CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-            ItemRequirement consume = new ItemRequirement(RecipeModifier.IOType.INPUT,
-                    Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY);
-            assertThat(runtime.start(recipe(20, List.of(consume,
-                    StressRequirement.input(8, 32, List.of("old")), stressOutput())), 1L).isCrafting()).isTrue();
-            RecipeCommitLedger oldPayment = runtime.ledger();
-            MachineRecipe replacement = recipe(20, List.of(consume, StressRequirement.input(8, 32, List.of("new"))));
-            AtomicReference<RecipeCommitLedger> replacementPayment = new AtomicReference<>();
-            output.onApply = () -> {
-                output.onApply = () -> { };
-                runtime.invalidate();
-                assertThat(runtime.start(replacement, 1L).isCrafting()).isTrue();
-                replacementPayment.set(runtime.ledger());
-                if (throwAfterReplacement) throw new IllegalStateException("old stress apply notification");
-            };
-            LevelStub.setGameTime(controller.getLevel(), 1L);
-            switch (entry) {
-                case "direct" -> runtime.tick();
-                case "installed" -> {
-                    try (var mode = ConfigTestSupport.openMachineWorkMode(MachineWorkMode.ASYNC)) {
-                        var installed = runtime.ensureInstalledProgram();
-                        assertThat(runtime.prepareInstalledTick(1L)).isTrue();
-                        assertThat(installed.tryAttempt(1L, 1L)).isTrue();
-                        installed.advance();
-                    }
-                }
-                case "async-fallback" -> {
-                    assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNotNull();
-                    if (runtime.commitAsyncTick(null)) {
-                        runtime.completeAsyncTickAfterInputs();
-                        runtime.completeAsyncTickAfterRecipe();
-                    }
-                }
-                default -> throw new AssertionError(entry);
-            }
-            assertThat(runtime.active()).isTrue();
-            assertThat(runtime.ledger()).isSameAs(replacementPayment.get()).isNotSameAs(oldPayment);
-            assertThat(runtime.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.READY);
-            assertThat(runtime.failure()).isNull();
-            assertThat(runtime.tickCount()).isZero();
-            assertThat(items.itemHandler().amount(0)).isZero();
-            assertThat(oldInput.baseStress()).isZero();
-            assertThat(output.baseStress()).isZero();
-            assertThat(newInput.baseStress()).isEqualTo(8D);
-            assertThat(newInput.indexes(newInput.onlyOwner())).containsExactly(1);
-            runtime.invalidate();
-        }
-    }
-
-    @Test
-    void realFeShortageReleasesAllStressAndRecoveryReacquiresOnSyncAndAsyncFallback() {
-        for (boolean async : List.of(false, true)) {
-            StressCapability input = new StressCapability(IOType.INPUT);
-            StressCapability output = new StressCapability(IOType.OUTPUT);
-            EnergyInputHatchBlockEntity energy = RuntimeTestFixtures.energyInput(new BlockPos(1, 0, 0));
-            energy.energyStorage().setAmount(100);
-            MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), energy);
-            attach(controller, input, output);
-            CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-            assertThat(runtime.start(recipe(20, List.of(stressInput(), new EnergyRequirement(2), stressOutput())), 1)
-                    .isCrafting()).isTrue();
-            assertThat(runTick(runtime, controller, async)).isTrue();
-            assertThat(output.baseStress()).isEqualTo(16D);
-            energy.energyStorage().setAmount(0);
-            assertThat(runTick(runtime, controller, async)).isFalse();
-            assertThat(runtime.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_ENERGY);
-            assertThat(input.baseStress()).isZero();
-            assertThat(output.baseStress()).isZero();
-            assertThat(runtime.active()).isTrue();
-            energy.energyStorage().setAmount(100);
-            assertThat(runTick(runtime, controller, async)).isTrue();
-            assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(98);
-            assertThat(input.baseStress()).isEqualTo(8D);
-            assertThat(output.baseStress()).isEqualTo(16D);
-            runtime.invalidate();
-        }
-    }
-
-    @Test
-    void candidatePrefetchFilteringPreservesStressFailureAndOutputFeasibilityIndexes() {
-        StressCapability input = new StressCapability(IOType.INPUT);
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        PrefetchCapability prefetch = new PrefetchCapability();
-        CraftingContext context = new CraftingContext(new CapabilitySnapshot(List.of(prefetch, input, output)));
-        MachineRecipe recipe = recipe(20, List.of(new EnergyRequirement(2), stressInput(), stressOutput()));
+    @Test void planning_prefetch_keeps_output_feasibility_and_original_input_failure_indexes() {
+        var prefetch = new PrefetchCapability();
+        var context = new CraftingContext(new CapabilitySnapshot(List.of(prefetch, input, output)));
+        var source = recipe("prefetch_indexes", 20, new EnergyRequirement(2), LOAD, GENERATOR);
         input.actualRpm = 16;
-        var result = context.planStartResult(recipe, 1);
-        assertThat(result.successful()).isFalse();
-        assertThat(result.failureRequirementIndex()).isEqualTo(1);
-        assertThat(result.failure().failure().trace().frames().getFirst().requirementIndex()).isEqualTo(1);
+        var result = context.planStartResult(source, 1);
+        assertThat(result.failureRequirementIndex()).isOne();
+        assertThat(result.failure().failure().trace().frames().getFirst().requirementIndex()).isOne();
         assertThat(result.failure().reason()).isEqualTo(CreateFailureReasons.INSUFFICIENT_RPM);
         input.actualRpm = 64;
-        result = context.planStartResult(recipe, 1);
-        assertThat(result.successful()).isTrue();
+        result = context.planStartResult(source, 1);
         assertThat(result.plan().requirements()).extracting(RequirementPlan::requirementIndex).containsExactly(1, 2);
-        assertThat(input.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        MachineRecipe blockedOutput = recipe(20, List.of(new EnergyRequirement(2), stressInput(),
-                new ItemRequirement(RecipeModifier.IOType.OUTPUT, null, 0, new ItemStack(Items.IRON_NUGGET))));
-        result = context.planStartResult(blockedOutput, 1);
-        assertThat(result.successful()).isFalse();
+        contributions(0, 0);
+        // This read-only API does plan outputs; ordinary runtime admission above does not reserve the output.
+        result = context.planStartResult(recipe("missing_output", 20, new EnergyRequirement(2), LOAD,
+                MachineRequirement.itemOutput(new ItemStack(Items.IRON_NUGGET))), 1);
         assertThat(result.failureRequirementIndex()).isEqualTo(2);
         assertThat(result.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_OUTPUT);
-        MachineRecipe consumedItem = recipe(20, List.of(new EnergyRequirement(2),
-                new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY),
-                stressInput()));
-        result = context.planInputs(consumedItem, 1, Set.of(1), Set.of());
-        assertThat(result.successful()).isTrue();
+        result = context.planInputs(recipe("spent_item", 20, new EnergyRequirement(2), item(Items.IRON_INGOT), LOAD), 1, Set.of(1), Set.of());
         assertThat(result.plan().requirements()).extracting(RequirementPlan::requirementIndex).containsExactly(2);
         prefetch.unavailable = true;
-        result = context.planStartResult(recipe, 1);
-        assertThat(result.successful()).isFalse();
-        assertThat(result.failureRequirementIndex()).isZero();
-    }
-
-    @Test
-    void resumedTickPartialInputCommitIsClearedWithoutAffectingAnotherLane() {
-        for (boolean async : List.of(false, true)) assertPartialInputCommitCleanup(async, false);
-    }
-
-    @Test
-    void migratedTickPartialInputCommitIsClearedWithoutAffectingAnotherLane() {
-        for (boolean async : List.of(false, true)) assertPartialInputCommitCleanup(async, true);
-    }
-
-    private static void assertPartialInputCommitCleanup(boolean async, boolean migrate) {
-        if (RequirementHandlerRegistry.typeFor(CommitHookRequirement.TYPE.id()) == null) {
-            RequirementHandlerRegistry.register(CommitHookRequirement.TYPE);
-        }
-        StressCapability oldInput = new StressCapability(IOType.INPUT, List.of("first"));
-        StressCapability newInput = new StressCapability(IOType.INPUT, List.of("first"));
-        StressCapability secondInput = new StressCapability(IOType.INPUT, List.of("second"));
-        StressCapability output = new StressCapability(IOType.OUTPUT);
-        newInput.actualRpm = 0;
-        CommitHookCapability hook = new CommitHookCapability();
-        ItemInputBusBlockEntity items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-        stack.set(DataComponents.MAX_STACK_SIZE, 64);
-        items.itemHandler().setContents(0, stack, 2);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-        attach(controller, oldInput, newInput, secondInput, output, hook);
-        StressRequirement first = StressRequirement.input(8, 32, List.of("first"));
-        StressRequirement second = StressRequirement.input(8, 32, List.of("second"));
-        CraftingRuntime otherLane = new CraftingRuntime(controller, controller.componentRuntime());
-        assertThat(otherLane.start(recipe(20, List.of(first)), 1).isCrafting()).isTrue();
-        StressSession otherOwner = oldInput.onlyOwner();
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        MachineRecipe recipe = recipe(20, List.of(
-                new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY),
-                first, new CommitHookRequirement(RecipeModifier.IOType.INPUT), second, stressOutput()));
-        assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-        StressSession owner = secondInput.onlyOwner();
-        assertThat(runTick(runtime, controller, async)).isTrue();
-        if (migrate) {
-            oldInput.actualRpm = 0;
-            newInput.actualRpm = 64;
-        } else {
-            runtime.pause();
-            runtime.resume();
-        }
-        int firstApplies = (migrate ? newInput : oldInput).applyCalls;
-        int[] hookCommits = {0};
-        hook.onCommit = () -> {
-            hookCommits[0]++;
-            assertThat(items.itemHandler().extractItem(0, 1, false).getCount()).isEqualTo(1);
-            secondInput.actualRpm = 0;
-        };
-        assertThat(runTick(runtime, controller, async)).isFalse();
-        assertThat(runtime.failure().reason()).isEqualTo(CreateFailureReasons.MISSING_ROTATION);
-        assertThat((migrate ? newInput : oldInput).applyCalls).isEqualTo(firstApplies + 1);
-        assertThat(oldInput.indexes(owner)).isEmpty();
-        assertThat(newInput.indexes(owner)).isEmpty();
-        assertThat(secondInput.indexes(owner)).isEmpty();
-        assertThat(output.indexes(owner)).isEmpty();
-        assertThat(oldInput.indexes(otherOwner)).containsExactly(0);
-        assertThat(oldInput.baseStress()).isEqualTo(8D);
-        assertThat(newInput.baseStress()).isZero();
-        assertThat(secondInput.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        assertThat(items.itemHandler().amount(0)).isZero();
-        assertThat(hookCommits[0]).isEqualTo(1);
-        assertThat(runtime.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.ERROR_PAUSED);
-        RecipeCommitLedger.State isolated = runtime.ledger().state();
-        int progress = runtime.tickCount();
-        int failedFirstApplies = (migrate ? newInput : oldInput).applyCalls;
-        int failedSecondApplies = secondInput.applyCalls;
-        oldInput.actualRpm = 64;
-        newInput.actualRpm = 0;
-        secondInput.actualRpm = 64;
-        items.itemHandler().setContents(0, stack, 1L);
-        LevelStub.setGameTime(controller.getLevel(), controller.getLevel().getGameTime() + 20L);
-        runtime.resume();
-        runtime.tick();
-        assertThat(runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot())).isNull();
-        runtime.finish();
-        assertThat(runtime.ledger().state()).isEqualTo(isolated);
-        assertThat(runtime.tickCount()).isEqualTo(progress);
-        assertThat(items.itemHandler().amount(0)).isEqualTo(1L);
-        assertThat(hookCommits[0]).isEqualTo(1);
-        assertThat((migrate ? newInput : oldInput).applyCalls).isEqualTo(failedFirstApplies);
-        assertThat(secondInput.applyCalls).isEqualTo(failedSecondApplies);
-        assertThat(oldInput.indexes(owner)).isEmpty();
-        assertThat(newInput.indexes(owner)).isEmpty();
-        assertThat(secondInput.indexes(owner)).isEmpty();
-        assertThat(output.indexes(owner)).isEmpty();
-        assertThat(oldInput.indexes(otherOwner)).containsExactly(0);
-        assertThat(otherLane.active()).isTrue();
-        assertThat(oldInput.baseStress()).isEqualTo(8D);
-        assertThat(newInput.baseStress()).isZero();
-        assertThat(secondInput.baseStress()).isZero();
-        assertThat(output.baseStress()).isZero();
-        runtime.invalidate();
-        otherLane.invalidate();
-    }
-
-    private static boolean runTick(CraftingRuntime runtime, MachineControllerBlockEntity controller, boolean async) {
-        if (!async) return runtime.tick().isCrafting();
-        var prepared = runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot());
-        assertThat(prepared).isNotNull();
-        var planned = new AsyncRequirementPlanner.PlanResult(List.of(), prepared.initialMainThreadRequirements());
-        if (!runtime.commitAsyncTick(planned)) {
-            runtime.discardAsyncTickPreparation();
-            return false;
-        }
-        if (!runtime.completeAsyncTickAfterInputs()) return false;
-        return runtime.completeAsyncTickAfterRecipe().isCrafting();
-    }
-
-    private static StressRequirement stressInput() {
-        return StressRequirement.input(8, 32, List.of());
-    }
-
-    private static StressRequirement stressOutput() {
-        return StressRequirement.output(16, 64, List.of());
-    }
-
-    private static MachineRecipe recipe(int duration, List<MachineRequirement> requirements) {
-        return new MachineRecipe(MMCR.id("runtime_stress"), MMCR.id("test_cube"), duration,
-                requirements, List.of(), List.of(), 0, 1, false, false, false, Set.of());
-    }
-
-    private static MachineControllerBlockEntity controller(MachineCapability... capabilities) {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        attach(controller, capabilities);
-        return controller;
-    }
-
-    private static void attach(MachineControllerBlockEntity controller, MachineCapability... capabilities) {
-        List<ProcessingComponent> components = new ArrayList<>(controller.componentRuntime().components());
-        for (MachineCapability capability : capabilities) {
-            components.add(new ProcessingComponent(null, new CapabilityOwner(capability), BlockPos.ZERO,
-                    BlockPos.ZERO, (String) null));
-        }
-        controller.componentRuntime().replaceComponents(components);
-        RuntimeTestFixtures.republish(controller);
+        assertThat(context.planStartResult(source, 1).failureRequirementIndex()).isZero();
     }
 
     private static ExecutionStatus blocked(FailureReason reason) {
         return ExecutionStatus.blocked(MMCR.id("stress_test"), StressRequirement.TYPE.id(),
-                FailureOccurrence.at(reason, StressRequirement.TYPE.id(), FailurePhase.PER_TICK,
-                        null, null, Map.of()));
+                FailureOccurrence.at(reason, StressRequirement.TYPE.id(), FailurePhase.PER_TICK, null, null, Map.of()));
     }
 
-    /** @author howxu <dev@howxu.cn> */
-    private static final class CapabilityOwner extends BlockEntity implements CapabilityHost {
-        private final CapabilitySnapshot snapshot;
-
-        private CapabilityOwner(MachineCapability capability) {
-            super(ModBlockEntities.BES.get("item_input_bus").get(), BlockPos.ZERO,
-                    ModBlocks.BLOCKS.get("item_input_bus").get().defaultBlockState());
-            snapshot = new CapabilitySnapshot(List.of(capability));
-        }
-
-        @Override public CapabilitySnapshot capabilitySnapshot() { return snapshot; }
-    }
-
-    /** @author howxu <dev@howxu.cn> */
-    private record Contribution(double baseStress, double rpm) { }
-
-    /** Native-side memory fixture; lifecycle and planner remain production implementations.
-     * @author howxu <dev@howxu.cn>
+    /** Only the native kinetic network is represented in memory; sessions and requirements are real.
+     * @author HowXu {@literal <dev@howxu.cn>}
      */
     private static final class StressCapability implements MachineCapability, CapabilityView, StressFacet, TickFacet {
-        private final CapabilityDirections directions;
+        private final IOType direction;
         private final List<String> tags;
-        private final Map<StressSession, Map<Integer, Contribution>> contributions = new IdentityHashMap<>();
+        private final Map<StressSession, Map<Integer, Double>> contributions = new IdentityHashMap<>();
         private double actualRpm = 64;
-        private boolean overstressed;
-        private int applyCalls;
-        private int failOnApply = -1;
-        private Runnable onApply = () -> { };
+        private boolean overstressed, tickFacet;
+        private int applyCalls, failOnApply;
+        private Runnable onApply = () -> {};
         private FailureReason tickFailure;
-
-        private StressCapability(IOType direction) { this(direction, List.of()); }
-        private StressCapability(IOType direction, List<String> tags) {
-            directions = CapabilityDirections.of(direction);
-            this.tags = List.copyOf(tags);
-        }
+        StressCapability(IOType direction) { this(direction, List.of()); }
+        StressCapability(IOType direction, List<String> tags) { this.direction = direction; this.tags = tags; }
         @Override public CapabilityType type() { return new CapabilityType(StressRequirement.TYPE.id()); }
-        @Override public CapabilityDirections directions() { return directions; }
-        @Override public IOType ioType() { return directions.values().iterator().next(); }
+        @Override public CapabilityDirections directions() { return CapabilityDirections.of(direction); }
+        @Override public IOType ioType() { return direction; }
         @Override public List<String> tags() { return tags; }
         @Override public CapabilityView view() { return this; }
-        @Override public Set<Class<? extends CapabilityFacet>> facets() { return Set.of(StressFacet.class, TickFacet.class); }
+        @Override public Set<Class<? extends CapabilityFacet>> facets() { return tickFacet ? Set.of(StressFacet.class, TickFacet.class) : Set.of(StressFacet.class); }
         @Override public CapabilityTickResult plan(CapabilityTickContext context) {
-            return tickFailure == null ? CapabilityTickResult.empty()
-                    : new CapabilityTickResult(List.of(), blocked(tickFailure), false);
+            return tickFailure == null ? CapabilityTickResult.empty() : new CapabilityTickResult(List.of(), blocked(tickFailure), false);
         }
         @Override public CapabilityOperation prepare(CapabilityRequest request) { throw new UnsupportedOperationException(); }
         @Override public Object networkIdentity() { return this; }
         @Override public StressState state() {
-            return new StressState(BlockPos.ZERO, actualRpm, 64, 0, baseStress(),
-                    baseStress() * 64, 1_000_000, baseStress() * 64, true, overstressed);
+            return new StressState(BlockPos.ZERO, actualRpm, 64, 0, baseStress(), baseStress() * 64, 1_000_000, baseStress() * 64, true, overstressed);
+        }
+        void changeSpeed(double rpm) {
+            var previous = state(); actualRpm = rpm;
+            for (var session : List.copyOf(contributions.keySet()))
+                for (int index : Set.copyOf(indexes(session))) session.rotationChanged(index, previous, state(), false);
         }
         @Override public boolean stressEnabled() { return true; }
         @Override public boolean acceptsGeneratedRpm(StressSession session, int index, double rpm) { return true; }
         @Override public double ownedActualStress(StressSession session, int index) {
-            Contribution contribution = contributions.getOrDefault(session, Map.of()).get(index);
-            return contribution == null ? 0 : contribution.baseStress() * 64;
+            return contributions.getOrDefault(session, Map.of()).getOrDefault(index, 0D) * 64;
         }
-        @Override public CapabilityResult apply(StressSession session, int index, double baseStress, double rpm) {
-            applyCalls++;
-            if (applyCalls == failOnApply) return CapabilityResult.failure(blocked(BuiltinFailureReasons.PER_TICK));
-            contributions.computeIfAbsent(session, ignored -> new LinkedHashMap<>())
-                    .put(index, new Contribution(baseStress, rpm));
+        @Override public CapabilityResult apply(StressSession session, int index, double load, double rpm) {
+            if (++applyCalls == failOnApply) return CapabilityResult.failure(blocked(BuiltinFailureReasons.PER_TICK));
+            contributions.computeIfAbsent(session, unused -> new LinkedHashMap<>()).put(index, load);
             onApply.run();
             return CapabilityResult.successful();
         }
         @Override public void release(StressSession session) { contributions.remove(session); }
         @Override public void release(StressSession session, int index) {
-            Map<Integer, Contribution> owned = contributions.get(session);
+            var owned = contributions.get(session);
             if (owned == null) return;
             owned.remove(index);
             if (owned.isEmpty()) contributions.remove(session);
         }
-        private double baseStress() {
-            return contributions.values().stream().flatMap(values -> values.values().stream())
-                    .mapToDouble(Contribution::baseStress).sum();
-        }
-        private StressSession onlyOwner() { return contributions.keySet().iterator().next(); }
-        private Set<Integer> indexes(StressSession owner) { return contributions.getOrDefault(owner, Map.of()).keySet(); }
+        double baseStress() { return contributions.values().stream().flatMap(values -> values.values().stream()).mapToDouble(Double::doubleValue).sum(); }
+        StressSession onlyOwner() { assertThat(contributions).hasSize(1); return contributions.keySet().iterator().next(); }
+        Set<Integer> indexes(StressSession owner) { return contributions.getOrDefault(owner, Map.of()).keySet(); }
     }
 
-    /** @author howxu <dev@howxu.cn> */
+    /** @author HowXu {@literal <dev@howxu.cn>} */
     private static final class PrefetchCapability implements MachineCapability, CapabilityView, RecipeEnergyPrefetchFacet {
-        private boolean failCommit;
-        private boolean unavailable;
+        private boolean failCommit, unavailable;
         @Override public CapabilityType type() { return new CapabilityType(MMCR.id("stress_test_prefetch")); }
         @Override public CapabilityDirections directions() { return CapabilityDirections.input(); }
         @Override public IOType ioType() { return IOType.INPUT; }
@@ -952,17 +632,15 @@ class CraftingRuntimeStressTest {
         @Override public CapabilityOperation prepare(CapabilityRequest request) { throw new UnsupportedOperationException(); }
         @Override public String reservationKey() { return "stress_test:prefetch"; }
         @Override public Optional<PrefetchPlan> planPrefetch(long amount) {
-            if (unavailable) return Optional.empty();
-            return Optional.of(new PrefetchPlan(amount, () -> failCommit
-                    ? CapabilityResult.failure(blocked(BuiltinFailureReasons.MISSING_ENERGY))
-                    : CapabilityResult.successful()));
+            return unavailable ? Optional.empty() : Optional.of(new PrefetchPlan(amount, () -> failCommit
+                    ? CapabilityResult.failure(blocked(BuiltinFailureReasons.MISSING_ENERGY)) : CapabilityResult.successful()));
         }
-        @Override public void restoreReservation(long amount) { }
+        @Override public void restoreReservation(long amount) {}
         @Override public long releaseReservation(long amount) { return amount; }
     }
 
-    /** A real extension operation runs between two stress requirements.
-     * @author howxu <dev@howxu.cn>
+    /** A real extension can perform an irreversible operation between two stress requirements.
+     * @author HowXu {@literal <dev@howxu.cn>}
      */
     private record CommitHookRequirement(RecipeModifier.IOType io) implements MachineRequirement {
         private static final MapCodec<CommitHookRequirement> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
@@ -971,26 +649,22 @@ class CraftingRuntimeStressTest {
         ).apply(instance, (ignored, io) -> new CommitHookRequirement(io)));
         private static final RequirementType<CommitHookRequirement> TYPE = new RequirementType.Definition<>(
                 ResourceLocation.fromNamespaceAndPath("mmcr_test", "stress_commit_hook"), CODEC,
-                (requirement, capabilities, context) -> {
-                    CommitHookCapability capability = (CommitHookCapability) capabilities.getFirst();
-                    return new RequirementPlan(context.requirementIndex(), context.requestedParallelism(),
-                            List.of(() -> {
-                                capability.onCommit.run();
-                                return CapabilityResult.successful();
-                            }), null);
-                });
+                (requirement, capabilities, context) -> new RequirementPlan(context.requirementIndex(), context.requestedParallelism(), List.of(() -> {
+                    ((CommitHookCapability) capabilities.getFirst()).onCommit.run();
+                    return CapabilityResult.successful();
+                }), null));
         @Override public RequirementType<CommitHookRequirement> type() { return TYPE; }
     }
 
-    /** @author howxu <dev@howxu.cn> */
+    /** @author HowXu {@literal <dev@howxu.cn>} */
     private static final class CommitHookCapability implements MachineCapability {
-        private Runnable onCommit = () -> { };
+        private Runnable onCommit = () -> {};
         @Override public CapabilityType type() { return new CapabilityType(CommitHookRequirement.TYPE.id()); }
         @Override public CapabilityDirections directions() { return CapabilityDirections.input(); }
         @Override public CapabilityView view() {
             return new CapabilityView() {
                 @Override public CapabilityType type() { return CommitHookCapability.this.type(); }
-                @Override public CapabilityDirections directions() { return CapabilityDirections.input(); }
+                @Override public CapabilityDirections directions() { return CommitHookCapability.this.directions(); }
             };
         }
         @Override public CapabilityOperation prepare(CapabilityRequest request) { throw new UnsupportedOperationException(); }

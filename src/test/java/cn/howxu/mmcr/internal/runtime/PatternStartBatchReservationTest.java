@@ -3,6 +3,7 @@ package cn.howxu.mmcr.internal.runtime;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.internal.runtime.PatternStartReservationTest.PaidPatternFixture;
+import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
 import java.util.List;
@@ -27,10 +28,12 @@ class PatternStartBatchReservationTest {
     static void bootstrap() throws Exception {
         TestBootstrap.bootstrap();
         TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
     }
 
     @AfterEach
     void cleanup() {
+        PatternStartReservationTest.unloadClockWorlds();
         RecipeRegistry.clearForTesting();
     }
 

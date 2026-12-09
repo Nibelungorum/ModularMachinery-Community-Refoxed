@@ -50,13 +50,12 @@ public final class LevelTickFireEvents {
         MachineAsyncCoordinator async = MachineAsyncCoordinator.get(level);
         long gameTime = level.getGameTime();
         async.beginLevelTick(gameTime);
-        MachineControllerBlockEntity.runWithBatchedAsyncRuntimeState(level, () -> {
-            ControllerRecipeRuntime.dispatch(level);
+        MachineControllerBlockEntity.runWithBatchedAsyncRuntimeState(level, () -> ControllerRecipeRuntime.settlePost(level, () -> {
             async.completeTick(() -> sharedIo.settle(level));
             sharedIo.settle(level);
             async.completeTick(() -> sharedIo.settle(level));
-        });
-        sharedIo.settle(level);
+            sharedIo.settle(level);
+        }));
         IOPortBlockEntity.flushStorageChanges(level);
         AE2Bridge.get().dispatchHostedPatterns(level);
         StatusBlockCoordinator.get(level).tick(level);

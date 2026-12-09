@@ -4,6 +4,7 @@ import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.compat.ars_nouveau.SourceRequirement;
 import cn.howxu.mmcr.compat.botania.ManaRequirement;
+import cn.howxu.mmcr.test.NativeScalarPlanningFixture;
 import cn.howxu.mmcr.test.TestBootstrap;
 import java.util.List;
 import java.util.Map;
@@ -15,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Scalar worker descriptors must not turn probabilistic resources into guaranteed transfers.
  * @author howxu <dev@howxu.cn>
  */
-class ResourceChanceAsyncPlanningTest {
+class ResourceChanceAsyncPlanningTest extends NativeScalarPlanningFixture {
     @BeforeAll
     static void bootstrap() throws Exception { TestBootstrap.bootstrap(); }
 

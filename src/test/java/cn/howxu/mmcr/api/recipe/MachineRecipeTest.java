@@ -45,6 +45,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import java.util.Map;
+import java.util.Set;
 
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import net.minecraft.core.registries.Registries;
@@ -279,7 +280,8 @@ class MachineRecipeTest {
                 java.util.Collections.nCopies(65, LevelRequirement.input(ResourceLocation.parse("test:coil"),
                         ResourceLocation.parse("test:kanthal")));
 
-        assertThatThrownBy(() -> MachineRecipe.validateLevelRequirements(requirements))
+        assertThatThrownBy(() -> MachineRecipe.fromCanonical(MMCR.id("too_many_levels"), MMCR.id("machine"), 20,
+                requirements, List.of(), List.of(), 0, 1, false, false, false, Set.of()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("A recipe may require at most 64 machine levels");
     }

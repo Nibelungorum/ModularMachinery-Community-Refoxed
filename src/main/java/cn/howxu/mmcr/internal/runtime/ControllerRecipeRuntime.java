@@ -67,6 +67,8 @@ public final class ControllerRecipeRuntime {
 
     public static void dispatch(ServerLevel level) { LevelRecipeSchedule.dispatch(level); }
     public static void discard(ServerLevel level) { LevelRecipeSchedule.discard(level); }
+    public static void settlePost(ServerLevel level, Runnable settle) { LevelRecipeSchedule.settlePost(level, settle); }
+    public void afterRecipeTick(ServerLevel level, Runnable action) { LevelRecipeSchedule.afterRecipeTick(level, action); }
 
     public void formed(ServerLevel level) {
         if (lazy == null) scheduleLazy(level, level.getGameTime() + 1);
@@ -130,9 +132,15 @@ public final class ControllerRecipeRuntime {
         var pool = controller.currentRecipePoolId();
         List<MachineRecipe> candidates = controller.recipesForMachine().stream()
                 .filter(recipe -> recipe.recipePoolId().equals(pool) && !occupied(recipe.id())).toList();
-        var request = AsyncRequirementPlanner.captureRecipeSearch(snapshot, candidates, 1L,
-                controller.componentRuntime().capabilitySnapshot(), controller.componentRuntime().modifierList(),
-                RecipeRegistry.catalogForPool(pool).version(), effective);
+        AsyncRequirementPlanner.RecipeSearchRequest request;
+        try {
+            request = AsyncRequirementPlanner.captureRecipeSearch(snapshot, candidates, 1L,
+                    controller.componentRuntime().capabilitySnapshot(), controller.componentRuntime().modifierList(),
+                    RecipeRegistry.catalogForPool(pool).version(), effective);
+        } catch (RuntimeException exception) {
+            MMCR.LOG.warn("Recipe input capture failed at {}", controller.getBlockPos(), exception);
+            return;
+        }
         var round = new Round(level, request);
         if (fromEvent) eventRound = round;
         round.next(free);
@@ -233,12 +241,13 @@ public final class ControllerRecipeRuntime {
     void stop(CraftingRuntime lane) {
         var process = processes.get(lane);
         if (process != null) process.detach();
+        updateSlot(lane, null);
     }
 
     void pause(CraftingRuntime lane) {
         var process = processes.get(lane);
         if (process != null) {
-            process.freezeClock(process.level.getGameTime() - 1);
+            process.freezeClock(LevelRecipeSchedule.earnedThrough(process.level));
             process.cancelDeadline();
             process.setWorking(false);
         }
@@ -320,7 +329,7 @@ public final class ControllerRecipeRuntime {
             if (blocked.contains(this)) {
                 if (deadline == null) schedule(level.getGameTime() + 1);
             } else if (!paying && !lane.finishPending()) {
-                freezeClock(level.getGameTime() - 1);
+                freezeClock(LevelRecipeSchedule.earnedThrough(level));
                 cancelDeadline();
                 if (!lane.refreshWatchedConditions()) {
                     waitForChange();

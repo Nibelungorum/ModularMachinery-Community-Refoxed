@@ -1,19 +1,19 @@
 package cn.howxu.mmcr.internal.tile;
 
-import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
+import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.internal.capability.ItemBusCapability;
 import cn.howxu.mmcr.internal.storage.LongItemStorage;
 import cn.howxu.mmcr.util.IOType;
 import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.internal.capability.BuiltinCapabilityDefinitions;
-import cn.howxu.mmcr.api.recipe.MachineRecipe;
-import cn.howxu.mmcr.internal.runtime.FactoryRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
-import cn.howxu.mmcr.test.RecipeTestSupport;
+import cn.howxu.mmcr.test.RecipeTestMachine;
+import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -22,6 +22,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.Fluids;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.capabilities.Capabilities;
@@ -29,8 +30,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -42,7 +44,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AutoIOPortTest {
     @BeforeAll
     static void bootstrapMinecraft() throws Exception {
-        TestBootstrap.bootstrap();
+        TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
     }
 
     @Test
@@ -192,27 +195,44 @@ class AutoIOPortTest {
 
     @Test
     void auto_io_does_not_eject_a_port_used_by_an_active_factory_lane() throws Exception {
-        ItemInputBusBlockEntity source = RuntimeTestFixtures.itemInput(new BlockPos(0, 0, 1));
-        ItemOutputBusBlockEntity target = RuntimeTestFixtures.itemOutput(new BlockPos(1, 0, 1));
-        setItems(source, 3L);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), source);
-        Level level = controller.getLevel();
-        LevelStub.putBlockEntity(level, target);
-        target.setLevel(level);
-        LevelStub.setCapability(level, Capabilities.ItemHandler.BLOCK, target.getBlockPos(),
-                itemHandler(target, true, false));
-        source.linkControllerAppearance(controller.getBlockPos(), MMCR.id("test_factory_port"));
+        var previous = RecipeRegistry.dynamicSnapshot();
+        try (var thread = ServerThreadTestScope.open()) {
+            var cell = RecipeTestMachine.form("factory_port_owner", 1, RecipeBehavior.defaults());
+            try {
+                var source = cell.input();
+                var target = RuntimeTestFixtures.itemInput(source.getBlockPos().east());
+                var level = cell.level();
+                level.setBlock(target.getBlockPos(), target.getBlockState(), 3);
+                RuntimeTestFixtures.replaceBlockEntity(cell.owner(), target);
+                RuntimeTestFixtures.setCapability(level, Capabilities.ItemHandler.BLOCK, target.getBlockPos(), itemHandler(target, true, false));
+                var recipe = cell.recipe("factory_port_ownership", 1, RecipeTestMachine.item(Items.COPPER_INGOT));
+                RecipeRegistry.replaceDynamic(Map.of(recipe.id(), recipe));
+                setItems(source, 3L);
+                setItem(source, 1, Items.COPPER_INGOT, 1L);
+                var paid = new ArrayList<Boolean>();
+                cell.owner().submitRecipeCandidate(RuntimeTestFixtures.materialMatch(cell.owner(), recipe), paid::add);
+                assertThat(paid).containsExactly(true);
+                assertThat(source.itemHandler().amount(1)).isZero();
+                assertThat(cell.active()).hasSize(1);
+                assertThat(source.isUsedByActiveRecipe()).isTrue();
+                assertThat(source.ejectContents()).isFalse();
+                assertThat(source.itemHandler().amount(0)).isEqualTo(3L);
+                assertThat(target.itemHandler().amount(0)).isZero();
 
-        FactoryRuntime factory = factoryRuntime(controller);
-        factory.ensureBaseLane(controller);
-        try (var mode = ConfigTestSupport.openMachineWorkMode(MachineWorkMode.SYNC)) {
-            factory.tick(List.of(RecipeTestSupport.create(MMCR.id("factory_port_ownership"), MMCR.id("test_cube"),
-                    20, List.of(), List.of(), List.of(), 0, 1)), 1);
+                RuntimeTestFixtures.runLevelTick(level);
+                RuntimeTestFixtures.runLevelTick(level);
+                assertThat(cell.output().itemHandler().amount(0)).isOne();
+                assertThat(cell.active()).isEmpty();
+                assertThat(source.isUsedByActiveRecipe()).isFalse();
+                assertThat(source.ejectContents()).isTrue();
+                assertThat(source.itemHandler().amount(0)).isZero();
+                assertThat(target.itemHandler().resource(0).is(Items.IRON_INGOT)).isTrue();
+                assertThat(target.itemHandler().amount(0)).isEqualTo(3L);
+            } finally {
+                LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(cell.level()));
+                RecipeRegistry.replaceDynamic(previous);
+            }
         }
-
-        assertThat(controller.isPortUsedByActiveRecipe(source.getBlockPos())).isTrue();
-        assertThat(source.ejectContents()).isFalse();
-        assertThat(source.itemHandler().amount(0)).isEqualTo(3L);
     }
 
     private static void setItems(ItemBusBlockEntity port, long amount) {
@@ -231,13 +251,6 @@ class AutoIOPortTest {
 
     private static ExtendedFluidHatchBlockEntity extendedFluidHatch(String id, BlockPos pos) {
         return new ExtendedFluidHatchBlockEntity(pos, ModBlocks.BLOCKS.get(id).get().defaultBlockState());
-    }
-
-    private static FactoryRuntime factoryRuntime(MachineControllerBlockEntity controller) throws Exception {
-        Field field = MachineControllerBlockEntity.class.getDeclaredField("runtime");
-        field.setAccessible(true);
-        MachineControllerRuntime runtime = (MachineControllerRuntime) field.get(controller);
-        return runtime.factoryRuntime();
     }
 
     @SuppressWarnings("unchecked")

@@ -196,6 +196,7 @@ public final class CraftingRuntime {
     private @Nullable RecipeThread slot;
     private long clockStart = Long.MIN_VALUE;
     private @Nullable List<MachineRequirement> deliveryRequirements;
+    private @Nullable List<MachineOutput> deliveryOutputs;
 
     public void bindSlot(RecipeThread slot) { this.slot = slot; }
     @Nullable RecipeThread slot() { return slot; }
@@ -328,13 +329,17 @@ public final class CraftingRuntime {
             if (!attemptCurrent(attempt)) { finishAttempt(attempt, completed); return; }
             if (!result.successful() || !result.plan().commitRuntime(ledger::beginNativeExecution, () -> attemptCurrent(attempt))) {
                 var rejected = result.successful() ? result.plan().failure() : result.failure();
-                if (result.successful() && !settleStressOnlyFailure(result.plan(), effectiveRequirements, ledger, admission, laneReservations)
-                        && ledger.state().phase() == RecipeCommitLedger.Phase.UNCERTAIN) ledger.pauseAfterCommitFailure();
-                if (attemptBound(attempt)) waiting(rejected);
+                if (ledger.state().phase() == RecipeCommitLedger.Phase.UNCERTAIN && (!result.successful()
+                        || !settleStressOnlyFailure(result.plan(), effectiveRequirements, ledger, admission, laneReservations))) {
+                    ledger.pauseAfterCommitFailure();
+                }
+                if (attemptIdentityCurrent(attempt)) waiting(rejected, !errorPaused());
                 finishAttempt(attempt, completed);
                 return;
             }
-            ledger.completePrefetchDebit(admission);
+            // A native extension may have spent a non-refundable input. Keep that prefix in flight
+            // until the complete business tick is paid; only owner-scoped holds are reversible.
+            if (!hasOrdinaryNativeEffects(result.plan(), laneReservations)) ledger.completePrefetchDebit(admission);
         }
         if (attemptCurrent(attempt) && commitAfterPaymentOutputs()) {
             ledger.markResourcePaid(activeRecipe.getTick(), activeRecipe.needsFinishCommit());
@@ -359,7 +364,7 @@ public final class CraftingRuntime {
         return policies;
     }
 
-    private List<MachineRequirement> compiledFinishRequirements(List<MachineRequirement> source, List<MachineOutput> sourceOutputs) {
+    private List<MachineRequirement> compiledFinishRequirements(List<MachineRequirement> source, List<MachineOutput> sourceOutputs, boolean pricing) {
         List<MachineRequirement> requirements = new ArrayList<>();
         List<MachineOutput> outputs = sourceOutputs.stream()
                 .filter(output -> output == null || output.outputType() == null || !isPerTickOutput(output)).toList();
@@ -368,20 +373,22 @@ public final class CraftingRuntime {
             if (requirement.io() != IOType.OUTPUT || isPerTickOutput(requirement)) continue;
             if (!OutputRegistry.matchesOutputRequirement(requirement)) requirements.add(requirement);
             else if (outputIndex < outputs.size()) {
-                requirements.add(finishRequirement(outputs.get(outputIndex++), requirement.tags()));
+                requirements.add(finishRequirement(outputs.get(outputIndex++), requirement.tags(), pricing));
             }
         }
         while (outputIndex < outputs.size()) {
-            requirements.add(finishRequirement(outputs.get(outputIndex++), List.of()));
+            requirements.add(finishRequirement(outputs.get(outputIndex++), List.of(), pricing));
         }
-        return List.copyOf(requirements);
+        return requirements;
     }
 
-    private MachineRequirement finishRequirement(MachineOutput output, List<String> tags) {
+    private @Nullable MachineRequirement finishRequirement(MachineOutput output, List<String> tags, boolean pricing) {
         if (output == null || !output.validExecutionValue()) {
             throw new IllegalArgumentException("Recipe outputs must contain valid, non-empty values");
         }
-        MachineRequirement requirement = OutputRegistry.toRequirement(output, tags);
+        // Codec-only declarations can still be replaced by beforeFinish. They have no native quantity to freeze.
+        MachineRequirement requirement = pricing ? OutputRegistry.tryToRequirement(output, tags) : OutputRegistry.toRequirement(output, tags);
+        if (pricing && requirement == null) return null;
         if (requirement == null || requirement.io() != IOType.OUTPUT || !requirement.validExecutionValue()) {
             throw new IllegalArgumentException("Output type must produce an output requirement: " + output.outputType().id());
         }
@@ -1176,7 +1183,7 @@ public final class CraftingRuntime {
 
     private FrozenFinishBatch priceFinishBatch(PreparedStart prepared, DoubleSupplier random) {
         return FrozenFinishBatch.price(compiledFinishRequirements(prepared.effective().requirements(),
-                prepared.effective().outputs()), prepared.plan().parallelism(), random);
+                prepared.effective().outputs(), true), prepared.plan().parallelism(), random);
     }
 
     /** Price a base candidate against its current input scope. A submitted debit is not a running process. */
@@ -1200,9 +1207,11 @@ public final class CraftingRuntime {
         long limit = Math.min(maximum, definition.parallelismLimit());
         var indexes = startInputIndexes(requirements, facets);
         var inputs = indexes.stream().map(requirements::get).toList();
-        var nominal = new CraftingContext(components.capabilitySnapshot(), contextModifiers(snapshot), scope,
-                Sampling.nominalInputs()).withReservationOwner(laneReservations);
-        var price = nominal.planRequirements(inputs, limit, Map.of(), indexes);
+        var sampled = new Sampling(random);
+        boolean fractional = inputs.stream().anyMatch(input -> input.consumptionProbability() > 0F && input.consumptionProbability() < 1F);
+        var pricing = new CraftingContext(components.capabilitySnapshot(), contextModifiers(snapshot), scope,
+                fractional ? Sampling.nominalInputs() : sampled).withReservationOwner(laneReservations);
+        var price = pricing.planRequirements(inputs, limit, Map.of(), indexes);
         if (!price.successful() || !valid.getAsBoolean()) {
             if (price.failure() != null) fail(price.failure());
             completion.accept(false);
@@ -1210,9 +1219,8 @@ public final class CraftingRuntime {
         }
         long batches = price.plan().parallelism();
         var selectedScope = price.plan().inputScope();
-        var sampled = new Sampling(random);
-        var actual = new CraftingContext(components.capabilitySnapshot(), contextModifiers(snapshot), selectedScope, sampled)
-                .withReservationOwner(laneReservations).planRequirements(inputs, batches, Map.of(), indexes);
+        var actual = fractional ? new CraftingContext(components.capabilitySnapshot(), contextModifiers(snapshot), selectedScope, sampled)
+                .withReservationOwner(laneReservations).planRequirements(inputs, batches, Map.of(), indexes) : price;
         if (!actual.successful() || actual.plan().parallelism() != batches || !valid.getAsBoolean()) {
             if (actual.failure() != null) fail(actual.failure());
             completion.accept(false);
@@ -1229,7 +1237,7 @@ public final class CraftingRuntime {
         var binding = components.recipeInputPorts();
         var debit = new PlanningContext(batches, 0, false, new PlanningReservations(), Map.of(),
                 components.inputRouting(), selectedScope, sampled, laneReservations);
-        binding.submitStart(controller, inputs, indexes, debit, current, planned -> {
+        binding.submitStart(controller, inputs, indexes, debit, actual, current, planned -> {
             boolean started = false;
             try {
                 if (!current.getAsBoolean()) return;
@@ -1245,7 +1253,8 @@ public final class CraftingRuntime {
                 pendingPaymentStart = prepared;
                 frozenFinish = outputs;
                 finishStartPayment(prepared, payment, lifecycle);
-                started = ledger == payment && payment.state().paidAttempts() > 0 && active() && recipe() == recipe;
+                started = ledger == payment && active() && recipe() == recipe && (payment.state().paidAttempts() > 0
+                        || hasOrdinaryNativeEffects(prepared.plan(), laneReservations));
             } finally {
                 if (ledger == payment && !active()) {
                     if (pendingPaymentStart == priced) pendingPaymentStart = null;
@@ -1254,6 +1263,12 @@ public final class CraftingRuntime {
                 completion.accept(started);
             }
         });
+    }
+
+    /** A queued quote is not a native payment. Detach it before a replacement claims the slot. */
+    public void cancelUnpaidCandidate() {
+        if (pendingPaymentStart != null && pendingPaymentStart != pendingPatternStart && pendingPrefetchStart == null
+                && ledger.state().phase() == RecipeCommitLedger.Phase.READY) pendingPaymentStart = null;
     }
 
     private CraftingStatus finishStartPayment(PreparedStart prepared, RecipeCommitLedger payment, long lifecycle) {
@@ -1397,7 +1412,7 @@ public final class CraftingRuntime {
                 || controller.lifecycleEpoch() != finishingLifecycle || controller.isRemoved()) return status;
         finishPlan = result.plan();
         if (!result.successful() || finishPlan == null) {
-            return finishBlocked(failure(BuiltinFailureReasons.MISSING_OUTPUT, FailurePhase.FINISH, Map.of()));
+            return finishBlocked(result.failure() == null ? failure(BuiltinFailureReasons.MISSING_OUTPUT, FailurePhase.FINISH, Map.of()) : result.failure());
         }
         boolean committed;
         RecipeCommitLedger payment = ledger;
@@ -1450,9 +1465,8 @@ public final class CraftingRuntime {
             finishBlocked(failure(BuiltinFailureReasons.RECIPE_BEHAVIOR, FailurePhase.FINISH, Map.of()));
             return false;
         }
-        List<MachineOutput> outputs = effectiveOutputs;
-        boolean replaced = false;
-        if (behavior.hasBeforeFinish()) {
+        List<MachineOutput> outputs = deliveryOutputs == null ? effectiveOutputs : deliveryOutputs;
+        if (deliveryOutputs == null && behavior.hasBeforeFinish()) {
             var finishingRecipe = activeRecipe;
             var payment = ledger;
             long lifecycle = controller.lifecycleEpoch();
@@ -1484,11 +1498,14 @@ public final class CraftingRuntime {
             }
             outputs = finish.outputs();
             // The native hook also permits in-place edits. Reading its local copies does not re-price a batch.
-            replaced = outputs != original || !sameFinishOutputs(effectiveOutputs, outputs);
+            if (outputs != original || !sameFinishOutputs(effectiveOutputs, outputs)) frozenFinish = null;
+            deliveryOutputs = MachineOutput.copyList(outputs);
+            outputs = deliveryOutputs;
         }
-        var rules = compiledFinishRequirements(effectiveRequirements, outputs);
-        if (replaced || frozenFinish == null) frozenFinish = FrozenFinishBatch.price(rules, parallelism(), Math::random);
-        deliveryRequirements = rules;
+        var rules = compiledFinishRequirements(effectiveRequirements, outputs, false);
+        if (frozenFinish == null) frozenFinish = FrozenFinishBatch.price(rules, parallelism(), Math::random);
+        deliveryRequirements = List.copyOf(rules);
+        deliveryOutputs = null;
         return true;
     }
 
@@ -1838,7 +1855,7 @@ public final class CraftingRuntime {
         if (!active()) return true;
         ComponentRuntime components = controller.componentRuntime();
         MachineRecipe recipe = activeRecipe.getRecipe();
-        return structureVersion == controller.currentStructureVersion()
+        return controller.executionStructureCurrent(structureVersion)
                 && capabilityVersion == components.capabilityVersion()
                 && inputScopeSourcesCurrent()
                 && recipeBelongsToMachine(recipe)
@@ -2017,6 +2034,8 @@ public final class CraftingRuntime {
         FailureStatusCodec.write(failureOutput, failure);
         output.put("failure", failureOutput);
         if (present) {
+            if (deliveryOutputs != null) output.put("delivery_outputs", MachineOutput.CODEC.listOf().encodeStart(
+                    registries.createSerializationContext(NbtOps.INSTANCE), deliveryOutputs).getOrThrow());
             if (deliveryRequirements != null) {
                 output.put("delivery_requirements", MachineRequirement.CODEC.listOf().encodeStart(
                         registries.createSerializationContext(NbtOps.INSTANCE), deliveryRequirements).getOrThrow());
@@ -2039,6 +2058,7 @@ public final class CraftingRuntime {
                      HolderLookup.Provider registries) {
         frozenFinish = null;
         deliveryRequirements = null;
+        deliveryOutputs = null;
         boolean restoredPatternRequest = input.getBoolean("requires_pattern_request");
         boolean active = input.getBoolean("active");
         if (!active) {
@@ -2083,6 +2103,11 @@ public final class CraftingRuntime {
                 restoredLedger);
         if (activeRecipe == loaded.recipe() && ledger == restoredLedger) {
             if (input.contains("frozen_finish_amounts")) frozenFinish = new FrozenFinishBatch(input.getLongArray("frozen_finish_amounts"));
+            if (input.contains("delivery_outputs")) {
+                deliveryOutputs = MachineOutput.CODEC.listOf().parse(registries.createSerializationContext(NbtOps.INSTANCE),
+                        input.get("delivery_outputs")).result().orElse(null);
+                if (!finishPending() || deliveryOutputs == null) { failLoad(); return; }
+            }
             if (input.contains("delivery_requirements")) {
                 var rules = MachineRequirement.CODEC.listOf().parse(registries.createSerializationContext(NbtOps.INSTANCE),
                         input.get("delivery_requirements")).result().orElse(null);
@@ -2197,12 +2222,12 @@ public final class CraftingRuntime {
         failure = nextFailure == null
                 ? failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of()) : nextFailure;
         status = CraftingStatus.failure(failureUnloc(failure));
-        boolean retainInput = allowInputRetention && isPowerWait(failure);
+        boolean retainInput = allowInputRetention && !errorPaused() && isPowerWait(failure);
         if (retainInput) owner.releaseOutputs();
         else owner.releaseAll();
         if (activeRecipe != recipe || ledger != payment) return status;
         if (recipe != null && recipe.getRecipe().doesCancelRecipeOnPerTickFailure()
-                && !BuiltinFailureReasons.MISSING_ENERGY.equals(failure.reason()) && !isPowerWait(failure)) {
+                && !BuiltinFailureReasons.MISSING_ENERGY.equals(failure.reason())) {
             tickAttempt = null;
             activeRecipe = null;
             setActiveInputScope(null);
@@ -2875,7 +2900,7 @@ public final class CraftingRuntime {
 
     private boolean settleStressOnlyFailure(CraftingPlan plan, List<MachineRequirement> requirements, RecipeCommitLedger payment,
                                             RecipeCommitLedger.State admission, LaneReservations owner) {
-        if (hasOrdinaryNativeEffects(plan, owner)) return false;
+        if (admission.phase() == RecipeCommitLedger.Phase.UNCERTAIN || hasOrdinaryNativeEffects(plan, owner)) return false;
         owner.releaseAll();
         payment.completePrefetchDebit(admission);
         return payment.state().phase() == admission.phase();
@@ -3093,6 +3118,7 @@ public final class CraftingRuntime {
     }
 
     private void clearEffectiveRecipe() {
+        deliveryOutputs = null;
         deliveryRequirements = null;
         frozenFinish = null;
         effectiveRequirements = List.of();

@@ -330,7 +330,7 @@ public final class MachineControllerRuntime {
     }
 
     boolean executionStructureCurrent(long version) {
-        return structure.formed() && structure.structureAreaLoaded() && structure.version() == version;
+        return structure.bindingCurrent(version);
     }
 
     boolean executionStructureCurrent(Machine matchedMachine, long version) {

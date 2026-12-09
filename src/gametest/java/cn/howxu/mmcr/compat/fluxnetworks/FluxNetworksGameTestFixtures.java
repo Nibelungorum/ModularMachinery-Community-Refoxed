@@ -4,10 +4,10 @@ import cn.howxu.mmcr.api.machine.MachineRegistry;
 import cn.howxu.mmcr.compat.fluxnetworks.loaded.FluxNetworkInputBlockEntity;
 import cn.howxu.mmcr.compat.fluxnetworks.loaded.FluxNetworkOutputBlockEntity;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
-import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
+import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlockEntities;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.authlib.GameProfile;
@@ -133,9 +133,7 @@ public final class FluxNetworksGameTestFixtures {
 
     public static void form(GameTestHelper helper, MachineControllerBlockEntity controller) {
         controller.requestImmediateStructureCheck();
-        controller.tickStructure(helper.getLevel(), controller.getBlockPos());
-        // Restore and native network cycles are settled explicitly by the recipe test.
-        SharedIoCoordinator.get(helper.getLevel()).markControllerEligible(controller, helper.getLevel().getGameTime());
+        StructureCheckSchedule.dispatchDue(helper.getLevel());
         helper.assertTrue(controller.currentStructureSnapshot().formed()
                         && controller.runtimeSnapshot().linkedPortPositions().contains(controller.getBlockPos().west())
                         && controller.runtimeSnapshot().linkedPortPositions().contains(controller.getBlockPos().east()),
@@ -152,7 +150,6 @@ public final class FluxNetworksGameTestFixtures {
                 "Saved Point reloads through its actual registered block entity factory");
         FluxNetworkInputBlockEntity input = (FluxNetworkInputBlockEntity) loaded;
         helper.getLevel().setBlockEntity(input);
-        input.onLoad();
         helper.assertTrue(!input.getNetwork().isValid(), "Reload does not bypass native first-tick connection");
         // The caller rebinds components and restores/rejects the runtime owner before ticking this new BE.
         return input;
@@ -168,7 +165,6 @@ public final class FluxNetworksGameTestFixtures {
         helper.assertTrue(loaded instanceof MachineControllerBlockEntity, "Full controller metadata resolves its registered type");
         MachineControllerBlockEntity controller = (MachineControllerBlockEntity) loaded;
         helper.getLevel().setBlockEntity(controller);
-        controller.onLoad();
         helper.assertTrue(controller.componentRuntime().capabilities().isEmpty() && !controller.runtimeRestorationComplete(),
                 "Cold controller starts with no discovered components; loading NBT must not consume its pending recipe");
         long reserved = input.getTransferHandler().reserved();
@@ -177,10 +173,8 @@ public final class FluxNetworksGameTestFixtures {
             helper.assertTrue(input.getTransferHandler().reserved() == reserved,
                     "Point first tick keeps its paid reservation while controller topology discovery is pending");
         }
-        // tickStructure performs default machine binding, structure matching and component discovery.
-        form(helper, controller);
-        helper.assertTrue(controller.runtimeRestorationComplete(), "All normal/factory restore decisions finish after actual discovery");
-        tickDevice(input);
+        // Leave both replacements in NeoForge's fresh-BE queue. onLoad and the real structure dispatch
+        // run next world tick, before a newly restored allocation can settle its next payment.
         return new MachineRig(controller, input, previous.output());
     }
 

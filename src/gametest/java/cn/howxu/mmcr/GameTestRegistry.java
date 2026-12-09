@@ -55,7 +55,6 @@ import cn.howxu.mmcr.compat.extendedae_plus.PatternUploadGameTest;
 import cn.howxu.mmcr.AppliedFluxInterfaceGameTest;
 import cn.howxu.mmcr.registry.ModBlocks;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestGenerator;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestFunction;
@@ -114,10 +113,10 @@ public final class GameTestRegistry {
         register(event, "input_isolation_full_local_replacement", 20, InputIsolationGameTest::fullIsolationPreservesLocalAndIncludesReplacement);
         register(event, "input_isolation_menu_two_viewers", 20, InputIsolationGameTest::menusPersistAndSynchronizeTwoViewers);
         register(event, "structure_protocol_negotiation", 20, StructureProtocolGameTest::negotiate);
-        register(event, "input_isolation_downstream_shard_payment_restore", 20, helper -> InputIsolationGameTest.downstreamShardSurvivesReload(helper, false));
-        register(event, "input_isolation_downstream_shard_retained_restore", 20, helper -> InputIsolationGameTest.downstreamShardSurvivesReload(helper, true));
-        register(event, "input_isolation_paid_ordinary_reload", 20, InputIsolationGameTest::paidOrdinaryScopeSurvivesReload);
-        register(event, "input_isolation_paid_isolated_reload", 20, InputIsolationGameTest::paidIsolatedScopeSurvivesReload);
+        registerScenario(event, "input_isolation_downstream_shard_payment_restore", 20, helper -> InputIsolationGameTest.downstreamShardSurvivesReload(helper, false));
+        registerScenario(event, "input_isolation_downstream_shard_retained_restore", 20, helper -> InputIsolationGameTest.downstreamShardSurvivesReload(helper, true));
+        registerScenario(event, "input_isolation_paid_ordinary_reload", 20, InputIsolationGameTest::paidOrdinaryScopeSurvivesReload);
+        registerScenario(event, "input_isolation_paid_isolated_reload", 20, InputIsolationGameTest::paidIsolatedScopeSurvivesReload);
         if (ModList.get().isLoaded("ae2")) {
             register(event, "hosted_pattern_inventory", 20, HostedPatternInventoryGameTest::atomicGatePaymentAndReload);
             register(event, "hosted_pattern_native_cpu", 600, HostedPatternNativeCpuGameTest::nativeSmallPatterns);
@@ -138,26 +137,27 @@ public final class GameTestRegistry {
             register(event, "hosted_pattern_bulk_fluid", 600, HostedPatternBulkQuoteGameTest::compressedFluidQuote);
             register(event, "hosted_pattern_refund_paid", 600, HostedPatternLifecycleGameTest::refundUnpaidWhileRunning);
             register(event, "hosted_pattern_refund", 600, HostedPatternNativeCpuGameTest::retireAndRefund);
-            register(event, "pattern_batch_exact_normal_runtime", 40,
+            registerScenario(event, "pattern_batch_exact_normal_runtime", 40,
                     PatternBatchRuntimeGameTest::exactNormalBatchRejectsPrefixAndFinishesOnce);
-            register(event, "pattern_batch_exact_factory_runtime", 40,
+            registerScenario(event, "pattern_batch_exact_factory_runtime", 40,
                     PatternBatchRuntimeGameTest::exactFactoryBatchRejectsPrefixAndFinishesOnce);
-            register(event, "pattern_batch_exact_stage_level_gates", 40,
+            registerScenario(event, "pattern_batch_exact_stage_level_gates", 40,
                     PatternBatchRuntimeGameTest::normalStageAndLevelGatesPreserveExactInputs);
-            register(event, "pattern_batch_paid_normal_snapshot", 40,
+            registerScenario(event, "pattern_batch_paid_normal_snapshot", 40,
                     PatternBatchRuntimeGameTest::paidNormalPatternReloadKeepsSnapshot);
-            register(event, "pattern_batch_paid_factory_snapshot", 40,
+            registerScenario(event, "pattern_batch_paid_factory_snapshot", 40,
                     PatternBatchRuntimeGameTest::paidFactoryPatternReloadKeepsSnapshot);
-            register(event, "pattern_batch_exact_long_resources", 40,
+            registerScenario(event, "pattern_batch_exact_long_resources", 40,
                     PatternBatchRuntimeGameTest::exactLongItemAndFluidBatchFinishesOnce);
-            register(event, "pattern_batch_conditions_callbacks_runtime", 40,
+            registerScenario(event, "pattern_batch_conditions_callbacks_runtime", 40,
                     PatternBatchRuntimeGameTest::conditionalBatchRunsAllNativeCallbacksAtRequestedParallelism);
-            register(event, "pattern_batch_inspect_unloaded_chunk", 40,
+            registerScenario(event, "pattern_batch_inspect_unloaded_chunk", 40,
                     PatternBatchRuntimeGameTest::inspectionDoesNotLoadLinkedControllerChunk);
-            register(event, "pattern_batch_remembered_normal_request", 40,
+            registerScenario(event, "pattern_batch_remembered_normal_request", 40,
                     PatternBatchRuntimeGameTest::rememberedNormalPatternFastStartRequiresNewRequest);
-            register(event, "pattern_batch_remembered_factory_request", 40,
+            registerScenario(event, "pattern_batch_remembered_factory_request", 40,
                     PatternBatchRuntimeGameTest::rememberedFactoryPatternFastStartRequiresNewRequest);
+            registerScenario(event, "input_isolation_ae_material_aliases", 20, InputIsolationGameTest::nativeAeMaterialAliases);
             register(event, "input_isolation_native_ae_input", 20, InputIsolationGameTest::nativeAeInputUsesOnePhysicalSource);
             register(event, "input_isolation_ordinary_pattern_request", 20, InputIsolationGameTest::ordinaryPatternRequestIsAtomic);
             register(event, "input_isolation_isolated_pattern_request", 20, InputIsolationGameTest::isolatedPatternRequestIsAtomic);
@@ -175,22 +175,25 @@ public final class GameTestRegistry {
         if (ModList.get().isLoaded("kubejs")) {
             register(event, "status_blocks_recipe_and_shared_cleanup", 250, StatusBlockGameTest::recipeAndSharedCleanup);
             register(event, "status_blocks_do_not_load_chunks", 100, StatusBlockGameTest::doesNotLoadChunks);
+            registerScenario(event, "running_kubejs_finish_restore", 20, RunningRecipeGameTest::scriptFinishSurvivesBlockedDelivery);
             register(event, "startup_kubejs_registry_references", 20,
                     StartupRegistryReferenceGameTest::kubejsReferencesResolveAfterRegistryCallbacks);
         }
         register(event, "decorative_casings_follow_recipe", 200, StatusBlockGameTest::decorativeCasingsFollowRecipe);
-        register(event, "running_energy_admission", 20, RunningRecipeGameTest::ordinaryEnergyChargesOnlyRecipeTicks);
-        register(event, "running_installed_fluid_probability", 20, RunningRecipeGameTest::installedFluidProbabilityAttempts);
-        register(event, "running_mixed_input_native_partial", 20, RunningRecipeGameTest::mixedInputCommitRetainsNativePaymentAfterEnergyChanges);
-        register(event, "running_retained_input_removed", 20, RunningRecipeGameTest::removedRetainedInputStopsContinuousPayment);
-        register(event, "running_final_paid_output_reload", 20, RunningRecipeGameTest::finalPaidTickSurvivesBlockedOutputReload);
-        register(event, "running_resource_paid_save_reentrance", 20, RunningRecipeGameTest::resourcePaidSaveReentranceRestoresPausedLedger);
+        registerScenario(event, "discovery_removable_mold", 20, RunningRecipeGameTest::moldIsRequiredOnlyForAdmission);
+        registerScenario(event, "running_loaded_energy_admission", 20, RunningRecipeGameTest::loadedEnergyChargesOnlyRecipeTicks);
+        registerScenario(event, "running_energy_admission", 20, RunningRecipeGameTest::ordinaryEnergyChargesOnlyRecipeTicks);
+        registerScenario(event, "running_installed_fluid_probability", 160, RunningRecipeGameTest::installedFluidProbabilityAttempts);
+        registerScenario(event, "running_mixed_input_native_partial", 20, RunningRecipeGameTest::mixedInputCommitRetainsNativePaymentAfterEnergyChanges);
+        registerScenario(event, "running_retained_input_removed", 20, RunningRecipeGameTest::removedStartMoldDoesNotStopContinuousPayment);
+        registerScenario(event, "running_final_paid_output_reload", 120, RunningRecipeGameTest::finalPaidTickSurvivesBlockedOutputReload);
+        registerScenario(event, "running_resource_paid_save_reentrance", 20, RunningRecipeGameTest::resourcePaidSaveReentranceRestoresPausedLedger);
         register(event, "appflux_prefetch_port_nbt_restore", 20,
                 helper -> new AppliedFluxInterfaceGameTest().prefetchReservationRestoresWithActualPortNbt(helper));
         register(event, "appflux_full_cache_search_admission", 20,
                 helper -> new AppliedFluxInterfaceGameTest().fullPrefetchCacheRejectsWaitingSearchesAndRecoversAfterConsumption(helper));
-        register(event, "running_same_time_qualification", 20, RunningRecipeGameTest::sameGameTimeRoundsRequireFreshBlockEntityEligibility);
-        register(event, "controller_ui_committed_progress_baseline", 20, ControllerUiGameTest::reopenedSessionUsesCommittedProgressAndJadeRequest);
+        registerScenario(event, "running_same_time_qualification", 20, RunningRecipeGameTest::sameGameTimeRoundsRequireFreshBlockEntityEligibility);
+        registerScenario(event, "controller_ui_committed_progress_baseline", 20, ControllerUiGameTest::reopenedSessionUsesCommittedProgressAndJadeRequest);
         register(event, "mekanism_prepared_temperature_live_check", 20,
                 helper -> new MekanismPortGameTest().preparedTemperatureRechecksLivePortAndRetainsNativeEnergy(helper));
         register(event, "patchouli_guide_acquisition", 20,
@@ -202,9 +205,9 @@ public final class GameTestRegistry {
         register(event, "controller_ui_manual_structure_check", 20, ControllerUiGameTest::manualStructureCheck);
         register(event, "controller_ui_request_storage", 100, ControllerUiGameTest::requestStorage);
         register(event, "controller_ui_reopen_stale_request", 100, ControllerUiGameTest::reopenStaleRequest);
-        register(event, "controller_ui_lane_removed", 100, ControllerUiGameTest::laneRemoved);
+        registerScenario(event, "controller_ui_lane_removed", 100, ControllerUiGameTest::laneRemoved);
         register(event, "controller_ui_slot_visibility", 20, ControllerUiGameTest::slotVisibility);
-        register(event, "controller_ui_snapshot_ownership", 20, ControllerUiGameTest::snapshotOwnership);
+        registerScenario(event, "controller_ui_snapshot_ownership", 20, ControllerUiGameTest::snapshotOwnership);
         register(event, "registry_reflection_helper", 20, helper -> {
             boolean registered = net.minecraft.gametest.framework.GameTestRegistry
                     .findTestFunction(MMCR.id("registry_reflection_helper").toString())
@@ -346,8 +349,9 @@ public final class GameTestRegistry {
         register(event, "port_menu_direction", 100, helper -> new PortMenuDirectionGameTest().itemBusMenuAllowsContainerSlotTransfers(helper));
         register(event, "spectator_menu_opening", 20, SpectatorMenuGameTest::allBlockMenusCarryOpeningData);
         register(event, "shared_multiblock_teardown", 100, helper -> new SharedMultiblockIoGameTest().sharedEnergyPortFormsBothControllersAndSurvivesOneTeardown(helper));
+        register(event, "shared_multiblock_mixed_stale", 100, helper -> new SharedMultiblockIoGameTest().queuedMixedStartRechecksBothStores(helper));
         register(event, "shared_multiblock_input", 100, helper -> new SharedMultiblockIoGameTest().sharedInputPartiallyStartsBothControllers(helper));
-        register(event, "shared_multiblock_energy", 100, helper -> new SharedMultiblockIoGameTest().finiteSharedEnergyRotatesTickGrantsBetweenLanes(helper));
+        register(event, "shared_multiblock_energy", 100, helper -> new SharedMultiblockIoGameTest().finiteSharedEnergyFollowsSubmissionOrder(helper));
         register(event, "shared_multiblock_exclusive_replacement", 100,
                 helper -> new SharedMultiblockIoGameTest().exclusiveReplacementInvalidatesOneSharedController(helper));
         register(event, "smart_interface", 100, helper -> new SmartInterfaceGameTest().bindsDefaultValueAndWritesRecipeOutput(helper));
@@ -798,7 +802,7 @@ public final class GameTestRegistry {
                     helper -> new ArsSourceTransportGameTest().wandMenusAndNativeRelaysRespectDirections(helper));
             register(event, "ars_source_discovery_restore_reload_menu", 20,
                     helper -> new ArsSourceTransportGameTest().discoveryRestorationReloadAndMenuUseRealStorage(helper));
-            register(event, "ars_source_recipe_restore_wakeups", 20,
+            registerScenario(event, "ars_source_recipe_restore_wakeups", 20,
                     helper -> new ArsSourceRecipeGameTest().recipeLifecycleConsumesOnceAndNativeTransfersWakeSearches(helper));
         }
         if (ModList.get().isLoaded("pneumaticcraft")) {
@@ -814,9 +818,11 @@ public final class GameTestRegistry {
                     helper -> new PneumaticTransportGameTest().recipeMutationRechecksDirectionPressureAndSafety(helper));
             register(event, "pneumatic_native_signed_wakeups", 20,
                     helper -> new PneumaticTransportGameTest().directNativeChangesPublishSignedPressureAndCapacityWakeups(helper));
-            register(event, "pneumatic_air_recipe_restore_wakeups", 20,
+            registerScenario(event, "pneumatic_air_recipe_restore_wakeups", 20,
                     helper -> new PneumaticRecipeGameTest().recipeLifecycleRestoreAndNativeRefillWakeSearch(helper));
-            register(event, "pneumatic_air_condition_output_recovery", 20,
+            registerScenario(event, "pneumatic_paid_energy_failed_air", 20,
+                    helper -> new PneumaticRecipeGameTest().paidEnergyIsNotRefundedWhenAirDebitFails(helper));
+            registerScenario(event, "pneumatic_air_condition_output_recovery", 20,
                     helper -> new PneumaticRecipeGameTest().pressureOnlyFallbackAndFullOutputRecovery(helper));
         }
         if (ModList.get().isLoaded("botania")) {
@@ -829,19 +835,19 @@ public final class GameTestRegistry {
             register(event, "botania_mana_local_ticker_items", 20, transport::localTickerDoesNotInfuseOrDoubleTransfer);
             register(event, "botania_mana_dispersive_spark", 20, transport::dispersiveSparkUsesOnlyOutputMana);
             BotaniaManaRecipeGameTest recipes = new BotaniaManaRecipeGameTest();
-            register(event, "botania_mana_recipe_multi_pool_parallel", 20, recipes::multiplePoolsLowerParallelismAndConsumeOnlyAtStart);
-            register(event, "botania_mana_recipe_item_input_wakeup", 20, recipes::droppedTabletWakesBlockedInputSearch);
-            register(event, "botania_mana_recipe_output_capacity_retry", 20, recipes::outputCapacityRetriesAfterNativeItemDrain);
-            register(event, "botania_mana_recipe_active_controller_restore", 20, recipes::activeControllerSaveRestoreKeepsConsumedMana);
-            register(event, "botania_mana_recipe_tags_real_query", 20, recipes::taggedQueriesAndPlanningUseRealPoolStorage);
-            register(event, "botania_mana_recipe_stale_async_commit", 20, recipes::staleAsyncPlansRevalidateAfterNativeAndRecipeChanges);
+            registerScenario(event, "botania_mana_recipe_multi_pool_parallel", 20, recipes::multiplePoolsLowerParallelismAndConsumeOnlyAtStart);
+            registerScenario(event, "botania_mana_recipe_item_input_wakeup", 20, recipes::droppedTabletWakesBlockedInputSearch);
+            registerScenario(event, "botania_mana_recipe_output_capacity_retry", 20, recipes::outputCapacityRetriesAfterNativeItemDrain);
+            registerScenario(event, "botania_mana_recipe_active_controller_restore", 20, recipes::activeControllerSaveRestoreKeepsConsumedMana);
+            registerScenario(event, "botania_mana_recipe_tags_real_query", 20, recipes::taggedQueriesAndPlanningUseRealPoolStorage);
+            registerScenario(event, "botania_mana_recipe_stale_async_commit", 20, recipes::staleAsyncPlansRevalidateAfterNativeAndRecipeChanges);
         }
         if (FluxNetworksBridge.get().available()) {
             register(event, "fluxnetworks_device_menu", 100,
                     helper -> new FluxNetworksDeviceGameTest().nativeMenuAndCapabilities(helper));
-            register(event, "fluxnetworks_recipe_prefetch", 100,
+            registerScenario(event, "fluxnetworks_recipe_prefetch", 100,
                     helper -> new FluxNetworksRecipeGameTest().prefetchAndConsumeOnce(helper));
-            register(event, "fluxnetworks_recipe_restore", 100,
+            registerScenario(event, "fluxnetworks_recipe_restore", 100,
                     helper -> new FluxNetworksRecipeGameTest().restoreAndCancelWithoutSecondDebit(helper));
             // Keep the original harness for the fixture that writes to a distant Nether position.
             register(event, "fluxnetworks_cross_dimension", 100, "mmcr:empty",
@@ -854,9 +860,9 @@ public final class GameTestRegistry {
                     helper -> new FluxNetworksDeviceGameTest().pendingConnectionsAndRemoval(helper));
             register(event, "fluxnetworks_same_network_paste_sort", 100,
                     helper -> new FluxNetworksDeviceGameTest().sameNetworkPasteSortsNativeLists(helper));
-            register(event, "fluxnetworks_failed_owner_restore", 100,
+            registerScenario(event, "fluxnetworks_failed_owner_restore", 100,
                     helper -> new FluxNetworksRecipeGameTest().failedLoadReleasesUnownedReservation(helper));
-            register(event, "fluxnetworks_candidate_warmup_withdrawal", 100,
+            registerScenario(event, "fluxnetworks_candidate_warmup_withdrawal", 100,
                     helper -> new FluxNetworksRecipeGameTest().successfulCandidateRetractsFailedWarmup(helper));
         }
         if (ModList.get().isLoaded("extendedae_plus")) {
@@ -894,6 +900,7 @@ public final class GameTestRegistry {
                     || name.equals("mmcr:decorative_casings_follow_recipe")
                     || name.startsWith("mmcr:terminal_")
                     || name.startsWith("mmcr:ae2_terminal_")
+                    || name.equals("mmcr:discovery_removable_mold")
                     || name.startsWith("mmcr:running_")
                     || name.startsWith("mmcr:input_isolation_")
                     || name.equals("mmcr:structure_protocol_negotiation")
@@ -903,11 +910,19 @@ public final class GameTestRegistry {
                     || name.equals("mmcr:item_bus_capability_cache_auto_io_side")
                     || name.equals("mmcr:extended_standalone_capabilities")
                     || name.equals("mmcr:mekanism_chemical_input_ejects_to_first_target")
+                    || name.equals("mmcr:shared_multiblock_energy")
+                    || name.equals("mmcr:shared_multiblock_input")
+                    || name.equals("mmcr:shared_multiblock_mixed_stale")
+                    || name.equals("mmcr:ae2_pattern_native_admission")
+                    || name.equals("mmcr:controller_ui_committed_progress_baseline")
+                    || name.equals("mmcr:controller_ui_terminal_menu_lifecycle")
+                    || name.equals("mmcr:controller_ui_lane_removed")
+                    || name.equals("mmcr:controller_ui_snapshot_ownership")
+                    || name.equals("mmcr:pneumatic_paid_energy_failed_air")
                     || name.startsWith("mmcr:pneumatic_air_")
                     || name.equals("mmcr:pneumatic_native_signed_wakeups")
                     || name.equals("mmcr:ars_source_recipe_restore_wakeups")
-                    || name.equals("mmcr:botania_mana_recipe_active_controller_restore")
-                    || name.equals("mmcr:botania_mana_recipe_stale_async_commit")
+                    || name.startsWith("mmcr:botania_mana_recipe_")
                     || name.startsWith("mmcr:fluxnetworks_")
                     || name.startsWith("mmcr:appflux_")
                     || name.equals("mmcr:detector_data_reset_recipe")
@@ -985,6 +1000,7 @@ public final class GameTestRegistry {
         }
         if (FluxNetworksBridge.get().available()) {
             event.registerMachine(MachineBuilder.machine(FluxNetworksRecipeGameTest.MACHINE_ID)
+                    .recipeBehavior(hooks -> hooks.beforeStart(ctx -> { if (RecipeGameTestSteps.admissionClosed(ctx.machineContext().level(), ctx.machineContext().controllerPos())) ctx.cancel(); }))
                     .displayNameKey("machine.mmcr_test.fluxnetworks")
                     .appearance(appearance -> appearance.machineBasicBlock("minecraft:gold_block"))
                     .maxParallelism(2).parallelizable(true).build());
@@ -1037,6 +1053,7 @@ public final class GameTestRegistry {
         }
         if (ModList.get().isLoaded("ars_nouveau")) {
             event.registerMachine(MachineBuilder.machine(ArsSourceRecipeGameTest.MACHINE_ID)
+                    .recipeBehavior(hooks -> hooks.beforeStart(ctx -> { if (RecipeGameTestSteps.admissionClosed(ctx.machineContext().level(), ctx.machineContext().controllerPos())) ctx.cancel(); }))
                     .displayNameKey("machine.mmcr_test.ars_source_task9")
                     .maxParallelism(2).parallelizable(true).build());
         }
@@ -1274,6 +1291,12 @@ public final class GameTestRegistry {
         event.registerRecipe(MachineRecipeBuilder.recipe(MMCR.id("distillation_test_recipe"))
                         .recipePool(MMCR.id("distillation_tower_test"))
                 .duration(20).inputItem(Items.COAL, 1).outputFluid(Fluids.WATER, 1).build());
+    }
+
+    // Each multi-tick fixture owns its registration lifetime; overlapping dynamic registry replacements are not safe.
+    private static void registerScenario(Collection<TestFunction> tests, String name, int maxTicks,
+                                         Consumer<GameTestHelper> test) {
+        tests.add(new TestFunction("mmcr:" + name, MMCR.id(name).toString(), "mmcr:empty_compact", maxTicks, 0, true, test));
     }
 
     private static void register(Collection<TestFunction> tests, String name, int maxTicks,

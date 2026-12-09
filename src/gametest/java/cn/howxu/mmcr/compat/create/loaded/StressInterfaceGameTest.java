@@ -19,7 +19,6 @@ import cn.howxu.mmcr.internal.block.StructureInterfaceBlocks;
 import cn.howxu.mmcr.internal.preview.MultiblockPreviewBuilder;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.registration.MachineRecipeConverter;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.tile.ItemBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.port.MachinePort;
@@ -381,20 +380,7 @@ public final class StressInterfaceGameTest {
         helper.setBlock(SHAFT, axis(AllBlocks.SHAFT.get(), Direction.Axis.Z));
         helper.setBlock(MOTOR, AllBlocks.ENCASED_FAN.get().defaultBlockState()
                 .setValue(DirectionalBlock.FACING, Direction.SOUTH));
-        ControllerRig assembled = controller(helper, "create_stress_grace_pause_machine", StressInterfaceKind.OUTPUT);
-        // Keep the native five-tick grace observable without an asynchronous finish queue consuming its window.
-        assembled.controller().setRemoved();
-        MachineControllerBlockEntity synchronous = new MachineControllerBlockEntity(
-                assembled.controller().getBlockPos(), assembled.controller().getBlockState()) {
-            @Override public MachineWorkMode activeWorkMode() { return MachineWorkMode.SYNC; }
-        };
-        synchronous.setLevel(helper.getLevel());
-        helper.getLevel().setBlockEntity(synchronous);
-        synchronous.onLoad();
-        synchronous.setMachine(MachineRegistry.getMachine(assembled.id()));
-        synchronous.setStructureCheckIntervalForTesting(1);
-        synchronous.requestImmediateStructureCheck();
-        ControllerRig machine = new ControllerRig(assembled.id(), synchronous, assembled.items(), assembled.products());
+        ControllerRig machine = controller(helper, "create_stress_grace_pause_machine", StressInterfaceKind.OUTPUT);
         ResourceLocation recipeId = MMCR.id("create_stress_grace_pause_recipe");
         if (!RecipeRegistry.containsStatic(recipeId)) {
             RecipeRegistry.registerStatic(MachineRecipeConverter.toRecipe(MachineRecipeBuilder.recipe(recipeId)
@@ -422,11 +408,10 @@ public final class StressInterfaceGameTest {
                             .setValue(LeverBlock.POWERED, true));
                     helper.assertTrue(helper.getLevel().getDirectSignalTo(helper.absolutePos(CONTROLLER)) > 0,
                             "Real lever supplies the controller's direct redstone pause signal before grace expires");
-                    machine.controller().serverTick();
                     helper.assertTrue(machine.controller().isRedstonePaused() && output.getGeneratedSpeed() == 0F
                                     && fan.getSpeed() == 0F && facet(output).state().baseContribution() == 0D
                                     && products(machine) == 1 && machine.items().nativeItemHandler().getStackInSlot(0).isEmpty(),
-                            "The first synchronous pause action revokes completed-recipe grace and native rotation immediately");
+                            "The redstone pause revokes completed-recipe grace and native rotation immediately");
                 }).thenSucceed();
     }
 

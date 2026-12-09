@@ -7,18 +7,23 @@ import cn.howxu.mmcr.api.machine.BlockPredicate;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.machine.MachineControllerSpec;
 import cn.howxu.mmcr.api.machine.PortRequirementSpec;
-import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
-import cn.howxu.mmcr.api.capability.plan.PlanningResult;
-import cn.howxu.mmcr.api.recipe.CraftingContext;
+import cn.howxu.mmcr.api.recipe.RecipeSearchResult;
+import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
+import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
+import cn.howxu.mmcr.internal.recipe.EffectiveRecipeSet;
+import cn.howxu.mmcr.internal.tile.FluidInputHatchBlockEntity;
+import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
+import net.minecraft.world.level.material.Fluids;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
+import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
-import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
 import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
 import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
@@ -33,11 +38,9 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
 
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * End-to-end shared multiblock IO regressions.
@@ -45,12 +48,6 @@ import java.util.concurrent.atomic.AtomicReference;
  * @author howxu <dev@howxu.cn>
  */
 public class SharedMultiblockIoGameTest {
-
-    public void asyncFiniteSharedEnergyRotatesTickGrantsBetweenLanes(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.ASYNC);
-        finiteSharedEnergyRotatesTickGrantsBetweenLanes(helper);
-    }
 
     public void sharedEnergyPortFormsBothControllersAndSurvivesOneTeardown(GameTestHelper helper) {
         BlockPos sharedEnergy = new BlockPos(2, 2, 2);
@@ -75,8 +72,8 @@ public class SharedMultiblockIoGameTest {
 
     public void sharedInputPartiallyStartsBothControllers(GameTestHelper helper) {
         BlockPos sharedInput = new BlockPos(2, 2, 2);
-        MachineControllerBlockEntity first = placeController(helper, new BlockPos(0, 2, 2), sharedInput, "shared_input_first");
-        MachineControllerBlockEntity second = placeController(helper, new BlockPos(4, 2, 2), sharedInput, "shared_input_second");
+        MachineControllerBlockEntity first = placeController(helper, new BlockPos(0, 2, 2), sharedInput, "shared_input_first", false, true);
+        MachineControllerBlockEntity second = placeController(helper, new BlockPos(4, 2, 2), sharedInput, "shared_input_second", false, true);
         helper.setBlock(sharedInput, ModBlocks.BLOCKS.get("item_input_bus_huge").get().defaultBlockState());
 
         helper.runAtTickTime(4, () -> {
@@ -86,57 +83,84 @@ public class SharedMultiblockIoGameTest {
             for (int slot = 0; slot < 10; slot++) {
                 input.nativeItemHandler().setContents(slot, new ItemStack(Items.IRON_INGOT), 1L);
             }
-            MachineRecipe recipe = itemRecipe("shared_input_start");
-            StructureClaimRegistry.ResourceDomain domain = first.resourceDomain();
-            SharedIoCoordinator coordinator = SharedIoCoordinator.get(helper.getLevel());
-            AtomicLong totalParallelism = new AtomicLong();
-
-            enqueueStart(coordinator, domain, first, recipe, totalParallelism);
-            enqueueStart(coordinator, domain, second, recipe, totalParallelism);
-            coordinator.resolve(domain);
-
-            helper.assertTrue(totalParallelism.get() == 10, "two requests for eight must receive total parallelism ten");
-            helper.assertTrue(input.nativeItemHandler().amount(0) == 0L,
-                    "shared input is fully committed");
+            var receipts = new ArrayList<Boolean>();
+            var firstRecipe = itemRecipe(first, "shared_input_first_batch");
+            var secondRecipe = itemRecipe(second, "shared_input_second_batch");
+            first.submitRecipeCandidate(candidate(first, firstRecipe), receipts::add);
+            second.submitRecipeCandidate(candidate(second, secondRecipe), receipts::add);
+            helper.assertTrue(receipts.isEmpty() && input.nativeItemHandler().amount(0) == 1,
+                    "Both eight-batch quotes wait for actual shared settlement");
+            var coordinator = SharedIoCoordinator.get(helper.getLevel());
+            coordinator.settle(helper.getLevel());
+            helper.assertTrue(receipts.equals(List.of(true, false)) && first.runtimeSnapshot().crafting().parallelism() == 8,
+                    "First eight are paid; the already quoted second eight may not overdraw or start unpaid");
+            second.submitRecipeCandidate(candidate(second, secondRecipe), receipts::add);
+            coordinator.settle(helper.getLevel());
+            helper.assertTrue(receipts.equals(List.of(true, false, true)) && second.runtimeSnapshot().crafting().parallelism() == 2,
+                    "Fresh pricing consumes the two remaining units for the other controller");
+            for (int slot = 0; slot < 10; slot++) helper.assertTrue(input.nativeItemHandler().amount(slot) == 0,
+                    "Both paid starts exhaust the ten physical units");
             helper.succeed();
         });
     }
 
-    public void finiteSharedEnergyRotatesTickGrantsBetweenLanes(GameTestHelper helper) {
+    public void queuedMixedStartRechecksBothStores(GameTestHelper helper) {
+        var shared = new BlockPos(2, 2, 2);
+        var first = placeController(helper, new BlockPos(0, 2, 2), shared, "mixed_queue_first", false, true);
+        placeController(helper, new BlockPos(4, 2, 2), shared, "mixed_queue_second");
+        helper.setBlock(shared, ModBlocks.BLOCKS.get("item_input_bus").get().defaultBlockState());
+        helper.runAtTickTime(4, () -> {
+            ItemInputBusBlockEntity iron = helper.getBlockEntity(shared);
+            FluidInputHatchBlockEntity water = helper.getBlockEntity(new BlockPos(0, 2, 3));
+            iron.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 1);
+            water.fluidHandler(null).fill(new FluidStack(Fluids.WATER, 250), FluidAction.EXECUTE);
+            var recipe = MachineRecipe.fromCanonical(MMCR.id("shared_mixed_batch"), first.currentRecipePoolId(), 20,
+                    List.of(new ItemRequirement(IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY),
+                            new FluidRequirement(IOType.INPUT, FluidIngredient.of(Fluids.WATER), 250, FluidStack.EMPTY)),
+                    List.of(), List.of(), 0, 1, false, false, false, Set.of());
+            var receipts = new ArrayList<Boolean>();
+            first.submitRecipeCandidate(candidate(first, recipe), receipts::add);
+            helper.assertTrue(receipts.isEmpty() && iron.itemHandler().amount(0) == 1
+                    && water.fluidHandler(null).getAmountAsLong() == 250, "Submission has paid neither resource");
+            water.fluidHandler(null).drain(1, FluidAction.EXECUTE);
+            SharedIoCoordinator.get(helper.getLevel()).settle(helper.getLevel());
+            helper.assertTrue(receipts.equals(List.of(false)) && iron.itemHandler().amount(0) == 1
+                    && water.fluidHandler(null).getAmountAsLong() == 249, "Missing local water rejects without spending shared iron");
+            water.fluidHandler(null).fill(new FluidStack(Fluids.WATER, 1), FluidAction.EXECUTE);
+            first.submitRecipeCandidate(candidate(first, recipe), receipts::add);
+            SharedIoCoordinator.get(helper.getLevel()).settle(helper.getLevel());
+            helper.assertTrue(receipts.equals(List.of(false, true)) && iron.itemHandler().amount(0) == 0
+                    && water.fluidHandler(null).getAmountAsLong() == 0, "Fresh mixed request receives one paid batch");
+            helper.succeed();
+        });
+    }
+
+    public void finiteSharedEnergyFollowsSubmissionOrder(GameTestHelper helper) {
         BlockPos sharedEnergy = new BlockPos(2, 2, 2);
         MachineControllerBlockEntity first = placeController(helper, new BlockPos(0, 2, 2), sharedEnergy, "shared_tick_first");
         MachineControllerBlockEntity second = placeController(helper, new BlockPos(4, 2, 2), sharedEnergy, "shared_tick_second");
         helper.setBlock(sharedEnergy, ModBlocks.BLOCKS.get("energy_input_hatch").get().defaultBlockState());
 
-        SharedIoCoordinator coordinator = new SharedIoCoordinator();
-        MachineRecipe recipe = energyRecipe("shared_energy_tick");
-        AtomicInteger firstTicks = new AtomicInteger();
-        AtomicInteger secondTicks = new AtomicInteger();
-        AtomicReference<StructureClaimRegistry.ResourceDomain> domain = new AtomicReference<>();
-        AtomicReference<EnergyInputHatchBlockEntity> energy = new AtomicReference<>();
-        helper.runAtTickTime(4, () -> {
-            first.serverTick();
-            second.serverTick();
-            energy.set(helper.getBlockEntity(sharedEnergy));
-            domain.set(first.resourceDomain());
-            energy.get().energyStorage().forceInsert(15, false);
-            enqueueTick(coordinator, domain.get(), first, recipe, firstTicks);
-            enqueueTick(coordinator, domain.get(), second, recipe, secondTicks);
-            coordinator.resolve(domain.get());
-
-            helper.assertTrue(firstTicks.get() == 1, "first lane receives exactly one full energy grant");
-            helper.assertTrue(secondTicks.get() == 0, "second lane cannot receive a second finite energy grant in the same tick");
-        });
-        helper.runAtTickTime(5, () -> {
-            energy.get().energyStorage().forceInsert(15, false);
-            enqueueTick(coordinator, domain.get(), first, recipe, firstTicks);
-            enqueueTick(coordinator, domain.get(), second, recipe, secondTicks);
-            coordinator.resolve(domain.get());
-
-            helper.assertTrue(firstTicks.get() == 1, "first lane advances only once across consecutive finite-energy ticks");
-            helper.assertTrue(secondTicks.get() == 1, "second lane receives the next tick's full energy grant");
-            helper.succeed();
-        });
+        SharedIoCoordinator coordinator = SharedIoCoordinator.get(helper.getLevel());
+        for (int round = 0; round < 2; round++) {
+            int currentRound = round;
+            helper.runAtTickTime(4 + round, () -> {
+                EnergyInputHatchBlockEntity energy = helper.getBlockEntity(sharedEnergy);
+                energy.energyStorage().forceInsert(15, false);
+                var receipts = new ArrayList<Boolean>();
+                for (var controller : List.of(first, second)) {
+                    var debit = controller.componentRuntime().recipeInputPorts().bind(controller,
+                            new EnergyRequirement(15), 0, 1, InputScope.legacy());
+                    debit.submit(() -> true, () -> {}, result -> receipts.add(result.success()));
+                }
+                helper.assertTrue(receipts.isEmpty() && energy.energyStorage().getAmountAsLong() == 15,
+                        "both controller requests wait for the shared hatch");
+                coordinator.settle(helper.getLevel());
+                helper.assertTrue(receipts.equals(List.of(true, false)) && energy.energyStorage().getAmountAsLong() == 0,
+                        "only the first controller is paid from the physical hatch in round " + currentRound);
+                if (currentRound == 1) helper.succeed();
+            });
+        }
     }
 
     public void exclusiveReplacementInvalidatesOneSharedController(GameTestHelper helper) {
@@ -185,6 +209,11 @@ public class SharedMultiblockIoGameTest {
     private static MachineControllerBlockEntity placeController(GameTestHelper helper, BlockPos controllerPos,
                                                                  BlockPos sharedPort, String path,
                                                                  boolean allowParallelReplacement) {
+        return placeController(helper, controllerPos, sharedPort, path, allowParallelReplacement, false);
+    }
+
+    private static MachineControllerBlockEntity placeController(GameTestHelper helper, BlockPos controllerPos,
+            BlockPos sharedPort, String path, boolean allowParallelReplacement, boolean withLocalPorts) {
         ResourceLocation machineId = MMCR.id("test_cube");
         helper.setBlock(controllerPos, ModBlocks.controllerFor(machineId).get().defaultBlockState()
                 .setValue(MachineControllerBlock.FACING, Direction.SOUTH));
@@ -198,57 +227,35 @@ public class SharedMultiblockIoGameTest {
                 new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("item_input_bus").get()),
                 new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("item_input_bus_huge").get()),
                 new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("energy_input_hatch").get()));
-        DynamicMachine machine = new DynamicMachine(MMCR.id(path), path,
-                new BlockArray(Map.of(sharedPort.subtract(controllerPos), new BlockPredicate.AnyOf(sharedChoices))),
-                MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none());
+        var pattern = new java.util.LinkedHashMap<BlockPos, BlockPredicate>();
+        pattern.put(sharedPort.subtract(controllerPos), new BlockPredicate.AnyOf(sharedChoices));
+        if (withLocalPorts) {
+            var parallelBlock = ModBlocks.BLOCKS.get("parallel_controller_pro").get();
+            helper.setBlock(controllerPos.above(), parallelBlock.defaultBlockState());
+            ParallelControllerBlockEntity parallel = helper.getBlockEntity(controllerPos.above());
+            parallel.setCurrentParallelism(8);
+            pattern.put(BlockPos.ZERO.above(), new BlockPredicate.OfBlock(parallelBlock));
+            var hatch = ModBlocks.BLOCKS.get("fluid_input_hatch").get();
+            helper.setBlock(controllerPos.south(), hatch.defaultBlockState());
+            pattern.put(BlockPos.ZERO.south(), new BlockPredicate.OfBlock(hatch));
+        }
+        DynamicMachine machine = new DynamicMachine(MMCR.id(path), path, new BlockArray(pattern),
+                MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none(), List.of(), Map.of(), 8, true, false, 1);
         MachineControllerBlockEntity controller = helper.getBlockEntity(controllerPos);
         controller.setMachine(machine);
         return controller;
     }
 
-    private static void enqueueStart(SharedIoCoordinator coordinator, StructureClaimRegistry.ResourceDomain domain,
-                                     MachineControllerBlockEntity controller, MachineRecipe recipe, AtomicLong total) {
-        coordinator.enqueue(new SharedIoCoordinator.StartRequest(domain,
-                new SharedIoCoordinator.LaneKey(controller.getBlockPos(), "base"), controller.runtimeSnapshot().structure().version(),
-                controller.runtimeSnapshot().stateVersion(), 8,
-                requested -> {
-                    CraftingContext context = new CraftingContext(
-                            new CapabilitySnapshot(controller.componentRuntime().capabilities()));
-                    PlanningResult result = context.planStartResult(recipe, requested);
-                    if (!result.successful() || !result.plan().commitInputs()) return 0;
-                    return result.plan().parallelism();
-                }, total::addAndGet,
-                 () -> controller.resourceDomain() != null && controller.resourceDomain().equals(domain),
-                 () -> controller.runtimeSnapshot().structure().version(),
-                () -> controller.runtimeSnapshot().stateVersion()));
+    private static RecipeSearchResult candidate(MachineControllerBlockEntity controller, MachineRecipe recipe) {
+        var search = AsyncRequirementPlanner.captureRecipeSearch(controller.executionRuntimeSnapshot(), List.of(recipe),
+                1, controller.componentRuntime().capabilitySnapshot(), List.of(), 0, new EffectiveRecipeSet.Cache());
+        return search.search(1).matches().getFirst();
     }
 
-    private static void enqueueTick(SharedIoCoordinator coordinator, StructureClaimRegistry.ResourceDomain domain,
-                                    MachineControllerBlockEntity controller, MachineRecipe recipe, AtomicInteger ticks) {
-        coordinator.enqueue(new SharedIoCoordinator.TickRequest(domain,
-                new SharedIoCoordinator.LaneKey(controller.getBlockPos(), "base"), controller.runtimeSnapshot().structure().version(),
-                controller.runtimeSnapshot().stateVersion(),
-                () -> {
-                    CraftingContext context = new CraftingContext(
-                            new CapabilitySnapshot(controller.componentRuntime().capabilities()));
-                    PlanningResult result = context.planInputs(recipe, 1);
-                    if (!result.successful() || !result.plan().commit()) return false;
-                    ticks.incrementAndGet();
-                    return true;
-                }, () -> controller.resourceDomain() != null && controller.resourceDomain().equals(domain),
-                () -> controller.runtimeSnapshot().structure().version(),
-                () -> controller.runtimeSnapshot().stateVersion()));
-    }
-
-    private static MachineRecipe itemRecipe(String path) {
-        return MachineRecipe.fromCanonical(MMCR.id(path), MMCR.id("test_cube"), 20,
+    private static MachineRecipe itemRecipe(MachineControllerBlockEntity controller, String path) {
+        return MachineRecipe.fromCanonical(MMCR.id(path), controller.currentRecipePoolId(), 20,
                 List.of(new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1,
                         ItemStack.EMPTY)), List.of(), List.of(), 0, 1, false, true, false, Set.of());
     }
 
-    private static MachineRecipe energyRecipe(String path) {
-        return MachineRecipe.fromCanonical(MMCR.id(path), MMCR.id("test_cube"), 20,
-                List.of(new EnergyRequirement(15)), List.of(), List.of(), 0, 1, false, false, false,
-                Set.of());
-    }
 }

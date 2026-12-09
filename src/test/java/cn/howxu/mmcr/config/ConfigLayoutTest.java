@@ -1,6 +1,5 @@
 package cn.howxu.mmcr.config;
 
-import net.neoforged.neoforge.common.ModConfigSpec.RestartType;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -17,10 +16,5 @@ class ConfigLayoutTest {
         assertThat(ServerConfig.MACHINE_WORK_MODE.getPath()).isEqualTo(List.of("machine", "work_mode"));
         assertThat(ServerConfig.BUILD_BLOCKS_PER_TICK.getPath()).isEqualTo(List.of("build", "blocks_per_tick"));
         assertThat(ServerConfig.MAX_REQUESTS_PER_TICK.getPath()).isEqualTo(List.of("network", "max_requests_per_tick"));
-    }
-
-    @Test
-    void machine_work_mode_requires_a_world_restart() {
-        assertThat(ServerConfig.MACHINE_WORK_MODE.getSpec().restartType()).isEqualTo(RestartType.WORLD);
     }
 }

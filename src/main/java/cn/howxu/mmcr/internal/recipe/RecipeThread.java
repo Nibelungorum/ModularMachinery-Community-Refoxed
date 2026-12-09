@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.recipe;
 
 import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.RecipeSearchResult;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
@@ -29,7 +30,8 @@ public abstract class RecipeThread {
     private @Nullable Start pending;
 
     private record Start(MachineRecipe recipe, ControllerRuntimeSnapshot snapshot, long catalog,
-                         long lifecycle, StructureClaimRegistry.ResourceDomain domain) { }
+                         long lifecycle, StructureClaimRegistry.ResourceDomain domain, long isolation,
+                         InputRoutingFacet routing) { }
 
     protected RecipeThread(MachineControllerBlockEntity controller) {
         this(controller, new CraftingRuntime(controller, controller.componentRuntime()));
@@ -50,7 +52,8 @@ public abstract class RecipeThread {
     public void submit(MachineRecipe next, long maximum, @Nullable InputScope scope, Consumer<Boolean> completion) {
         if (!isIdle() || !isStartCandidateEligible(next)) { completion.accept(false); return; }
         var start = new Start(next, controller.executionRuntimeSnapshot(), currentCatalogVersion(),
-                controller.lifecycleEpoch(), controller.resourceDomain());
+                controller.lifecycleEpoch(), controller.resourceDomain(), controller.componentRuntime().inputIsolationChangeVersion(),
+                controller.componentRuntime().inputRouting());
         pending = start;
         controller.recipeRuntime().updateSlot(runtime, next.id());
         try {
@@ -85,8 +88,15 @@ public abstract class RecipeThread {
                 && snapshot.structure().version() == expected.structure().version()
                 && snapshot.capabilityVersion() == expected.capabilityVersion()
                 && snapshot.modifierVersion() == expected.modifierVersion()
-                && snapshot.stateVersion() == expected.stateVersion()
+                && (snapshot.stateVersion() == expected.stateVersion() || restoredInputRouting(start, snapshot))
                 && snapshot.upgradeContentRevision() == expected.upgradeContentRevision();
+    }
+
+    private boolean restoredInputRouting(Start start, ControllerRuntimeSnapshot current) {
+        var components = controller.componentRuntime();
+        var routing = components.inputRouting();
+        return current.stateVersion() - start.snapshot().stateVersion() == components.inputIsolationChangeVersion() - start.isolation()
+                && routing.inputPorts().equals(start.routing().inputPorts()) && routing.sources().equals(start.routing().sources());
     }
 
     protected boolean isStartCandidateEligible(MachineRecipe recipe) {
@@ -106,6 +116,7 @@ public abstract class RecipeThread {
     public void cancelAsyncState() {
         if (pending == null) return;
         pending = null;
+        runtime.cancelUnpaidCandidate();
         controller.recipeRuntime().updateSlot(runtime, runtime.active() ? runtime.recipe().id() : null);
     }
 

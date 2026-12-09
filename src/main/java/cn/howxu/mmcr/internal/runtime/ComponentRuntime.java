@@ -616,8 +616,10 @@ public final class ComponentRuntime {
             }
         }
         Set<Object> changedStorage = Collections.newSetFromMap(new IdentityHashMap<>(indices.size() * 4));
+        Set<MachineCapability> seeds = Collections.newSetFromMap(new IdentityHashMap<>());
         for (int index = 0; index < indices.size(); index++) {
             MachineCapability capability = capabilityPresentationSegments.get(indices.get(index)).capability;
+            if (!seeds.add(capability)) continue;
             List<Integer> aliases = capabilityAliasIndices.get(capability);
             for (int alias = 0; alias < aliases.size(); alias++) {
                 CapabilityPresentationSegment segment = capabilityPresentationSegments.get(aliases.get(alias));
@@ -650,9 +652,8 @@ public final class ComponentRuntime {
                     resolved = true;
                     ValueFacet<?> valueFacet = capability.facet(ValueFacet.class).orElse(null);
                     CapabilityStorage currentStorage = valueFacet == null ? null : valueFacet.storage();
-                    Object currentResourceStorage = presentationStorage(capability);
                     currentMatches = matchesStorage(currentStorage, first, second, third, fourth, others)
-                            || matchesStorage(currentResourceStorage, first, second, third, fourth, others);
+                            || matchesStorage(presentationStorage(capability), first, second, third, fourth, others);
                 }
                 if (currentMatches) segment.dirty = true;
             }

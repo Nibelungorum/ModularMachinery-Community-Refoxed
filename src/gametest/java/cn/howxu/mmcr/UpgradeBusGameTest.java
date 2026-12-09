@@ -1,7 +1,5 @@
 package cn.howxu.mmcr;
 
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.MachineRegistry;
@@ -68,8 +66,6 @@ public class UpgradeBusGameTest {
     }
 
     public void optionalBusesPreserveActiveRecipe(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
         ResourceLocation machineId = MMCR.id("upgrade_bus_test");
         ResourceLocation modifierId = MMCR.id("upgrade_bus_test_modifier");
         BlockPos controllerPos = new BlockPos(2, 1, 2);

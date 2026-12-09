@@ -5,7 +5,6 @@ import cn.howxu.mmcr.internal.async.AsyncContinuation;
 import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
-import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.api.controller.ui.UiProtocolRegistration;
 import cn.howxu.mmcr.internal.api.facade.ui.UiProtocolAdapters;
@@ -212,29 +211,28 @@ class ModEventRegistrationTest {
     }
 
     @Test
-    void production_pre_listener_uses_tick_rate_manager_and_advances_frozen_rounds() {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        RuntimeTestFixtures.formStructure(controller, new DynamicMachine(MMCR.id("test_cube"), "pre listener",
-                new BlockArray(Map.of())));
-        ServerLevel level = (ServerLevel) controller.getLevel();
+    void production_pre_listener_arms_due_structure_work_only_on_a_running_tick() {
+        var controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
+        var level = RuntimeTestFixtures.attachStructureLevel(controller, new DynamicMachine(MMCR.id("test_cube"),
+                "pre listener", new BlockArray(Map.of())), 1);
         try {
             RecordingBus gameBus = new RecordingBus();
             ModEventRegistration.registerListeners(new RecordingBus(), gameBus, ModEventRegistration.EventHandlers.production());
-            SharedIoCoordinator coordinator = SharedIoCoordinator.get(level);
-            gameBus.fire(LevelTickEvent.Pre.class, new LevelTickEvent.Pre(() -> true, level));
-            long first = coordinator.executionRoundId();
-            coordinator.markControllerEligible(controller.getBlockPos(), level.getGameTime());
-            var permit = coordinator.controllerPermit(controller.getBlockPos());
-            assertThat(permit.eligible(first, level.getGameTime(), true)).isTrue();
-
+            controller.onLoad();
             level.tickRateManager().setFrozen(true);
             level.tickRateManager().tick();
             gameBus.fire(LevelTickEvent.Pre.class, new LevelTickEvent.Pre(() -> true, level));
-            long frozen = coordinator.executionRoundId();
-            coordinator.markControllerEligible(controller.getBlockPos(), level.getGameTime());
-
-            assertThat(frozen).isGreaterThan(first);
-            assertThat(permit.eligible(frozen, level.getGameTime(), true)).isFalse();
+            gameBus.fire(LevelTickEvent.Post.class, new LevelTickEvent.Post(() -> true, level));
+            assertThat(controller.currentStructureSnapshot().formed()).isFalse();
+            level.tickRateManager().setFrozen(false);
+            level.tickRateManager().tick();
+            // A second Post isn't a running Pre, even though the rate manager has since thawed.
+            gameBus.fire(LevelTickEvent.Post.class, new LevelTickEvent.Post(() -> true, level));
+            assertThat(controller.currentStructureSnapshot().formed()).isFalse();
+            gameBus.fire(LevelTickEvent.Pre.class, new LevelTickEvent.Pre(() -> true, level));
+            RuntimeTestFixtures.advanceGameTime(level);
+            gameBus.fire(LevelTickEvent.Post.class, new LevelTickEvent.Post(() -> true, level));
+            assertThat(controller.currentStructureSnapshot().formed()).isTrue();
         } finally {
             ModEventRegistration.EventHandlers.production().levelUnload().accept(new LevelEvent.Unload(level));
         }

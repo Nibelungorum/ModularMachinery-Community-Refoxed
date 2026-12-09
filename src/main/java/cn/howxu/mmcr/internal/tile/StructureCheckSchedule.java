@@ -1,8 +1,13 @@
 package cn.howxu.mmcr.internal.tile;
 
+import cn.howxu.mmcr.MMCR;
+import net.minecraft.CrashReport;
+import net.minecraft.ReportType;
+import net.minecraft.ReportedException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.neoforged.neoforge.common.NeoForgeConfig;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
@@ -56,13 +61,28 @@ public final class StructureCheckSchedule {
         schedule.dispatchingTick = now;
         try {
             for (BlockPos pos; (pos = schedule.pollDue(now)) != null;) {
-                LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
-                if (chunk != null && chunk.getBlockEntity(pos) instanceof MachineControllerBlockEntity controller) {
-                    controller.tickStructure(level, pos);
-                }
+                checkLoadedController(level, pos);
             }
         } finally {
             schedule.dispatchingTick = Long.MIN_VALUE;
+        }
+    }
+
+    /** Structure work runs outside the vanilla BE ticker; retain its per-owner crash policy. */
+    static void checkLoadedController(ServerLevel level, BlockPos pos) {
+        LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null || !(chunk.getBlockEntity(pos) instanceof MachineControllerBlockEntity controller)) return;
+        try {
+            controller.tickStructure(level, pos);
+        } catch (Throwable error) {
+            var report = CrashReport.forThrowable(error, "Ticking block entity");
+            controller.fillCrashReportCategory(report.addCategory("Block entity being ticked"));
+            if (!NeoForgeConfig.SERVER.removeErroringBlockEntities.get()) throw new ReportedException(report);
+            MMCR.LOG.error("{}", report.getFriendlyReport(ReportType.CRASH));
+            if (chunk.getBlockEntity(pos) == controller) {
+                controller.setRemoved();
+                chunk.removeBlockEntity(pos);
+            }
         }
     }
 

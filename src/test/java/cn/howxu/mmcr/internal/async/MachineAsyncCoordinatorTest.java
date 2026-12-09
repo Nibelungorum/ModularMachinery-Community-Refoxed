@@ -1,15 +1,23 @@
 package cn.howxu.mmcr.internal.async;
 
+import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.machine.StructureMatcher;
+import cn.howxu.mmcr.api.recipe.InputScope;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
-import cn.howxu.mmcr.internal.runtime.AsyncCraftingExecution;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.internal.runtime.RecipeExecutionState;
 import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Acknowledgement;
 import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Receipt;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.ExecutionIdentity;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
-import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
+import cn.howxu.mmcr.test.ConfigTestSupport;
+import cn.howxu.mmcr.test.RuntimeTestFixtures;
+import cn.howxu.mmcr.test.ServerThreadTestScope;
+import cn.howxu.mmcr.test.TestBootstrap;
+import net.minecraft.server.level.ServerLevel;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import org.junit.jupiter.api.Test;
@@ -20,7 +28,6 @@ import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -634,17 +641,6 @@ class MachineAsyncCoordinatorTest {
     }
 
     @Test
-    void continuation_receives_the_work_mode_from_its_task_key() {
-        MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
-        var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 40L, MachineWorkMode.SEMI_SYNC);
-
-        assertThat(coordinator.submit(key, context -> {
-            assertThat(context.workMode()).isEqualTo(MachineWorkMode.SEMI_SYNC);
-            return AsyncContinuation.Yield.complete();
-        })).isTrue();
-    }
-
-    @Test
     void yielded_main_step_runs_on_the_pump_thread_and_resumes_the_worker_continuation() {
         List<String> phases = new CopyOnWriteArrayList<>();
         MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
@@ -705,21 +701,6 @@ class MachineAsyncCoordinatorTest {
         coordinator.completeTick();
 
         assertThat(phases).containsExactly("worker-before", "main", "worker-after");
-    }
-
-    @Test
-    void resumed_continuation_receives_the_work_mode_from_its_task_key() {
-        MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
-        var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 40L, MachineWorkMode.SEMI_SYNC);
-
-        coordinator.submit(key, ignored -> AsyncContinuation.Yield.mainThread(MainThreadStep.Result::success,
-                result -> context -> {
-                    assertThat(context.workMode()).isEqualTo(MachineWorkMode.SEMI_SYNC);
-                    return AsyncContinuation.Yield.complete();
-                }));
-
-        coordinator.pumpMainThreadSteps();
-        coordinator.completeTick();
     }
 
     @Test
@@ -794,8 +775,8 @@ class MachineAsyncCoordinatorTest {
     @Test
     void separate_lanes_of_one_controller_can_wait_for_their_own_shared_io_grants() {
         MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
-        var base = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 40L, MachineWorkMode.ASYNC, "base");
-        var factory = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 40L, MachineWorkMode.ASYNC, "factory-0");
+        var base = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 40L, "base");
+        var factory = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 40L, "factory-0");
 
         assertThat(coordinator.submit(base, ignored -> AsyncContinuation.Yield.complete())).isTrue();
         assertThat(coordinator.submit(factory, ignored -> AsyncContinuation.Yield.complete())).isTrue();
@@ -876,8 +857,8 @@ class MachineAsyncCoordinatorTest {
     @Test
     void cancelling_one_lane_keeps_other_lanes_of_the_same_controller_running() {
         MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
-        var cancelledKey = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L, MachineWorkMode.ASYNC, "base");
-        var activeKey = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L, MachineWorkMode.ASYNC, "factory-0");
+        var cancelledKey = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L, "base");
+        var activeKey = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L, "factory-0");
         List<String> committedLanes = new CopyOnWriteArrayList<>();
         coordinator.submit(cancelledKey, ignored -> AsyncContinuation.Yield.mainThread(
                 new MainThreadStep.TestStep(() -> committedLanes.add("base")),
@@ -895,7 +876,7 @@ class MachineAsyncCoordinatorTest {
     @Test
     void structure_scan_result_is_delivered_to_its_main_thread_owner() {
         MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
-        var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L, MachineWorkMode.ASYNC, "structure-scan");
+        var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L, "structure-scan");
         Object pattern = new Object();
         Object candidate = new Object();
         var identity = new StructureMatcher.ScanIdentity(4L, Direction.SOUTH, Direction.NORTH, 2,
@@ -1130,35 +1111,37 @@ class MachineAsyncCoordinatorTest {
     }
 
     @Test
-    void tick_fence_resolves_intents_yielded_after_an_earlier_main_step() {
-        MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
-        SharedIoCoordinator sharedIo = new SharedIoCoordinator();
-        StructureClaimRegistry.ResourceDomain domain = new StructureClaimRegistry.ResourceDomain(1L, 1L, Set.of(BlockPos.ZERO));
-        var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L);
-        AtomicInteger committed = new AtomicInteger();
-
-        coordinator.submit(key, ignored -> AsyncContinuation.Yield.mainThread(new MainThreadStep.TestStep(() -> { }),
-                result -> context -> AsyncContinuation.Yield.mainThread(new MainThreadStep.IntentCommit("base", 1L,
-                                new cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner.PlanResult(List.of(), List.of())),
-                        ignoredAgain -> finalContext -> AsyncContinuation.Yield.complete())), (taskKey, step) -> {
-            if (step instanceof MainThreadStep.IntentCommit) {
-                sharedIo.enqueue(new SharedIoCoordinator.TickRequest(domain,
-                        new SharedIoCoordinator.LaneKey(BlockPos.ZERO, "base"), 1L, 0L,
-                        () -> {
-                            committed.incrementAndGet();
-                            coordinator.resume(taskKey);
-                            return true;
-                        }, () -> true, () -> 1L, () -> 0L));
-                return MainThreadStep.Result.pending();
-            }
-            return step.execute();
-        });
-
-        coordinator.completeTick(() -> sharedIo.resolve(domain));
-        coordinator.completeTick(() -> sharedIo.resolve(domain));
-        coordinator.completeTick(() -> sharedIo.resolve(domain));
-
-        assertThat(committed).hasValue(1);
+    void tick_fence_resolves_intents_yielded_after_an_earlier_main_step() throws Exception {
+        TestBootstrap.bootstrap();
+        TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
+        try (var ignored = ServerThreadTestScope.open()) {
+            var hatch = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+            var owner = RuntimeTestFixtures.formedController(new DynamicMachine(MMCR.id("fence_payer"), "payer",
+                    RuntimeTestFixtures.portPattern(hatch)), hatch);
+            var level = (ServerLevel) owner.getLevel();
+            try {
+                RuntimeTestFixtures.formNeighbor(owner, MMCR.id("fence_neighbor"), BlockPos.ZERO.east(2), hatch);
+                hatch.energyStorage().setAmount(21);
+                var phases = new ArrayList<String>();
+                var coordinator = MachineAsyncCoordinator.forTesting(Runnable::run);
+                var key = new MachineAsyncCoordinator.TaskKey(owner.getBlockPos(), 7L);
+                var debit = owner.componentRuntime().recipeInputPorts().bind(owner, new EnergyRequirement(7), 0, 1, InputScope.legacy());
+                coordinator.submit(key, context -> AsyncContinuation.Yield.mainThread(new MainThreadStep.TestStep(() -> phases.add("first")),
+                        result -> next -> AsyncContinuation.Yield.mainThread(new MainThreadStep.Deferred(MainThreadStep.Kind.GENERIC,
+                                () -> debit.submit(() -> true, () -> phases.add("write"), receipt -> {
+                                    phases.add("paid:" + receipt.success());
+                                    coordinator.resume(key);
+                                })), paid -> last -> {
+                            phases.add("resumed");
+                            return AsyncContinuation.Yield.complete();
+                        })));
+                var shared = SharedIoCoordinator.get(level);
+                for (int drain = 0; drain < 3; drain++) coordinator.completeTick(() -> shared.settle(level));
+                assertThat(phases).containsExactly("first", "write", "paid:true", "resumed");
+                assertThat(hatch.energyStorage().getAmountAsLong()).isEqualTo(14);
+            } finally { LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level)); }
+        }
     }
 
     @Test
@@ -1369,58 +1352,54 @@ class MachineAsyncCoordinatorTest {
     }
 
     @Test
-    void safe_start_and_finish_stages_share_a_fence_but_each_consume_budget() {
-        for (MainThreadStep.Kind kind : List.of(MainThreadStep.Kind.BEFORE_START, MainThreadStep.Kind.BEFORE_FINISH)) {
-            ManualExecutor executor = new ManualExecutor();
-            MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(executor, 3, false);
-            List<Class<?>> stages = new ArrayList<>();
-            var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L);
-            coordinator.submit(key, kind == MainThreadStep.Kind.BEFORE_START
-                    ? AsyncCraftingExecution.start("base", 1L) : AsyncCraftingExecution.finish("base", 1L),
-                    (taskKey, step) -> {
-                        stages.add(step.getClass());
-                        return step.execute();
-                    });
-            executor.runNext();
-            coordinator.beginLevelTick(7L);
-
-            coordinator.completeTick();
-
-            assertThat(stages).containsExactly(MainThreadStep.Lifecycle.class, MainThreadStep.ScreenTextFlush.class,
-                    MainThreadStep.SharedIoRequest.class);
-            assertThat(executor.pendingTaskCount()).isZero();
-            AtomicBoolean peer = new AtomicBoolean();
-            coordinator.submitMainThread(new MachineAsyncCoordinator.TaskKey(new BlockPos(1, 0, 0), 7L),
-                    new MainThreadStep.TestStep(() -> peer.set(true)), null, MachineAsyncCoordinator.TaskHooks.defaults());
-            coordinator.beginLevelTick(7L);
-            coordinator.completeTick();
-            assertThat(peer).isFalse();
-            coordinator.beginLevelTick(8L);
-            coordinator.completeTick();
-            assertThat(peer).isTrue();
-        }
+    void safe_continuation_steps_share_a_fence_but_each_consumes_budget() {
+        ManualExecutor executor = new ManualExecutor();
+        var coordinator = MachineAsyncCoordinator.forTesting(executor, 3, false);
+        List<Integer> stages = new ArrayList<>();
+        coordinator.submit(new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L), threeSafeSteps(stages));
+        executor.runNext();
+        coordinator.beginLevelTick(7L);
+        coordinator.completeTick();
+        assertThat(stages).containsExactly(1, 2, 3);
+        assertThat(executor.pendingTaskCount()).isZero();
+        AtomicBoolean peer = new AtomicBoolean();
+        coordinator.submitMainThread(new MachineAsyncCoordinator.TaskKey(new BlockPos(1, 0, 0), 7L),
+                new MainThreadStep.TestStep(() -> peer.set(true)), null, MachineAsyncCoordinator.TaskHooks.defaults());
+        coordinator.beginLevelTick(7L);
+        coordinator.completeTick();
+        assertThat(peer).isFalse();
+        coordinator.beginLevelTick(8L);
+        coordinator.completeTick();
+        assertThat(peer).isTrue();
     }
 
     @Test
     void safe_stages_wait_when_budget_is_exhausted_without_an_extra_worker_hop() {
         ManualExecutor executor = new ManualExecutor();
-        MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(executor, 2, false);
-        List<Class<?>> stages = new ArrayList<>();
-        coordinator.submit(new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L),
-                AsyncCraftingExecution.finish("base", 1L), (key, step) -> {
-                    stages.add(step.getClass());
-                    return step.execute();
-                });
+        var coordinator = MachineAsyncCoordinator.forTesting(executor, 2, false);
+        List<Integer> stages = new ArrayList<>();
+        coordinator.submit(new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L), threeSafeSteps(stages));
         executor.runNext();
         coordinator.beginLevelTick(7L);
         coordinator.completeTick();
         coordinator.completeTick();
-        assertThat(stages).containsExactly(MainThreadStep.Lifecycle.class, MainThreadStep.ScreenTextFlush.class);
+        assertThat(stages).containsExactly(1, 2);
         assertThat(executor.pendingTaskCount()).isZero();
         coordinator.beginLevelTick(8L);
         coordinator.completeTick();
-        assertThat(stages).containsExactly(MainThreadStep.Lifecycle.class, MainThreadStep.ScreenTextFlush.class,
-                MainThreadStep.SharedIoRequest.class);
+        assertThat(stages).containsExactly(1, 2, 3);
+    }
+
+    private static AsyncContinuation threeSafeSteps(List<Integer> stages) {
+        return new AsyncContinuation() {
+            private int next = 1;
+            @Override public boolean canAdvanceOnMainThread() { return true; }
+            @Override public Yield advance(AsyncExecutionContext context) {
+                if (next > 3) return Yield.complete();
+                int current = next++;
+                return Yield.mainThread(new MainThreadStep.TestStep(() -> stages.add(current)), result -> this);
+            }
+        };
     }
 
     @Test
@@ -1612,13 +1591,12 @@ class MachineAsyncCoordinatorTest {
     @Test
     void cancellation_by_the_resume_factory_prevents_even_pure_forwarded_advancement() {
         MachineAsyncCoordinator coordinator = MachineAsyncCoordinator.forTesting(Runnable::run, 4);
-        var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L, MachineWorkMode.SEMI_SYNC);
+        var key = new MachineAsyncCoordinator.TaskKey(BlockPos.ZERO, 7L);
         AtomicInteger advances = new AtomicInteger();
         List<MachineAsyncCoordinator.TaskOutcome> outcomes = new ArrayList<>();
         AsyncContinuation safe = new AsyncContinuation() {
             @Override public boolean canAdvanceOnMainThread() { return true; }
             @Override public Yield advance(AsyncExecutionContext context) {
-                assertThat(context.workMode()).isEqualTo(MachineWorkMode.SEMI_SYNC);
                 advances.incrementAndGet();
                 return Yield.complete();
             }

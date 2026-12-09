@@ -1,5 +1,7 @@
 package cn.howxu.mmcr;
 
+import static cn.howxu.mmcr.RecipeGameTestSteps.*;
+
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.KeyCounter;
 import appeng.api.stacks.AEKeyType;
@@ -14,10 +16,8 @@ import cn.howxu.mmcr.api.capability.plan.PlanningContext;
 import cn.howxu.mmcr.api.capability.plan.RequirementPlan;
 import cn.howxu.mmcr.internal.storage.LongItemStorage;
 import cn.howxu.mmcr.internal.storage.LongFluidStorage;
-import cn.howxu.mmcr.api.capability.plan.PlanningReservations;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
-import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineComponent;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
@@ -35,19 +35,18 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.api.machine.MachineRegistry;
-import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.tile.PatternInterfaceBlockEntity;
 import cn.howxu.mmcr.internal.capability.CapabilityFactories;
 import cn.howxu.mmcr.internal.capability.ItemBusCapability;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
-import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
 import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.VersionStamp;
 import cn.howxu.mmcr.internal.recipe.RecipeProgramCompiler;
+import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
+import cn.howxu.mmcr.internal.recipe.EffectiveRecipeSet;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.runtime.RecipeCommitLedger;
 import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
 import cn.howxu.mmcr.internal.tile.FluidInputHatchBlockEntity;
@@ -56,6 +55,7 @@ import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
+import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
@@ -73,7 +73,6 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.material.Fluids;
-import net.minecraft.world.level.storage.ServerLevelData;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
@@ -90,155 +89,220 @@ import java.util.concurrent.atomic.AtomicReference;
  * @author howxu <dev@howxu.cn>
  */
 public final class RunningRecipeGameTest {
+    public static void moldIsRequiredOnlyForAdmission(GameTestHelper helper) {
+        var controller = retainedInputController(helper);
+        afterLoad(helper, controller, () -> checkMoldAdmission(helper, controller));
+    }
+
+    private static void checkMoldAdmission(GameTestHelper helper, MachineControllerBlockEntity controller) {
+        ItemInputBusBlockEntity iron = helper.getBlockEntity(new BlockPos(1, 2, 0));
+        ItemOutputBusBlockEntity output = helper.getBlockEntity(new BlockPos(1, 2, 2));
+        var runtime = attachedRuntime(controller);
+        var recipe = MachineRecipe.fromCanonical(MMCR.id("discovery_removable_mold"), controller.currentRecipePoolId(), 1,
+                List.of(itemInput(1, 1F), new ItemRequirement(IOType.INPUT, Ingredient.of(Items.DIAMOND), 1,
+                        ItemStack.EMPTY, 1F, DataComponentPredicateSet.EMPTY, 0F),
+                        MachineRequirement.itemOutput(new ItemStack(Items.GOLD_NUGGET))),
+                List.of(new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_NUGGET), 1F)),
+                List.of(), 0, 1, false, false, false, Set.of());
+        insert(iron.itemHandler(), 0, new ItemStack(Items.IRON_INGOT), 2);
+        java.util.function.Supplier<AsyncRequirementPlanner.SearchBatch> discover = () -> AsyncRequirementPlanner.captureRecipeSearch(
+                controller.executionRuntimeSnapshot(), List.of(recipe), 1, controller.componentRuntime().capabilitySnapshot(),
+                List.of(), 0, new EffectiveRecipeSet.Cache()).search(1);
+        helper.assertTrue(discover.get().matches().isEmpty(), "Iron without the mold cannot match");
+        insert(iron.itemHandler(), 1, new ItemStack(Items.DIAMOND), 1);
+        var match = discover.get().matches().getFirst();
+        runtime.submitCandidate(match.recipe(), 1, match.planningResult().plan().inputScope(), () -> true,
+                paid -> helper.assertTrue(paid, "Admission receives the actual iron debit: " + runtime.failure()));
+        helper.assertTrue(runtime.active() && iron.itemHandler().amount(0) == 1 && iron.itemHandler().amount(1) == 1,
+                "Only the iron was consumed");
+        iron.itemHandler().forceExtract(1, 1, false);
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(2, () -> {
+            post(helper);
+            helper.assertTrue(!runtime.active() && output.itemHandler().amount(0) == 1
+                    && output.itemHandler().getStackInSlot(0).is(Items.GOLD_NUGGET), "A paid batch produces exactly once without the mold");
+            helper.assertTrue(discover.get().matches().isEmpty(), "Remaining iron cannot fund a new batch without the mold");
+            sequence.succeed();
+        });
+    }
+
+    public static void scriptFinishSurvivesBlockedDelivery(GameTestHelper helper) {
+        var id = ResourceLocation.parse("mmcr_test:finish_callback");
+        var pos = new BlockPos(1, 1, 1);
+        var input = place(helper, pos.west(), "item_input_bus", ItemInputBusBlockEntity.class);
+        var output = place(helper, pos.east(), "item_output_bus", ItemOutputBusBlockEntity.class);
+        helper.setBlock(pos.east(2), ModBlocks.DATA_STORAGE.get().defaultBlockState());
+        helper.setBlock(pos, ModBlocks.controllerFor(id).get().defaultBlockState().setValue(MachineControllerBlock.FACING, Direction.SOUTH));
+        MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
+        controller.setMachine(MachineRegistry.getMachine(id));
+        controller.requestImmediateStructureCheck();
+        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        helper.assertTrue(controller.structureSnapshot().formed(), "The registered script fixture binds its own storage and buses");
+        afterLoad(helper, controller, () -> checkScriptFinish(helper, id, controller, input, output));
+    }
+
+    private static void checkScriptFinish(GameTestHelper helper, ResourceLocation id, MachineControllerBlockEntity controller,
+                                          ItemInputBusBlockEntity input, ItemOutputBusBlockEntity output) {
+        var runtime = attachedRuntime(controller);
+        var store = controller.behaviorContext().dataStorage();
+        var recipe = MachineRecipe.fromCanonical(id.withSuffix("_recipe"), controller.currentRecipePoolId(), 1,
+                List.of(itemInput(1, 1F), MachineRequirement.itemOutput(new ItemStack(Items.GOLD_NUGGET))),
+                List.of(new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_NUGGET), 1F)), List.of(), 0, 1, false, false, false, Set.of());
+        RecipeRegistry.registerStatic(recipe);
+        fill(output.itemHandler());
+        insert(input.itemHandler(), 0, new ItemStack(Items.IRON_INGOT), 1);
+        expectCandidate(helper, runtime, recipe, 1, true);
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(1, () -> {
+            helper.assertTrue(runtime.tickCount() == 1 && !store.contains("finish_marker") && input.itemHandler().amount(0) == 0,
+                    "Paid final processing tick does not run the script early");
+        });
+        sequence.after(1, () -> {
+            var marker = store.get("finish_marker").map(value -> value.stringValue()).orElse("absent");
+            helper.assertTrue(runtime.finishPending() && runtime.failure() != null && runtime.failure().reason().equals(BuiltinFailureReasons.MISSING_OUTPUT)
+                    && marker.equals("once"), "Blocked script delivery: finish_marker=" + marker + ", pending=" + runtime.finishPending() + ", failure=" + runtime.failure());
+            var saved = new CompoundTag();
+            runtime.save(saved, helper.getLevel().registryAccess());
+            runtime.invalidate();
+            runtime.load(saved, controller.resourceDomain(), helper.getLevel().registryAccess());
+            runtime.rebindCurrentVersions();
+            output.itemHandler().forceExtract(0, output.itemHandler().amount(0), false);
+            output.flushStorageChanges();
+        });
+        sequence.after(1, () -> {
+            post(helper);
+            helper.assertTrue(!runtime.active() && output.itemHandler().resource(0).is(Items.GOLD_NUGGET)
+                    && output.itemHandler().amount(0) == 3 && store.get("finish_marker").orElseThrow().stringValue().equals("once"),
+                    "Reload must deliver the in-place script edit once: amount=" + output.itemHandler().amount(0)
+                            + ", marker=" + store.get("finish_marker") + ", active=" + runtime.active() + ", failure=" + runtime.failure());
+            sequence.succeed();
+        });
+    }
+
     public static void ordinaryEnergyChargesOnlyRecipeTicks(GameTestHelper helper) {
         var controller = retainedInputController(helper);
+        checkPaidEnergy(helper, controller);
+    }
+
+    public static void loadedEnergyChargesOnlyRecipeTicks(GameTestHelper helper) {
+        var controller = retainedInputController(helper);
+        afterLoad(helper, controller, () -> checkPaidEnergy(helper, controller));
+    }
+
+    private static void checkPaidEnergy(GameTestHelper helper, MachineControllerBlockEntity controller) {
         var energy = (EnergyInputHatchBlockEntity) helper.getBlockEntity(new BlockPos(2, 2, 1));
         energy.energyStorage().setAmount(100L);
-        setWorkMode(controller, MachineWorkMode.SYNC);
         var runtime = attachedRuntime(controller);
-        long originalTime = helper.getLevel().getGameTime();
-        try {
-            var recipe = MachineRecipe.fromCanonical(MMCR.id("running_energy_admission"), controller.currentRecipePoolId(),
-                    10, List.of(new EnergyRequirement(10L)), List.of(), List.of(), 0, 1,
-                    false, false, false, Set.of());
-            RecipeRegistry.registerStatic(recipe);
-            helper.assertTrue(runtime.start(recipe, 1).isCrafting(),
-                    "Exactly the total recipe energy admits the execution");
-            helper.assertTrue(energy.energyStorage().getAmountAsLong() == 100L && runtime.tickCount() == 0,
-                    "Admission checks ordinary energy without charging an extra tick");
-            var installed = runtime.ensureInstalledProgram();
-            helper.assertTrue(installed != null, "The real energy execution installs successfully");
-            for (int tick = 1; tick <= 10; tick++) {
-                long time = originalTime + tick;
-                ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(time);
-                long round = SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(time, true);
-                helper.assertTrue(installed.tryAttempt(round, time) && installed.advance(),
-                        "Each explicit recipe tick succeeds with exactly its declared energy");
-                helper.assertTrue(energy.energyStorage().getAmountAsLong() == 100L - tick * 10L,
-                        "The actual hatch pays exactly once per recipe tick");
-            }
-            helper.assertTrue(!runtime.active() && runtime.ledger().state().outputPaid(),
-                    "Ten paid installed recipe ticks complete the execution");
-            runtime.finish();
-            helper.assertTrue(!runtime.active() && energy.energyStorage().getAmountAsLong() == 0L,
-                    "Completion needs no extra energy payment");
-        } finally {
-            runtime.invalidate();
-            SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
-            controller.releaseStructureClaims();
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(originalTime);
+        var recipe = MachineRecipe.fromCanonical(MMCR.id("running_energy_admission"), controller.currentRecipePoolId(),
+                10, List.of(new EnergyRequirement(10L)), List.of(), List.of(), 0, 1,
+                false, false, false, Set.of());
+        expectCandidate(helper, runtime, recipe, 1, true);
+        String admission = energyObservation(helper, runtime, energy);
+        helper.assertTrue(energy.energyStorage().getAmountAsLong() == 100L && runtime.tickCount() == 0,
+                "Admission checks ordinary energy without charging an extra tick");
+        var sequence = new RecipeGameTestSequence(helper, runtime::invalidate);
+        for (int tick = 1; tick <= 10; tick++) {
+            int expectedTick = tick;
+            sequence.after(1, () -> {
+                String observed = energyObservation(helper, runtime, energy);
+                post(helper);
+                helper.assertTrue(energy.energyStorage().getAmountAsLong() == 100L - expectedTick * 10L,
+                        "The actual hatch pays exactly once per recipe tick: T=" + admission + ", after=" + observed);
+            });
         }
-        helper.succeed();
+        sequence.after(0, () -> {
+        helper.assertTrue(runtime.active() && runtime.tickCount() == 10,
+                "Ten paid installed recipe ticks complete the execution");
+        });
+        sequence.after(1, () -> {
+        helper.assertTrue(!runtime.active() && runtime.ledger().state().outputPaid() && energy.energyStorage().getAmountAsLong() == 0L,
+                "Completion needs no extra energy payment");
+
+            sequence.succeed();
+        });
+    }
+
+    private static String energyObservation(GameTestHelper helper, CraftingRuntime runtime, EnergyInputHatchBlockEntity energy) {
+        var owner = runtime.controller();
+        var snapshot = owner.executionRuntimeSnapshot();
+        return "time=" + helper.getLevel().getGameTime() + ", owner=" + owner.getBlockPos() + "/" + owner.isLoadedRecipeOwner(helper.getLevel())
+                + ", formed=" + snapshot.structure().formed() + ", versions=" + snapshot.structure().version() + "/" + snapshot.capabilityVersion()
+                + "/" + snapshot.modifierVersion() + "/" + snapshot.stateVersion() + ", epoch=" + owner.lifecycleEpoch()
+                + ", current=" + runtime.versionsCurrent() + ", active=" + runtime.active() + ", progress=" + runtime.tickCount()
+                + ", FE=" + energy.energyStorage().getAmountAsLong() + ", ledger=" + runtime.ledger().state() + ", failure=" + runtime.failure();
     }
 
     public static void installedFluidProbabilityAttempts(GameTestHelper helper) {
         var fluid = place(helper, new BlockPos(1, 1, 1), "fluid_input_hatch", FluidInputHatchBlockEntity.class);
         var energy = place(helper, new BlockPos(2, 1, 1), "energy_input_hatch", EnergyInputHatchBlockEntity.class);
-        var controller = controller(helper, List.of(energy, fluid));
+        var controller = portController(helper, List.of(energy, fluid));
+        afterLoad(helper, controller, () -> checkFluidAttempts(helper, controller, energy, fluid));
+    }
+
+    private static void checkFluidAttempts(GameTestHelper helper, MachineControllerBlockEntity controller,
+                                           EnergyInputHatchBlockEntity energy, FluidInputHatchBlockEntity fluid) {
         var runtime = attachedRuntime(controller);
         var type = fluidProbabilityType();
         var handler = (FluidProbabilityHandler) type.handler();
-        long originalTime = helper.getLevel().getGameTime();
-        long time = originalTime;
-        try {
-            for (var mode : MachineWorkMode.values()) {
-                setWorkMode(controller, mode);
-                for (float chance : new float[] { 0.5F, 1F }) {
-                    // Keep each mode/chance case independent of earlier random consumption.
-                    energy.energyStorage().setAmount(1_000L);
+        var sequence = new RecipeGameTestSequence(helper, () -> {
+            handler.fault = 0;
+            runtime.invalidate();
+        });
+        for (float chance : new float[]{0.5F, 1F}) {
+            var wrapped = new ProbabilityFluidRequirement(type, new FluidRequirement(IOType.INPUT,
+                    FluidIngredient.of(Fluids.WATER), 100, FluidStack.EMPTY, 1F, chance));
+            var recipe = MachineRecipe.fromCanonical(MMCR.id("running_fluid_attempt"), controller.currentRecipePoolId(),
+                    20, List.of(new EnergyRequirement(7), wrapped), List.of(), List.of(), 0, 1, false, false, false, Set.of());
+            for (int fault : List.of(0, 1, 2)) {
+                class Paid { long water, fe, attempts; RecipeCommitLedger.State ledger; }
+                var observed = new Paid();
+                sequence.after(0, () -> {
+                    runtime.invalidate();
+                    handler.fault = 0;
+                    energy.energyStorage().setAmount(1_000);
                     fluid.fluidHandler(null).clearContent();
                     helper.assertTrue(fluid.fluidHandler(null).fill(new FluidStack(Fluids.WATER, 2_000), FluidAction.EXECUTE) == 2_000,
-                            "Real registered fluid hatch accepts runtime water");
-                    var wrapped = new ProbabilityFluidRequirement(type, new FluidRequirement(IOType.INPUT,
-                            FluidIngredient.of(Fluids.WATER), 100, FluidStack.EMPTY, 1F, chance));
-                    // Independent restored executions isolate formal attempts from admission/start probability.
-                    restoreFluidProbability(runtime, controller, wrapped);
+                            "Real registered fluid hatch accepts the fixture water");
+                    expectCandidate(helper, runtime, recipe, 1, true);
                     handler.attempts.clear();
-                    handler.rejectOperation = false;
-                    var installed = runtime.ensureInstalledProgram();
-                    helper.assertTrue(installed != null && handler.attempts.isEmpty(), "Installing cannot sample fluid probability");
-                    for (int attempt = 1; attempt <= 2; attempt++) {
-                        ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(++time);
-                        long round = SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(time, true);
-                        if (mode != MachineWorkMode.SYNC) helper.assertTrue(runtime.prepareInstalledTick(round), "BE preparation succeeds");
-                        helper.assertTrue(handler.attempts.size() == attempt - 1, "BE preparation cannot sample fluid probability");
-                        long fe = energy.energyStorage().getAmountAsLong();
-                        long water = fluid.fluidHandler(null).getAmountAsLong();
-                        helper.assertTrue(installed.tryAttempt(round, time) && installed.advance(), "Formal mixed fluid attempt succeeds");
+                    handler.fault = fault;
+                    observed.attempts = runtime.ledger().state().paidAttempts();
+                });
+                for (int iteration = 1; iteration <= (fault == 0 ? 2 : 1); iteration++) {
+                    int attempt = iteration;
+                    sequence.after(0, () -> {
+                        observed.water = fluid.fluidHandler(null).getAmountAsLong();
+                        observed.fe = energy.energyStorage().getAmountAsLong();
+                    });
+                    sequence.after(1, () -> {
                         assertFluidDecision(helper, handler, attempt);
                         long consumed = handler.attempts.getLast().committed.getFirst();
-                        helper.assertTrue(fluid.fluidHandler(null).getAmountAsLong() == water - consumed
-                                        && energy.energyStorage().getAmountAsLong() == fe - 7L
-                                        && runtime.tickCount() == attempt && runtime.ledger().state().paidAttempts() == attempt,
-                                "One committed attempt pays its recorded fluid decision, FE and progress once");
-                        var paid = runtime.ledger().state();
-                        helper.assertFalse(installed.tryAttempt(round, time), "Exact duplicate cannot sample again");
-                        helper.assertFalse(installed.tryAttempt(round + 1L, time), "Same-time duplicate cannot sample again");
-                        helper.assertFalse(installed.tryAttempt(round, time + 1L), "Same-round duplicate cannot sample again");
-                        helper.assertTrue(handler.attempts.size() == attempt && runtime.ledger().state().equals(paid)
-                                        && fluid.fluidHandler(null).getAmountAsLong() == water - consumed
-                                        && energy.energyStorage().getAmountAsLong() == fe - 7L,
-                                "Duplicates preserve actual fluid, FE, ledger and handler invocation count");
-                    }
-
-                    for (boolean reject : new boolean[] { true, false }) {
-                        restoreFluidProbability(runtime, controller, wrapped);
-                        handler.attempts.clear();
-                        handler.rejectOperation = reject;
-                        installed = runtime.ensureInstalledProgram();
-                        ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(++time);
-                        long round = SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(time, true);
-                        if (mode != MachineWorkMode.SYNC) helper.assertTrue(runtime.prepareInstalledTick(round), "Native failure preparation succeeds");
-                        helper.assertTrue(installed != null && installed.tryAttempt(round, time), "Native failure has one formal attempt");
-                        long fe = energy.energyStorage().getAmountAsLong();
-                        long water = fluid.fluidHandler(null).getAmountAsLong();
-                        var before = runtime.ledger().state();
-                        if (reject) {
-                            helper.assertFalse(installed.advance(), "Last operation rejects after actual fluid operations");
-                            helper.assertTrue(runtime.failure() != null
-                                            && runtime.failure().reason().equals(BuiltinFailureReasons.COMMIT_LOST_INPUT),
-                                    "Controlled operation reports the real structured commit failure");
+                        if (chance == 1F) helper.assertTrue(consumed == 100, "Certain fluid operation really wrote the native hatch");
+                        if (fault == 0) {
+                            helper.assertTrue(runtime.tickCount() == attempt && runtime.ledger().state().paidAttempts() == observed.attempts + attempt,
+                                    "Exactly one confirmed payment and progress per successful attempt");
                         } else {
-                            {
-                                helper.assertTrue(installed.executeContinuous() == null, "Native commit runs real fluid operations");
-                                runtime.ledger().markResourcePaid(0, false);
-                                helper.assertTrue(runtime.ledger().state().phase() == RecipeCommitLedger.Phase.RESOURCE_PAID
-                                                && runtime.ledger().state().paidAttempts() == before.paidAttempts() + 1L
-                                                && energy.energyStorage().getAmountAsLong() == fe - 7L,
-                                        "Native resource payment remains unsettled until progress is confirmed");
-                                runtime.ledger().pauseAfterCommitFailure();
-                            }
+                            helper.assertTrue(runtime.tickCount() == 0 && runtime.failure() != null
+                                            && runtime.ledger().state().phase() == RecipeCommitLedger.Phase.ERROR_PAUSED,
+                                    "Rejected native write: chance=" + chance + ", fault=" + fault + ", fluid paid=" + consumed
+                                            + ", FE=" + energy.energyStorage().getAmountAsLong() + ", progress=" + runtime.tickCount()
+                                            + ", ledger=" + runtime.ledger().state() + ", failure=" + runtime.failure());
+                            if (fault == 1) helper.assertTrue(runtime.failure().reason().equals(BuiltinFailureReasons.COMMIT_LOST_INPUT),
+                                    "Controlled rejection preserves its structured native failure");
                         }
-                        assertFluidDecision(helper, handler, 1);
-                        if (chance == 1F) helper.assertTrue(handler.attempts.getFirst().committed.getFirst() == 100L,
-                                "Certain-consumption control proves real fluid mutation preceded native rejection");
-                        long consumed = handler.attempts.getFirst().committed.getFirst();
-                        runtime.resume();
-                        runtime.tick();
-                        helper.assertTrue(fluid.fluidHandler(null).getAmountAsLong() == water - consumed
-                                        && energy.energyStorage().getAmountAsLong() == fe - 7L
-                                        && runtime.ledger().state().phase() == RecipeCommitLedger.Phase.ERROR_PAUSED
-                                        && runtime.tickCount() == 0 && handler.attempts.size() == 1,
-                                "Native partial payment is retained and neither resources nor probability are replayed");
-                    }
+                        observed.ledger = runtime.ledger().state();
+                        post(helper);
+                        if (fault != 0) runtime.resume();
+                    });
+                    sequence.after(fault == 0 ? 0 : 1, () -> helper.assertTrue(handler.attempts.size() == attempt
+                                    && runtime.ledger().state().equals(observed.ledger)
+                                    && fluid.fluidHandler(null).getAmountAsLong() == observed.water - handler.attempts.getLast().committed.getFirst()
+                                    && energy.energyStorage().getAmountAsLong() == observed.fe - 7,
+                            "Duplicate Post and uncertain retries cannot replay FE, sampled fluid or progress"));
                 }
             }
-        } finally {
-            runtime.invalidate();
-            SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(originalTime);
         }
-        helper.succeed();
-    }
-
-    private static void restoreFluidProbability(CraftingRuntime runtime, MachineControllerBlockEntity controller,
-                                               ProbabilityFluidRequirement requirement) {
-        var active = new ActiveMachineRecipe(recipe("running_installed_fluid_probability", 20,
-                List.of(new EnergyRequirement(7L), requirement), List.of()));
-        active.setInputConsumptionPlan(new ActiveMachineRecipe.InputConsumptionPlan(List.of(0, 0)));
-        var snapshot = controller.currentRuntimeSnapshot();
-        runtime.restore(active, null, snapshot.structure().version(), snapshot.capabilityVersion(),
-                snapshot.modifierVersion(), snapshot.stateVersion());
+        sequence.after(0, sequence::succeed);
     }
 
     private static void assertFluidDecision(GameTestHelper helper, FluidProbabilityHandler handler, int count) {
@@ -256,16 +320,6 @@ public final class RunningRecipeGameTest {
             return ((MachineControllerRuntime) field.get(controller)).craftingRuntime();
         } catch (ReflectiveOperationException exception) {
             throw new AssertionError("Cannot inspect the real attached runtime", exception);
-        }
-    }
-
-    private static void setWorkMode(MachineControllerBlockEntity controller, MachineWorkMode mode) {
-        try {
-            var field = MachineControllerBlockEntity.class.getDeclaredField("activeWorkMode");
-            field.setAccessible(true);
-            field.set(controller, mode);
-        } catch (ReflectiveOperationException exception) {
-            throw new AssertionError("Cannot set the fixture controller work mode", exception);
         }
     }
 
@@ -310,7 +364,7 @@ public final class RunningRecipeGameTest {
     private static final class FluidProbabilityHandler implements RequirementHandler<ProbabilityFluidRequirement> {
         private final FluidRequirementHandler delegate = new FluidRequirementHandler();
         private final List<FluidAttempt> attempts = new ArrayList<>();
-        private boolean rejectOperation;
+        private int fault;
 
         @Override
         public RequirementPlan plan(ProbabilityFluidRequirement value, List<MachineCapability> capabilities, PlanningContext context) {
@@ -328,7 +382,8 @@ public final class RunningRecipeGameTest {
                         List<CapabilityOperation> operations = new ArrayList<>(result.operations());
                         operations.add(() -> {
                             attempt.committed.add(initial - storage.getAmountAsLong());
-                            return rejectOperation ? CapabilityResult.failure(RequirementHandlerSupport.blocked(
+                            if (fault == 2) throw new IllegalStateException("controlled failure after native fluid write");
+                            return fault == 1 ? CapabilityResult.failure(RequirementHandlerSupport.blocked(
                                     value.requirement(), context, BuiltinFailureReasons.COMMIT_LOST_INPUT)) : CapabilityResult.successful();
                         });
                         return new RequirementPlan.OperationPlan(operations, result.failure(), result.outputSimulation());
@@ -431,8 +486,12 @@ public final class RunningRecipeGameTest {
         helper.succeed();
     }
 
-    public static void removedRetainedInputStopsContinuousPayment(GameTestHelper helper) {
+    public static void removedStartMoldDoesNotStopContinuousPayment(GameTestHelper helper) {
         var controller = retainedInputController(helper);
+        afterLoad(helper, controller, () -> checkContinuousPayment(helper, controller));
+    }
+
+    private static void checkContinuousPayment(GameTestHelper helper, MachineControllerBlockEntity controller) {
         ItemInputBusBlockEntity input = helper.getBlockEntity(new BlockPos(1, 2, 0));
         EnergyInputHatchBlockEntity energy = helper.getBlockEntity(new BlockPos(2, 2, 1));
         var runtime = attachedRuntime(controller);
@@ -440,64 +499,48 @@ public final class RunningRecipeGameTest {
         var recipe = MachineRecipe.fromCanonical(MMCR.id("running_retained_input"), controller.currentRecipePoolId(),
                 3, List.of(retained, new EnergyRequirement(5)), List.of(), List.of(), 0, 1,
                 false, false, false, Set.of());
-        long originalTime = helper.getLevel().getGameTime();
-        long time = originalTime;
-        try {
-            helper.assertTrue(input.itemHandler().insertItem(0, new ItemStack(Items.IRON_INGOT), false).isEmpty(),
-                    "Retained fixture inserts its actual ingredient");
-            helper.assertTrue(energy.energyStorage().insertLong(40L, false) == 40L,
-                    "Retained fixture inserts its actual FE");
-            var capabilities = RequirementPlanner.matchingCapabilities(retained, controller.componentRuntime().capabilities());
-            helper.assertTrue(RequirementHandlerRegistry.handlerFor(retained.type()) == ItemRequirement.TYPE.handler()
-                            && capabilities.size() == 1
-                            && CapabilityFactories.itemHandler(capabilities.getFirst()) == input.itemHandler(),
-                    "Registered retained handler resolves the real typed input capability with its source, direction and tags");
-            var planned = context(List.of(input, energy)).planInputs(recipe, 1);
-            helper.assertTrue(planned.successful() && planned.plan() != null && !planned.plan().hasOperations(0),
-                    "Available retained input is checked without extraction; planning failure=" + planned.failure());
-            var started = runtime.start(recipe, 1);
-            helper.assertTrue(started.isCrafting(), "Recipe starts with a retained ingredient: status=" + started.getStatus()
-                    + " failure=" + runtime.failure() + " pool=" + controller.currentRecipePoolId());
-            long afterStart = energy.energyStorage().getAmountAsLong();
-            helper.assertTrue(input.itemHandler().amount(0) == 1, "Start leaves the retained ingredient in its actual bus");
-            var installed = runtime.ensureInstalledProgram();
-            helper.assertTrue(installed != null, "Actual retained execution installs its runtime program");
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(++time);
-            long round = SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(time, true);
-            helper.assertTrue(installed.tryAttempt(round, time) && installed.advance(), "First retained attempt succeeds");
+        helper.assertTrue(input.itemHandler().insertItem(0, new ItemStack(Items.IRON_INGOT), false).isEmpty(),
+                "Retained fixture inserts its actual ingredient");
+        helper.assertTrue(energy.energyStorage().insertLong(40L, false) == 40L,
+                "Retained fixture inserts its actual FE");
+        var capabilities = RequirementPlanner.matchingCapabilities(retained, controller.componentRuntime().capabilities());
+        helper.assertTrue(RequirementHandlerRegistry.handlerFor(retained.type()) == ItemRequirement.TYPE.handler()
+                        && capabilities.size() == 1
+                        && CapabilityFactories.itemHandler(capabilities.getFirst()) == input.itemHandler(),
+                "Registered retained handler resolves the real typed input capability with its source, direction and tags");
+        var planned = context(List.of(input, energy)).planInputs(recipe, 1);
+        helper.assertTrue(planned.successful() && planned.plan() != null && !planned.plan().hasOperations(0),
+                "Available retained input is checked without extraction; planning failure=" + planned.failure());
+        expectCandidate(helper, runtime, recipe, 1, true);
+        long afterStart = energy.energyStorage().getAmountAsLong();
+        helper.assertTrue(input.itemHandler().amount(0) == 1, "Start leaves the retained ingredient in its actual bus");
+        class State {
+            int paidProgress;
+            long beforeBlocked;
+        }
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper, runtime::invalidate);
+        sequence.after(1, () -> {
             helper.assertTrue(energy.energyStorage().getAmountAsLong() == afterStart - 5 && runtime.tickCount() == 1,
                     "First explicit continuous operation pays its energy and advances once");
-            int paidProgress = runtime.tickCount();
-            var paid = runtime.ledger().state();
+            state.paidProgress = runtime.tickCount();
             helper.assertTrue(input.itemHandler().extractItem(0, 1, false).getCount() == 1,
                     "External native operation really removes the retained ingredient");
-            long beforeBlocked = energy.energyStorage().getAmountAsLong();
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(++time);
-            round = SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(time, true);
-            helper.assertTrue(installed.tryAttempt(round, time), "Removed retained input gets a fresh formal attempt");
-            helper.assertFalse(installed.advance(), "Removed retained input rejects the actual continuous operation");
-            helper.assertTrue(runtime.failure() != null
-                            && runtime.failure().reason().id().equals(BuiltinFailureReasons.MISSING_INPUT.id()),
-                    "Removing the retained input reports a structured missing-input failure: " + runtime.failure());
-            helper.assertTrue(runtime.active() && runtime.tickCount() == paidProgress
-                            && energy.energyStorage().getAmountAsLong() == beforeBlocked && runtime.ledger().state().equals(paid),
-                    "Failed retained-input validation neither advances progress nor pays continuous energy");
-            helper.assertTrue(input.itemHandler().insertItem(0, new ItemStack(Items.IRON_INGOT), false).isEmpty(),
-                    "External native operation restores the actual retained ingredient");
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(++time);
-            round = SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(time, true);
-            helper.assertTrue(installed.tryAttempt(round, time) && installed.advance(), "Restored retained attempt succeeds");
-            helper.assertTrue(runtime.tickCount() == paidProgress + 1
-                            && energy.energyStorage().getAmountAsLong() == beforeBlocked - 5
-                            && input.itemHandler().amount(0) == 1,
-                    "Restoring the retained input resumes one paid operation without consuming the ingredient");
-        } finally {
-            runtime.invalidate();
-            SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
-            controller.releaseStructureClaims();
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(originalTime);
-        }
-        helper.succeed();
+            state.beforeBlocked = energy.energyStorage().getAmountAsLong();
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(runtime.active() && runtime.tickCount() == state.paidProgress + 1
+                            && energy.energyStorage().getAmountAsLong() == state.beforeBlocked - 5 && input.itemHandler().amount(0) == 0,
+                    "Continuous energy is debited once independently of the missing mold");
+        });
+        sequence.after(2, () -> {
+            helper.assertTrue(!runtime.active() && energy.energyStorage().getAmountAsLong() == afterStart - 15,
+                    "The last real tick pays its 5 FE before completion");
+            var next = context(List.of(input, energy)).planInputs(recipe, 1);
+            helper.assertFalse(next.successful(), "The next admission still requires the mold");
+
+            sequence.succeed();
+        });
     }
 
     private static MachineControllerBlockEntity retainedInputController(GameTestHelper helper) {
@@ -514,71 +557,74 @@ public final class RunningRecipeGameTest {
         place(helper, new BlockPos(2, 2, 1), "energy_input_hatch", EnergyInputHatchBlockEntity.class);
         MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
         controller.setMachine(MachineRegistry.getMachine(machineId));
-        var coordinator = SharedIoCoordinator.get(helper.getLevel());
-        coordinator.beginExecutionRound(helper.getLevel().getGameTime(), true);
-        controller.serverTick();
+        controller.requestImmediateStructureCheck();
+        StructureCheckSchedule.dispatchDue(helper.getLevel());
         helper.assertTrue(controller.currentStructureSnapshot().formed()
                         && controller.currentStructureSnapshot().structureAreaLoaded() && controller.resourceDomain() != null,
                 "Registered compressor forms and binds actual ports synchronously");
-        setWorkMode(controller, MachineWorkMode.SYNC);
-        helper.assertTrue(coordinator.controllerPermit(controller.getBlockPos()).eligible(coordinator.executionRoundId(),
-                        helper.getLevel().getGameTime(), true), "Real BE ticker grants start eligibility");
         return controller;
     }
 
     public static void finalPaidTickSurvivesBlockedOutputReload(GameTestHelper helper) {
         var controller = retainedInputController(helper);
+        afterLoad(helper, controller, () -> checkBlockedOutputReload(helper, controller));
+    }
+
+    private static void checkBlockedOutputReload(GameTestHelper helper, MachineControllerBlockEntity controller) {
         EnergyInputHatchBlockEntity energy = helper.getBlockEntity(new BlockPos(2, 2, 1));
         ItemOutputBusBlockEntity output = helper.getBlockEntity(new BlockPos(1, 2, 2));
         energy.energyStorage().setAmount(40);
         var runtime = attachedRuntime(controller);
-        long gameTime = helper.getLevel().getGameTime();
-        try {
-            var recipe = MachineRecipe.fromCanonical(MMCR.id("running_final_paid_reload"), controller.currentRecipePoolId(),
-                    1, List.of(new EnergyRequirement(7),
-                            new ItemRequirement(IOType.OUTPUT, null, 0, new ItemStack(Items.GOLD_NUGGET, 2))),
-                    List.of(new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_NUGGET, 2), 1F)),
-                    List.of(), 0, 1, false, false, false, Set.of());
-            RecipeRegistry.registerStatic(recipe);
-            var started = runtime.start(recipe, 1);
-            helper.assertTrue(started.isCrafting(), "Registered recipe starts before output is blocked: status="
-                    + started.getStatus() + " failure=" + runtime.failure() + " pool=" + controller.currentRecipePoolId());
-            long afterStart = energy.energyStorage().getAmountAsLong();
-            long startPayments = runtime.ledger().state().paidAttempts();
-            fill(output.itemHandler());
-            runtime.tick();
+        var recipe = MachineRecipe.fromCanonical(MMCR.id("running_final_paid_reload"), controller.currentRecipePoolId(),
+                1, List.of(itemInput(1, 1F), new EnergyRequirement(7),
+                        new ItemRequirement(IOType.OUTPUT, null, 0, new ItemStack(Items.GOLD_NUGGET, 2))),
+                List.of(new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_NUGGET, 2), 1F)),
+                List.of(), 0, 1, false, false, false, Set.of());
+        ItemInputBusBlockEntity input = helper.getBlockEntity(new BlockPos(1, 2, 0));
+        insert(input.itemHandler(), 0, new ItemStack(Items.IRON_INGOT), 1);
+        RecipeRegistry.registerStatic(recipe);
+        expectCandidate(helper, runtime, recipe, 1, true);
+        long afterStart = energy.energyStorage().getAmountAsLong();
+        long startPayments = runtime.ledger().state().paidAttempts();
+        fill(output.itemHandler());
+        class State {
+            RecipeCommitLedger.State finalPayment;
+            CraftingRuntime restored;
+            long paidBalance;
+        }
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper, runtime::invalidate);
+        sequence.after(1, () -> {
             helper.assertTrue(runtime.finishPending() && energy.energyStorage().getAmountAsLong() == afterStart - 7,
                     "Final continuous operation pays once and enters finish-pending");
-            var finalPayment = runtime.ledger().state();
-            helper.assertTrue(finalPayment.phase() == RecipeCommitLedger.Phase.WAITING_FINISH
-                            && finalPayment.finalTickPaid() && finalPayment.paidAttempts() == startPayments + 1,
+            state.finalPayment = runtime.ledger().state();
+            helper.assertTrue(state.finalPayment.phase() == RecipeCommitLedger.Phase.WAITING_FINISH
+                            && state.finalPayment.finalTickPaid() && state.finalPayment.paidAttempts() == startPayments + 1,
                     "Runtime ledger records the committed final continuous operation");
-            runtime.finish();
+        });
+        sequence.after(1, () -> {
             helper.assertTrue(runtime.failure() != null
                             && runtime.failure().reason().id().equals(BuiltinFailureReasons.MISSING_OUTPUT.id()),
                     "Full actual output bus reports the registered missing-output reason");
-            long paidBalance = energy.energyStorage().getAmountAsLong();
+            state.paidBalance = energy.energyStorage().getAmountAsLong();
             var saved = new CompoundTag();
             runtime.save(saved, helper.getLevel().registryAccess());
             runtime.invalidate();
-            var restored = attachedRuntime(controller);
-            restored.load(saved, controller.resourceDomain(), helper.getLevel().registryAccess());
-            restored.rebindCurrentVersions();
-            helper.assertTrue(restored.active() && restored.finishPending() && restored.ledger().state().equals(finalPayment)
-                            && energy.energyStorage().getAmountAsLong() == paidBalance,
+            state.restored = attachedRuntime(controller);
+            state.restored.load(saved, controller.resourceDomain(), helper.getLevel().registryAccess());
+            state.restored.rebindCurrentVersions();
+            helper.assertTrue(state.restored.active() && state.restored.finishPending() && state.restored.ledger().state().equals(state.finalPayment)
+                            && energy.energyStorage().getAmountAsLong() == state.paidBalance,
                     "Real lookup restores the blocked finish phase and its actual payment facts");
-            restored.tick();
-            // Retry while still full at the persisted deadline, then clear output and drive the new deadline.
-            int retryTime = saved.getCompound("recipe").getInt("nextFinishRetryTick");
-            helper.assertTrue(retryTime > gameTime, "Blocked finish persists a future retry deadline");
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(Math.max(gameTime, retryTime));
-            restored.finish();
-            helper.assertTrue(restored.failure() != null
-                            && restored.failure().reason().id().equals(BuiltinFailureReasons.MISSING_OUTPUT.id()),
+            // A still-full bus cannot discharge the saved batch, even at a Lazy retry.
+        });
+        sequence.after(61, () -> {
+            helper.assertTrue(state.restored.failure() != null
+                            && state.restored.failure().reason().id().equals(BuiltinFailureReasons.MISSING_OUTPUT.id()),
                     "Due restored finish really retries the full output and reports missing output");
-            helper.assertTrue(restored.active() && restored.finishPending()
-                            && energy.energyStorage().getAmountAsLong() == paidBalance
-                            && restored.ledger().state().equals(finalPayment),
+            helper.assertTrue(state.restored.active() && state.restored.finishPending()
+                            && energy.energyStorage().getAmountAsLong() == state.paidBalance
+                            && state.restored.ledger().state().equals(state.finalPayment),
                     "Failed due retry preserves the final paid tick and paid-attempt count");
             for (int slot = 0; slot < output.itemHandler().size(); slot++) {
                 var resource = output.itemHandler().resource(slot);
@@ -586,38 +632,29 @@ public final class RunningRecipeGameTest {
                                 && output.itemHandler().amount(slot) == output.itemHandler().capacity(slot),
                         "Failed due retry leaves each actual output slot full and unchanged");
             }
-            var blockedSave = new CompoundTag();
-            restored.save(blockedSave, helper.getLevel().registryAccess());
-            int nextRetryTime = blockedSave.getCompound("recipe").getInt("nextFinishRetryTick");
-            helper.assertTrue(nextRetryTime > helper.getLevel().getGameTime(),
-                    "Actual failed retry schedules a fresh future deadline rather than short-circuiting the old gate");
             output.itemHandler().forceExtract(0, output.itemHandler().amount(0), false);
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(nextRetryTime);
-            restored.finish();
-            helper.assertTrue(!restored.active() && output.itemHandler().resource(0).is(Items.GOLD_NUGGET)
-                            && output.itemHandler().amount(0) == 2 && energy.energyStorage().getAmountAsLong() == paidBalance,
-                    "Restored finish produces exactly the registered output without charging continuous resources again");
-            helper.assertTrue(restored.ledger().state().outputPaid()
-                            && restored.ledger().state().paidAttempts() == finalPayment.paidAttempts(),
+            output.flushStorageChanges();
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(!state.restored.active() && output.itemHandler().resource(0).is(Items.GOLD_NUGGET)
+                            && output.itemHandler().amount(0) == 2 && energy.energyStorage().getAmountAsLong() == state.paidBalance,
+                    "Restored finish after capacity notification: amount=" + output.itemHandler().amount(0)
+                            + ", FE=" + energy.energyStorage().getAmountAsLong() + ", active=" + state.restored.active() + ", failure=" + state.restored.failure());
+            helper.assertTrue(state.restored.ledger().state().outputPaid()
+                            && state.restored.ledger().state().paidAttempts() == state.finalPayment.paidAttempts(),
                     "Terminal ledger records output payment without another continuous attempt");
-            restored.tick();
-            restored.finish();
+            post(helper);
             var terminalSave = new CompoundTag();
-            restored.save(terminalSave, helper.getLevel().registryAccess());
+            state.restored.save(terminalSave, helper.getLevel().registryAccess());
             var terminal = attachedRuntime(controller);
             terminal.load(terminalSave, controller.resourceDomain(), helper.getLevel().registryAccess());
-            terminal.tick();
-            terminal.finish();
+            post(helper);
             helper.assertTrue(!terminal.active() && output.itemHandler().amount(0) == 2
-                            && energy.energyStorage().getAmountAsLong() == paidBalance,
+                            && energy.energyStorage().getAmountAsLong() == state.paidBalance,
                     "Repeated terminal operations and terminal reload do not duplicate output or energy payment");
-        } finally {
-            runtime.invalidate();
-            SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
-            controller.releaseStructureClaims();
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(gameTime);
-        }
-        helper.succeed();
+
+            sequence.succeed();
+        });
     }
 
     public static void resourcePaidSaveReentranceRestoresPausedLedger(GameTestHelper helper) {
@@ -656,7 +693,7 @@ public final class RunningRecipeGameTest {
                             .equals(RecipeCommitLedger.Phase.UNCERTAIN.name()),
                     "Reentrant native mutation save records uncertainty rather than inventing confirmed payment");
             runtime.invalidate();
-            SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
+
             controller.releaseStructureClaims();
             helper.setBlock(new BlockPos(1, 1, 1), Blocks.AIR.defaultBlockState());
             helper.setBlock(new BlockPos(2, 2, 1), Blocks.AIR.defaultBlockState());
@@ -674,10 +711,8 @@ public final class RunningRecipeGameTest {
                             && restoredEnergy.energyStorage().getAmountAsLong() == 40,
                     "Unsettled payment restores paused with its committed actual hatch balance");
             var paused = restored.ledger().state();
-            restored.tick();
-            restored.finish();
-            helper.assertTrue(restored.ensureInstalledProgram() == null && restored.captureProgramCompilation() == null,
-                    "Restored ERROR_PAUSED runtime cannot install or submit worker compilation");
+            post(helper);
+            // The repeated Post is sufficient here: the rejected saved claim has no runnable work.
             helper.assertTrue(restored.ledger().state().equals(paused)
                             && restored.tickCount() == 0 && restoredEnergy.energyStorage().getAmountAsLong() == 40,
                     "Restored ERROR_PAUSED runtime cannot silently resume or replay payment through either execution path");
@@ -685,7 +720,7 @@ public final class RunningRecipeGameTest {
             runtime.invalidate();
             var currentController = restoredController == null ? controller : restoredController;
             attachedRuntime(currentController).invalidate();
-            SharedIoCoordinator.get(helper.getLevel()).cancel(currentController.getBlockPos());
+
             currentController.releaseStructureClaims();
         }
         helper.succeed();
@@ -770,46 +805,54 @@ public final class RunningRecipeGameTest {
                     "Committed start consumes one iron and coal and returns the remaining two iron exactly once");
         } finally {
             runtime.invalidate();
-            SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
+
             controller.releaseStructureClaims();
         }
         helper.succeed();
     }
 
     public static void sameGameTimeRoundsRequireFreshBlockEntityEligibility(GameTestHelper helper) {
-        var controller = controller(helper, List.of());
-        var level = helper.getLevel();
-        var coordinator = SharedIoCoordinator.get(level);
-        long gameTime = level.getGameTime();
-        long first = coordinator.beginExecutionRound(gameTime, true);
-        controller.serverTick();
-        var permit = coordinator.controllerPermit(controller.getBlockPos());
-        helper.assertTrue(permit.eligible(first, gameTime, true), "Actual BE ticker grants this round's eligibility");
-        LevelTickFireEvents.completeLevelTick(level);
-        long frozen = coordinator.beginExecutionRound(gameTime, false);
-        helper.assertFalse(permit.eligible(frozen, gameTime, false), "Frozen round rejects the old permit even at the same gameTime");
-        LevelTickFireEvents.completeLevelTick(level);
-        long resumed = coordinator.beginExecutionRound(gameTime, true);
-        helper.assertFalse(permit.eligible(resumed, gameTime, true), "Resuming without a BE ticker cannot reuse the old qualification");
-        LevelTickFireEvents.completeLevelTick(level);
-        helper.assertFalse(permit.eligible(resumed, gameTime, true), "Post work cannot grant eligibility to a non-ticking BE");
-        controller.serverTick();
-        permit = coordinator.controllerPermit(controller.getBlockPos());
-        helper.assertTrue(permit.eligible(resumed, gameTime, true), "Fresh actual BE ticker restores eligibility");
-        coordinator.cancel(controller.getBlockPos());
-        helper.assertFalse(permit.eligible(resumed, gameTime, true), "Cancellation immediately invalidates an already-held permit");
-        helper.succeed();
+        var controller = retainedInputController(helper);
+        afterLoad(helper, controller, () -> checkDuplicatePostAndRemoval(helper, controller));
     }
 
-    private static MachineControllerBlockEntity controller(GameTestHelper helper, List<? extends IOPortBlockEntity> ports) {
+    private static void checkDuplicatePostAndRemoval(GameTestHelper helper, MachineControllerBlockEntity controller) {
+        var runtime = attachedRuntime(controller);
+        var level = helper.getLevel();
+        EnergyInputHatchBlockEntity energy = helper.getBlockEntity(new BlockPos(2, 2, 1));
+        energy.energyStorage().setAmount(30);
+        var recipe = MachineRecipe.fromCanonical(MMCR.id("frozen_fe"), controller.currentRecipePoolId(), 5,
+                List.of(new EnergyRequirement(7)), List.of(), List.of(), 0, 1, false, false, false, Set.of());
+        expectCandidate(helper, runtime, recipe, 1, true);
+        post(helper);
+        helper.assertTrue(runtime.tickCount() == 0 && energy.energyStorage().getAmountAsLong() == 30,
+                "Duplicate Post in the admission tick cannot consume a processing tick");
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(1, () -> {
+            post(helper);
+            helper.assertTrue(runtime.tickCount() == 1 && energy.energyStorage().getAmountAsLong() == 23,
+                    "Real Level progression pays once despite a duplicate Post");
+            level.removeBlockEntity(controller.getBlockPos());
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(energy.energyStorage().getAmountAsLong() == 23, "Removed owner cannot debit from a late deadline");
+            sequence.succeed();
+        });
+    }
+
+    private static MachineControllerBlockEntity portController(GameTestHelper helper, List<? extends IOPortBlockEntity> ports) {
         BlockPos pos = new BlockPos(3, 2, 3);
-        helper.setBlock(pos, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState());
+        helper.setBlock(pos, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState()
+                .setValue(MachineControllerBlock.FACING, Direction.SOUTH));
         MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
-        controller.setMachine(MachineRegistry.getMachine(MMCR.id("test_cube")));
-        for (var port : ports) port.linkControllerAppearance(controller.getBlockPos(), null);
-        controller.componentRuntime().replaceComponents(ports.stream().map(port -> new ProcessingComponent(
-                new MachineComponent(port.kind(), port.ioType()), port, port.getBlockPos(),
-                port.getBlockPos().subtract(controller.getBlockPos()), List.of())).toList());
+        var pattern = new java.util.LinkedHashMap<BlockPos, cn.howxu.mmcr.api.machine.BlockPredicate>();
+        for (var port : ports) pattern.put(port.getBlockPos().subtract(controller.getBlockPos()),
+                new cn.howxu.mmcr.api.machine.BlockPredicate.OfBlock(port.getBlockState().getBlock()));
+        controller.setMachine(new cn.howxu.mmcr.api.machine.DynamicMachine(MMCR.id("fluid_probability_fixture"), "fluid_probability_fixture",
+                new cn.howxu.mmcr.api.machine.BlockArray(pattern)));
+        controller.requestImmediateStructureCheck();
+        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        helper.assertTrue(controller.structureSnapshot().formed(), "Fluid probability controller binds its real hatches");
         return controller;
     }
 

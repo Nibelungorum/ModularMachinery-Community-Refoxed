@@ -8,6 +8,7 @@ import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
+import cn.howxu.mmcr.test.NativeScalarPlanningFixture;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.util.IOType;
 import com.mojang.authlib.GameProfile;
@@ -35,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * @author howxu <dev@howxu.cn>
  */
-class AsyncManaPlanningTest {
+class AsyncManaPlanningTest extends NativeScalarPlanningFixture {
     private MinecraftServer previousServer;
 
     @BeforeAll

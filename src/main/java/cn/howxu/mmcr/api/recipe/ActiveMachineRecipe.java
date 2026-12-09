@@ -414,6 +414,10 @@ public final class ActiveMachineRecipe {
         return MachineOutput.copyList(effectiveOutputs);
     }
 
+    public List<MachineOutputAmount> effectiveOutputAmounts() {
+        return MachineOutputAmount.scaled(effectiveOutputs, parallelism);
+    }
+
     public RecipeStartContext.ExecutionSnapshot executionSnapshot() {
         return new RecipeStartContext.ExecutionSnapshot(
                 totalTick, MachineRequirement.copyList(effectiveRequirements()), effectiveOutputs());

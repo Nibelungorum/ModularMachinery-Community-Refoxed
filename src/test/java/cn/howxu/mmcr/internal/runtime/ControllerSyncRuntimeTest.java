@@ -1,7 +1,5 @@
 package cn.howxu.mmcr.internal.runtime;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
-
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
@@ -21,50 +19,51 @@ import cn.howxu.mmcr.api.machine.definition.ModifierDefinition;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.RecipeFailureActions;
 import cn.howxu.mmcr.api.machine.definition.TickBehavior;
-import cn.howxu.mmcr.api.recipe.MachineRecipe;
+import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
-import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionStatus;
 import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
-import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.network.PktFactoryControllerStatePayload;
 import cn.howxu.mmcr.internal.network.PktMachineStatePayload;
 import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
-import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import cn.howxu.mmcr.test.RecipeTestSupport;
+import cn.howxu.mmcr.test.ConfigTestSupport;
+import cn.howxu.mmcr.test.RecipeTestMachine;
+import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
-import cn.howxu.mmcr.config.ServerConfig;
-import com.electronwill.nightconfig.core.CommentedConfig;
-import net.neoforged.fml.config.IConfigSpec;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.network.connection.ConnectionType;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import static cn.howxu.mmcr.test.RecipeTestMachine.item;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.beginLevelTick;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.endLevelTick;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.materialMatch;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.runLevelTick;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -75,24 +74,31 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * @author howxu <dev@howxu.cn>
  */
 class ControllerSyncRuntimeTest {
+    private ServerThreadTestScope thread;
     private ServerLevel level;
 
     @BeforeAll
     static void bootstrapMinecraft() throws Exception {
-        TestBootstrap.bootstrap();
-        CommentedConfig config = CommentedConfig.inMemory();
-        ServerConfig.SPEC.correct(config);
-        var constructor = Class.forName("net.neoforged.fml.config.LoadedConfig").getDeclaredConstructors()[0];
-        constructor.setAccessible(true);
-        ServerConfig.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) constructor.newInstance(config, null, null));
+        TestBootstrap.bootstrapCapabilities();
+        BuiltinFailureReasons.register();
+        ConfigTestSupport.ensureServerConfigLoaded();
     }
 
+    @BeforeEach void open() throws Exception { thread = ServerThreadTestScope.open(); }
+
     @AfterEach
-    void clearRecipes() {
-        RecipeRegistry.clearForTesting();
-        if (level == null) return;
-        MachineAsyncCoordinator.discard(level);
-        SharedIoCoordinator.discard(level);
+    void clearRecipes() throws Exception {
+        try {
+            if (level != null) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+            RecipeRegistry.clearForTesting();
+        } finally { thread.close(); }
+    }
+
+    private RecipeTestMachine form(String name, int slots) throws Exception {
+        var cell = RecipeTestMachine.form(name, slots, RecipeBehavior.defaults());
+        level = cell.level();
+        cell.installWorkers(MachineAsyncCoordinator.forTesting(Runnable::run));
+        return cell;
     }
 
     @Test
@@ -194,110 +200,69 @@ class ControllerSyncRuntimeTest {
     }
 
     @Test
-    void factory_progress_is_published_through_a_real_controller_runtime_boundary() {
-        ResourceLocation machineId = MMCR.id("sync_factory_machine");
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        BlockPos schedulerPos = controller.getBlockPos().offset(-1, 0, 0);
-        BlockArray pattern = new BlockArray(Map.of(new BlockPos(1, 0, 0),
-                new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("factory_controller").get())));
-        DynamicMachine machine = new DynamicMachine(machineId, "Sync Factory",
-                pattern,
-                MachineControllerSpec.defaultsFor(machineId),
-                PortRequirementSpec.none(), List.of(), Map.of(), 1, false, true, 1);
-        RuntimeTestFixtures.registerRecipePool(machine.registryName());
-        FactorySchedulerBlockEntity scheduler = new FactorySchedulerBlockEntity(schedulerPos,
-                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
-        RuntimeTestFixtures.formStructureWithComponents(controller, machine, scheduler);
-        controller.componentRuntime().replaceComponents(List.of(
-                new ProcessingComponent(null, scheduler, scheduler.getBlockPos(), BlockPos.ZERO, (String) null)));
-        controller.setFormed(true);
-        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("sync_factory_recipe"), machineId, 20,
-                List.of(), List.of());
+    void factory_progress_is_published_through_a_real_controller_runtime_boundary() throws Exception {
+        var cell = form("sync_factory_machine", 1);
+        var controller = cell.owner();
+        var recipe = cell.recipe("sync_factory_recipe", 20, item(Items.IRON_INGOT));
         RecipeRegistry.registerStatic(recipe);
-
-        controller.serverTick();
-        resolveSharedRequests(controller);
-        MachineStateSnapshot started = new ControllerSyncRuntime().machineState(controller.runtimeSnapshot());
-        RuntimeTestFixtures.advanceGameTime(controller.getLevel());
-        controller.serverTick();
-        resolveSharedRequests(controller);
-        RuntimeTestFixtures.advanceGameTime(controller.getLevel());
-        controller.serverTick();
-        resolveSharedRequests(controller);
-        MachineStateSnapshot progressed = new ControllerSyncRuntime().machineState(controller.runtimeSnapshot());
+        cell.stock(Items.IRON_INGOT, 1);
+        runLevelTick(level);
+        var sync = new ControllerSyncRuntime();
+        MachineStateSnapshot started = sync.machineState(controller.runtimeSnapshot());
+        assertThat(started.tick()).isZero();
+        assertThat(cell.input().itemHandler().amount(0)).isZero();
+        runLevelTick(level); runLevelTick(level);
+        MachineStateSnapshot progressed = sync.machineState(controller.runtimeSnapshot());
+        assertThat(progressed.tick()).isEqualTo(2);
+        assertThat(started.tick()).isZero();
 
         assertThat(started.activeRecipe()).isEqualTo(recipe.id().toString());
         assertThat(started.factoryControllerPresent()).isTrue();
         assertThat(started.factoryThreadCount()).isEqualTo(1);
         assertThat(started.activeFactoryThreadCount()).isEqualTo(1);
         assertThat(progressed.active()).isTrue();
-        assertThat(progressed.tick()).isGreaterThan(started.tick());
     }
 
     @Test
-    void factory_shared_tick_publishes_progress_in_the_same_resolve_pass() {
-        ResourceLocation machineId = MMCR.id("sync_factory_immediate_progress");
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        BlockPos schedulerPos = controller.getBlockPos().offset(-1, 0, 0);
-        BlockArray pattern = new BlockArray(Map.of(new BlockPos(1, 0, 0),
-                new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("factory_controller").get())));
-        DynamicMachine machine = new DynamicMachine(machineId, "Sync Factory Immediate Progress", pattern,
-                MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none(), List.of(), Map.of(),
-                1, false, true, 1);
-        RuntimeTestFixtures.registerRecipePool(machine.registryName());
-        FactorySchedulerBlockEntity scheduler = new FactorySchedulerBlockEntity(schedulerPos,
-                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
-        RuntimeTestFixtures.formStructureWithComponents(controller, machine, scheduler);
-        controller.componentRuntime().replaceComponents(List.of(
-                new ProcessingComponent(null, scheduler, scheduler.getBlockPos(), BlockPos.ZERO, (String) null)));
-        controller.setFormed(true);
-        RuntimeTestFixtures.republish(controller);
-        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("sync_factory_immediate_recipe"), machineId, 20,
-                List.of(), List.of());
-        RecipeRegistry.registerStatic(recipe);
-
-        controller.serverTick();
-        resolveSharedRequests(controller);
-        int startedTick = controller.runtimeSnapshot().factory().presentationLanes().getFirst().tick();
-
-        RuntimeTestFixtures.advanceGameTime(controller.getLevel());
-        controller.serverTick();
-        resolveSharedRequests(controller);
-
-        assertThat(controller.runtimeSnapshot().factory().presentationLanes().getFirst().tick())
-                .isGreaterThan(startedTick);
+    void factory_shared_tick_publishes_progress_in_the_same_resolve_pass() throws Exception {
+        var cell = form("sync_factory_immediate_progress", 1);
+        RuntimeTestFixtures.formNeighbor(cell.owner(), MMCR.id("sync_energy_peer"), BlockPos.ZERO.south(2), cell.energy());
+        cell.stock(Items.IRON_INGOT, 1); cell.energy().energyStorage().setAmount(100);
+        var recipe = cell.recipe("sync_factory_immediate_recipe", 20, item(Items.IRON_INGOT), new EnergyRequirement(7));
+        var receipts = new ArrayList<Boolean>();
+        cell.owner().submitRecipeCandidate(materialMatch(cell.owner(), recipe), receipts::add);
+        endLevelTick(level);
+        assertThat(receipts).containsExactly(true);
+        beginLevelTick(level, true);
+        var started = cell.owner().runtimeSnapshot().factory().presentationLanes().getFirst();
+        assertThat(started.tick()).isZero();
+        assertThat(cell.energy().energyStorage().getAmountAsLong()).isEqualTo(100);
+        endLevelTick(level); endLevelTick(level);
+        assertThat(cell.owner().runtimeSnapshot().factory().presentationLanes().getFirst().tick()).isOne();
+        assertThat(started.tick()).isZero();
+        assertThat(cell.energy().energyStorage().getAmountAsLong()).isEqualTo(93);
     }
 
     @Test
     void factory_uses_machine_level_parallelism_bonus() {
         ResourceLocation machineId = MMCR.id("sync_factory_level_parallelism");
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        BlockPos schedulerPos = controller.getBlockPos().offset(-1, 0, 0);
-        BlockArray pattern = new BlockArray(Map.of(new BlockPos(1, 0, 0),
-                new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("factory_controller").get())));
-        DynamicMachine machine = new DynamicMachine(machineId, "Sync Factory Level Parallelism", pattern,
-                MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none(), List.of(), Map.of(),
-                8, true, true, 1);
-        RuntimeTestFixtures.registerRecipePool(machine.registryName());
-        FactorySchedulerBlockEntity scheduler = new FactorySchedulerBlockEntity(schedulerPos,
-                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
-        RuntimeTestFixtures.formStructureWithComponents(controller, machine, scheduler);
-        controller.componentRuntime().replaceComponents(List.of(
-                new ProcessingComponent(null, scheduler, scheduler.getBlockPos(), BlockPos.ZERO, (String) null)));
+        var input = RuntimeTestFixtures.itemInput(BlockPos.ZERO.east());
+        var scheduler = new FactorySchedulerBlockEntity(BlockPos.ZERO.above(), ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
+        var machine = new DynamicMachine(machineId, "Sync Factory Level Parallelism", RuntimeTestFixtures.portPattern(input, scheduler),
+                MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none(), List.of(), Map.of(), 8, true, true, 1);
+        var controller = RuntimeTestFixtures.formedController(machine, input, scheduler);
+        level = (ServerLevel) controller.getLevel();
         controller.componentRuntime().replaceLevels(Map.of(MMCR.id("sync_level"), new MachineLevel(
                 MMCR.id("sync_level"), MMCR.id("sync_level_type"), 1, new BlockPredicate.Any(),
                 ItemStack.EMPTY, new ModifierDefinition(List.of(
                         MachineModifier.numeric("parallelism", "machine", 2D, "add", false),
                         MachineModifier.parallelized(true))))));
-        controller.setFormed(true);
-        RuntimeTestFixtures.republish(controller);
-        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("sync_factory_level_recipe"), machineId, 20,
-                List.of(), List.of());
-        RecipeRegistry.registerStatic(recipe);
-
-        controller.serverTick();
-        resolveSharedRequests(controller);
-
+        input.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 5);
+        var recipe = RecipeTestSupport.create(MMCR.id("sync_factory_level_recipe"), machineId, 20, List.of(item(Items.IRON_INGOT)), List.of());
+        var receipts = new ArrayList<Boolean>();
+        controller.submitRecipeCandidate(materialMatch(controller, recipe), receipts::add);
+        assertThat(receipts).containsExactly(true);
+        assertThat(input.itemHandler().amount(0)).isEqualTo(2);
         FactorySnapshot snapshot = controller.runtimeSnapshot().factory();
         assertThat(snapshot.maxParallelism()).isEqualTo(3);
         assertThat(snapshot.presentationLanes().getFirst().parallelism()).isEqualTo(3);
@@ -336,104 +301,56 @@ class ControllerSyncRuntimeTest {
     }
 
     @Test
-    void sync_factory_publishes_the_first_started_threads_on_the_first_tick() {
-        ResourceLocation machineId = MMCR.id("sync_factory_initial_threads");
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        BlockPos schedulerPos = controller.getBlockPos().offset(-1, 0, 0);
-        ItemInputBusBlockEntity input = RuntimeTestFixtures.itemInput(new BlockPos(2, 0, 0));
-        ItemStack inputStack = new ItemStack(Items.IRON_INGOT, 4);
-        inputStack.set(DataComponents.MAX_STACK_SIZE, 64);
-        input.itemHandler().forceInsert(0, inputStack, inputStack.getCount(), false);
-        BlockArray pattern = new BlockArray(Map.of(new BlockPos(1, 0, 0),
-                new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("factory_controller").get())));
-        DynamicMachine machine = new DynamicMachine(machineId, "Sync Factory Initial Threads", pattern,
-                MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none(), List.of(), Map.of(),
-                1, false, true, 4);
-        RuntimeTestFixtures.registerRecipePool(machine.registryName());
-        FactorySchedulerBlockEntity scheduler = new FactorySchedulerBlockEntity(schedulerPos,
-                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
-        RuntimeTestFixtures.formStructureWithComponents(controller, machine, scheduler, input);
-        controller.componentRuntime().replaceComponents(List.of(
-                new ProcessingComponent(null, scheduler, scheduler.getBlockPos(), BlockPos.ZERO, (String) null),
-                new ProcessingComponent(null, input, input.getBlockPos(), BlockPos.ZERO, (String) null)));
-        controller.setFormed(true);
-        RuntimeTestFixtures.republish(controller);
-        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("sync_factory_initial_recipe"), machineId, 20,
-                List.of(), List.of(), List.of(), 0, 4, false, List.of(), List.of(
-                        new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1,
-                                ItemStack.EMPTY)));
-        RecipeRegistry.registerStatic(recipe);
-
-        MachineWorkMode previous = ServerConfig.MACHINE_WORK_MODE.get();
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
-        try {
-            controller.serverTick();
-            resolveSharedRequests(controller);
-        } finally {
-            ServerConfig.MACHINE_WORK_MODE.set(previous);
+    void factory_publishes_all_distinct_paid_lanes_on_the_first_discovery_tick() throws Exception {
+        var cell = form("sync_factory_initial_threads", 4);
+        cell.stock(Items.IRON_INGOT, 4);
+        var ids = new ArrayList<String>();
+        for (int i = 0; i < 4; i++) {
+            var source = cell.recipe("sync_factory_initial_" + i, 20, item(Items.IRON_INGOT));
+            RecipeRegistry.registerStatic(source);
+            ids.add(source.id().toString());
         }
-
-        assertThat(controller.runtimeSnapshot().factory().activeLaneCount()).isEqualTo(4);
+        runLevelTick(level); endLevelTick(level);
+        var snapshot = cell.owner().runtimeSnapshot().factory();
+        assertThat(snapshot.activeLaneCount()).isEqualTo(4);
+        assertThat(snapshot.presentationLanes()).extracting(FactoryRuntime.ThreadSnapshot::recipeId)
+                .containsExactlyInAnyOrderElementsOf(ids);
+        assertThat(snapshot.presentationLanes()).allSatisfy(lane -> assertThat(lane.tick()).isZero());
+        assertThat(cell.input().itemHandler().amount(0)).isZero();
     }
 
     @Test
-    void reforming_a_replaced_factory_component_clears_the_stale_active_lane() {
-        ResourceLocation machineId = MMCR.id("sync_factory_reform_machine");
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        BlockPos schedulerPos = controller.getBlockPos().offset(-1, 0, 0);
-        BlockArray pattern = new BlockArray(Map.of(new BlockPos(1, 0, 0),
-                new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("factory_controller").get())));
-        DynamicMachine machine = new DynamicMachine(machineId, "Sync Factory Reform",
-                pattern,
-                MachineControllerSpec.defaultsFor(machineId),
-                PortRequirementSpec.none(), List.of(), Map.of(), 1, false, true, 1);
-        RuntimeTestFixtures.registerRecipePool(machine.registryName());
-        FactorySchedulerBlockEntity scheduler = new FactorySchedulerBlockEntity(schedulerPos,
-                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
-        RuntimeTestFixtures.formStructureWithComponents(controller, machine, scheduler);
-        controller.componentRuntime().replaceComponents(List.of(
-                new ProcessingComponent(null, scheduler, scheduler.getBlockPos(), BlockPos.ZERO, (String) null)));
-        controller.setFormed(true);
-        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("sync_factory_reform_recipe"), machineId, 20,
-                List.of(), List.of());
-        RecipeRegistry.registerStatic(recipe);
-
-        controller.serverTick();
-        resolveSharedRequests(controller);
+    void reforming_a_replaced_factory_component_clears_the_stale_active_lane() throws Exception {
+        var cell = form("sync_factory_reform_machine", 1);
+        var controller = cell.owner();
+        cell.stock(Items.IRON_INGOT, 1);
+        var source = cell.recipe("sync_factory_reform_recipe", 20, item(Items.IRON_INGOT));
+        var receipts = new ArrayList<Boolean>();
+        controller.submitRecipeCandidate(materialMatch(controller, source), receipts::add);
+        assertThat(receipts).containsExactly(true);
         assertThat(controller.runtimeSnapshot().factory().active()).isTrue();
 
-        FactorySchedulerBlockEntity replacement = new FactorySchedulerBlockEntity(schedulerPos,
-                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
+        var old = controller.getFactoryController();
+        var pos = old.getBlockPos();
+        var replacement = new FactorySchedulerBlockEntity(pos, old.getBlockState());
+        old.setRemoved();
         RuntimeTestFixtures.replaceBlockEntity(controller, replacement);
-        controller.onStructureBlockChanged(schedulerPos);
-        for (int tick = 0; tick < 32 && controller.structureSnapshot().dirty(); tick++) {
-            RuntimeTestFixtures.advanceGameTime(controller.getLevel());
-            controller.tickStructure((ServerLevel) controller.getLevel(), controller.getBlockPos());
-        }
-
+        controller.onStructureBlockChanged(pos);
+        for (int tick = 0; tick < 32 && controller.getFactoryController() != replacement; tick++) runLevelTick(level);
+        assertThat(controller.getFactoryController()).isSameAs(replacement);
+        assertThat(cell.input().itemHandler().amount(0)).isZero();
+        assertThat(cell.output().itemHandler().amount(0)).isZero();
         MachineStateSnapshot reformed = new ControllerSyncRuntime().machineState(controller.runtimeSnapshot());
         assertThat(reformed.active()).isFalse();
         assertThat(reformed.activeFactoryThreadCount()).isZero();
     }
 
     @Test
-    void recipe_failure_is_projected_from_a_real_controller_start_attempt() {
-        ResourceLocation machineId = MMCR.id("sync_failure_machine");
-        DynamicMachine machine = new DynamicMachine(machineId, "Sync Failure",
-                new BlockArray(Map.of(new BlockPos(1, 0, 0), new BlockPredicate.OfBlock(Blocks.IRON_BLOCK))),
-                MachineControllerSpec.defaultsFor(machineId));
-        RuntimeTestFixtures.registerRecipePool(machine.registryName());
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        RuntimeTestFixtures.formStructure(controller, machine);
-        MachineRecipe recipe = RecipeTestSupport.create(MMCR.id("sync_failure_recipe"), machineId, 20,
-                List.of(), List.of(), List.of(), 0, 1, false, List.of(), List.of(
-                new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1,
-                        ItemStack.EMPTY)));
-        RecipeRegistry.registerStatic(recipe);
-
-        controller.serverTick();
-        resolveSharedRequests(controller);
+    void recipe_failure_is_projected_from_a_real_controller_start_attempt() throws Exception {
+        var cell = form("sync_failure_machine", 0);
+        var controller = cell.owner();
+        RecipeRegistry.registerStatic(cell.recipe("sync_failure_recipe", 20, item(Items.IRON_INGOT)));
+        runLevelTick(level);
         MachineStateSnapshot state = new ControllerSyncRuntime().machineState(controller.runtimeSnapshot());
 
         assertThat(state.active()).isFalse();
@@ -481,12 +398,13 @@ class ControllerSyncRuntimeTest {
         RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY,
                 ConnectionType.NEOFORGE);
 
-        PktFactoryControllerStatePayload.STREAM_CODEC.encode(buffer, payload);
-        PktFactoryControllerStatePayload decoded = PktFactoryControllerStatePayload.STREAM_CODEC.decode(buffer);
-
-        assertThat(decoded.controllerPos()).isEqualTo(BlockPos.ZERO);
-        assertThat(decoded.snapshot()).isEqualTo(payload.snapshot());
-        assertThat(decoded.snapshot().presentationLanes()).hasSize(2);
+        try {
+            PktFactoryControllerStatePayload.STREAM_CODEC.encode(buffer, payload);
+            PktFactoryControllerStatePayload decoded = PktFactoryControllerStatePayload.STREAM_CODEC.decode(buffer);
+            assertThat(decoded.controllerPos()).isEqualTo(BlockPos.ZERO);
+            assertThat(decoded.snapshot()).isEqualTo(payload.snapshot());
+            assertThat(decoded.snapshot().presentationLanes()).hasSize(2);
+        } finally { buffer.release(); }
     }
 
     private static ControllerRuntimeSnapshot runtimeSnapshot() {
@@ -516,17 +434,4 @@ class ControllerSyncRuntimeTest {
                 crafting, factory, List.of(), List.of(), List.of("mmcr:steel"), "mmcr:machine", "machine", 1,
                 true, true, 1, 2, 8, Map.of());
     }
-
-    private void resolveSharedRequests(MachineControllerBlockEntity controller) {
-        level = (ServerLevel) controller.getLevel();
-        SharedIoCoordinator sharedIo = SharedIoCoordinator.get(level);
-        MachineAsyncCoordinator async = MachineAsyncCoordinator.get(level);
-        long gameTime = level.getGameTime();
-        sharedIo.beginLevelTick(gameTime);
-        async.beginLevelTick(gameTime);
-        sharedIo.resolve(level);
-        async.completeUntilIdleForTesting(() -> sharedIo.resolve(level));
-        MachineControllerBlockEntity.flushQueuedAsyncRuntimeState(level);
-    }
-
 }

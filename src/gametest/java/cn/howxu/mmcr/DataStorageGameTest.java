@@ -1,8 +1,6 @@
 package cn.howxu.mmcr;
 
 import cn.howxu.mmcr.api.data.DataValue;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.BlockPredicate;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
@@ -244,8 +242,6 @@ public final class DataStorageGameTest {
     }
 
     public void recipeSnapshotLoadsWithoutStartCallbackRerun(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
         ResourceLocation machineId = MMCR.id("task7_recipe_snapshot");
         BlockPos controllerPos = new BlockPos(3, 1, 3);
         BlockPos inputPos = controllerPos.west();

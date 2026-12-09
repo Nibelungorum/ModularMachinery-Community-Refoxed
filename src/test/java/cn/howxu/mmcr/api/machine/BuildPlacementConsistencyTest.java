@@ -3,20 +3,26 @@ package cn.howxu.mmcr.api.machine;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.internal.assembly.MultiblockAssemblyService;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
@@ -25,6 +31,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -134,6 +141,47 @@ class BuildPlacementConsistencyTest {
 
         assertThat(controller.assemblyPattern(machine).pattern().keySet())
                 .containsExactlyInAnyOrderElementsOf(stage2.pattern().keySet());
+    }
+
+    @ParameterizedTest @ValueSource(ints = {1, 2})
+    void cold_restore_waits_for_the_saved_stage_not_an_unbuilt_extension(int savedStage) throws Exception {
+        var near = BlockPos.ZERO.east();
+        var far = BlockPos.ZERO.east(16);
+        var iron = new BlockPredicate.OfBlock(Blocks.IRON_BLOCK);
+        var machine = stagedFixture(MACHINE_ID, new BlockArray(Map.of(near, iron)),
+                new BlockArray(Map.of(near, iron, far, new BlockPredicate.OfBlock(Blocks.GOLD_BLOCK))));
+        MachineRegistry.register(machine);
+        var original = controllerFor(machine);
+        RuntimeTestFixtures.formStructure(original, machine, savedStage);
+        var level = (ServerLevel) original.getLevel();
+        try {
+            assertThat(original.currentStructureSnapshot().matchedStage()).isEqualTo(savedStage);
+            var saved = original.saveWithFullMetadata(level.registryAccess());
+            var pos = original.getBlockPos();
+            original.onChunkUnloaded();
+            original.setRemoved();
+            var cold = RuntimeTestFixtures.controllerEntity(MACHINE_ID, pos, original.getBlockState());
+            RuntimeTestFixtures.replaceBlockEntity(original, cold);
+            var home = new ChunkPos(pos);
+            long localChunk = LevelStub.chunkKey(home.x, home.z);
+            RuntimeTestFixtures.setLoadedChunks(level, Set.of(localChunk));
+            cold.loadWithComponents(saved, level.registryAccess());
+            cold.onLoad();
+            RuntimeTestFixtures.runLevelTick(level);
+            if (savedStage == 2) {
+                assertThat(cold.runtimeRestorationComplete()).isFalse(); // Do not downgrade a partially loaded machine.
+                var extension = new ChunkPos(pos.offset(far));
+                RuntimeTestFixtures.setLoadedChunks(level, Set.of(localChunk, LevelStub.chunkKey(extension.x, extension.z)));
+                cold.requestImmediateStructureCheck();
+                RuntimeTestFixtures.runLevelTick(level);
+            }
+            assertThat(cold.runtimeRestorationComplete()).isTrue();
+            assertThat(cold.currentStructureSnapshot().matchedStage()).isEqualTo(savedStage);
+        } finally {
+            LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+            MachineRegistry.clearForTesting();
+            MachineRegistry.restoreStartupForTesting();
+        }
     }
 
     /**

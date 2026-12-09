@@ -2,6 +2,7 @@ package cn.howxu.mmcr.internal.runtime;
 
 import net.minecraft.server.level.ServerLevel;
 
+import java.util.ArrayDeque;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.TreeMap;
@@ -13,6 +14,32 @@ import java.util.WeakHashMap;
 final class LevelRecipeSchedule {
     private static final Map<ServerLevel, LevelRecipeSchedule> LEVELS = new WeakHashMap<>();
     private final TreeMap<Long, LinkedHashSet<Deadline>> due = new TreeMap<>();
+
+    private final ArrayDeque<Runnable> postHooks = new ArrayDeque<>();
+    private boolean inPost;
+    private long completedTick = Long.MIN_VALUE;
+
+    static long earnedThrough(ServerLevel level) {
+        var schedule = LEVELS.get(level);
+        long now = level.getGameTime();
+        return schedule != null && schedule.completedTick == now ? now : now - 1;
+    }
+
+    static void afterRecipeTick(ServerLevel level, Runnable action) {
+        LEVELS.computeIfAbsent(level, ignored -> new LevelRecipeSchedule()).postHooks.addLast(action);
+    }
+
+    static void settlePost(ServerLevel level, Runnable settle) {
+        var schedule = LEVELS.computeIfAbsent(level, ignored -> new LevelRecipeSchedule());
+        if (schedule.inPost) return;
+        schedule.inPost = true;
+        try {
+            dispatch(level);
+            settle.run();
+            if (level.tickRateManager().runsNormally()) schedule.completedTick = level.getGameTime();
+            while (!schedule.postHooks.isEmpty()) schedule.postHooks.removeFirst().run();
+        } finally { schedule.inPost = false; }
+    }
 
     final class Deadline {
         final ServerLevel level;

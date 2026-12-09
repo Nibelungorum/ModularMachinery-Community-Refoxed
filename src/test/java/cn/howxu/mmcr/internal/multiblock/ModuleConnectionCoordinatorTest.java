@@ -411,7 +411,7 @@ class ModuleConnectionCoordinatorTest {
         blocks.put(moduleNormal, Blocks.STONE);
         blocks.put(hostInterface, ModBlocks.SMART_INTERFACE.get());
         blocks.put(moduleInterface, ModBlocks.SMART_INTERFACE.get());
-        TestServerLevel level = serverLevel(blocks, List.of(host, module, coupler), chunksLoaded);
+        TestServerLevel level = serverLevel(blocks, List.of(host, module, coupler), true);
         RuntimeTestFixtures.attachLevel(host, level);
         RuntimeTestFixtures.attachLevel(module, level);
         coupler.setLevel(level);
@@ -430,6 +430,8 @@ class ModuleConnectionCoordinatorTest {
                 module.tickStructure(level, modulePos);
             assertThat(module.structureSnapshot().formed()).as("module " + module.structureSnapshot()).isTrue();
         }
+        // The unavailable-chunk case validates an already formed machine after unload.
+        level.chunksLoaded = chunksLoaded;
         return new FormationFixture(level, host, module, coupler, hostPos, modulePos, couplerPos);
     }
 

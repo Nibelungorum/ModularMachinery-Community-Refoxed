@@ -1,8 +1,6 @@
 package cn.howxu.mmcr.compat.mekanism;
 
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
-import cn.howxu.mmcr.api.capability.CapabilityHost;
-import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.CapabilityType;
 import cn.howxu.mmcr.api.capability.CapabilityView;
 import cn.howxu.mmcr.api.capability.MachineCapability;
@@ -20,21 +18,19 @@ import cn.howxu.mmcr.api.compat.mekanism.MekanismFailureReasons;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
-import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
-import cn.howxu.mmcr.api.recipe.RecipeRegistry;
-import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
+import cn.howxu.mmcr.api.machine.DynamicMachine;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.MMCR;
-import cn.howxu.mmcr.LevelStub;
-import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
+import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedMekanismBridge;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
-import cn.howxu.mmcr.registry.ModBlockEntities;
-import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.util.IOType;
 import com.mojang.serialization.JsonOps;
 import mekanism.api.MekanismAPI;
@@ -46,13 +42,17 @@ import mekanism.api.chemical.attribute.ChemicalAttributeValidator;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
-import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.resources.ResourceKey;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -113,6 +113,7 @@ class ChemicalConsumeChanceTest {
     @BeforeAll
     static void bootstrapMinecraft() throws Exception {
         TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
         BuiltinFailureReasons.register();
         MekanismBridgeBootstrap.bootstrap();
     }
@@ -194,7 +195,7 @@ class ChemicalConsumeChanceTest {
         for (boolean consume : List.of(false, true)) {
             tank.setStack(new ChemicalStack(chemical, 1_000L));
             var context = new PlanningContext(1L, 0, false, new PlanningReservations(), Map.of(),
-                    null, null, sampled(consume));
+                    null, null, new Sampling(() -> consume ? 0D : 0.75D));
             var plan = handler.plan(requirement, List.of(port), context);
             assertThat(plan.successful()).isTrue();
             assertThat(plan.reserve(1L, new PlanningReservations())).isNull();
@@ -210,98 +211,75 @@ class ChemicalConsumeChanceTest {
     }
 
     @Test
-    void retained_probabilistic_chemical_is_rechecked_without_a_second_consumption_roll() throws Exception {
-        TestBootstrap.bootstrap();
+    void a_missed_startup_chemical_draw_is_not_a_continuous_condition_and_the_next_start_still_needs_chemical() throws Exception {
         try (var requirements = RequirementHandlerRegistry.openTestScope();
              var ignored = ServerThreadTestScope.open()) {
             RequirementHandlerRegistry.register(LoadedChemicalRequirement.TYPE);
             var chemical = registerChemical("retained_runtime_condition");
             var tank = new FakeChemicalTank(2_000L, ChemicalAttributeValidator.ALWAYS_ALLOW);
-            tank.setStack(new ChemicalStack(chemical, 1_000L));
-            var port = new FakeChemicalPort(tank, IOType.INPUT);
-            var controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-            var host = new ChemicalConditionHost(new BlockPos(1, 0, 0), port);
-            host.setLevel(controller.getLevel());
-            controller.componentRuntime().replaceComponents(List.of(new ProcessingComponent(null, host,
-                    host.getBlockPos(), host.getBlockPos(), List.of())));
-            controller.setFormed(true);
-            var runtime = new CraftingRuntime(controller, controller.componentRuntime());
+            var host = RuntimeTestFixtures.capabilityPort(BlockPos.ZERO.east(), new FakeChemicalPort(tank, IOType.INPUT));
+            var fe = RuntimeTestFixtures.energyInput(BlockPos.ZERO.south());
+            var output = RuntimeTestFixtures.itemOutput(BlockPos.ZERO.west());
+            var id = MMCR.id("retained_chemical_machine");
+            var controller = RuntimeTestFixtures.formedController(new DynamicMachine(id, id.getPath(),
+                    RuntimeTestFixtures.portPattern(host, fe, output)), host, fe, output);
+            var level = (ServerLevel) controller.getLevel();
+            var runtime = RuntimeTestFixtures.craftingRuntime(controller);
+            fe.energyStorage().setAmount(100);
             var requirement = new LoadedChemicalRequirement(RecipeModifier.IOType.INPUT,
                     ChemicalIngredient.chemical(chemical.key().location(), 500L), 1F, List.of(), 0.5F);
-            var recipe = MachineRecipe.fromCanonical(MMCR.id("retained_chemical_runtime"), MMCR.id("test_cube"), 2,
-                    List.of(requirement), List.of(), List.of(), 0, 1, false, false, false, Set.of());
-            var previous = RecipeRegistry.dynamicSnapshot();
+            var recipe = MachineRecipe.fromCanonical(MMCR.id("retained_chemical_runtime"), id, 2,
+                    List.of(requirement, new EnergyRequirement(7), MachineRequirement.itemOutput(new ItemStack(Items.GOLD_NUGGET))),
+                    List.of(), List.of(), 0, 1, false, false, false, Set.of());
             var handler = LoadedMekanismBridge.chemicalHandler();
             var startup = new AtomicBoolean(true);
             var checks = new AtomicInteger();
-            var sample = sampled(false);
+            var sample = new Sampling(() -> 0.75D);
             var delegateField = LoadedChemicalRequirement.class.getDeclaredField("delegate");
             delegateField.setAccessible(true);
             @SuppressWarnings("unchecked")
             var previousHandler = (RequirementHandler<LoadedChemicalRequirement>) delegateField.get(null);
             LoadedChemicalRequirement.installHandler((value, capabilities, context) -> {
-                if (!startup.get()) {
-                    assertThat(value.consumeChance()).isZero();
-                    checks.incrementAndGet();
-                }
+                if (!startup.get()) checks.incrementAndGet();
                 return handler.plan(value, capabilities, new PlanningContext(context.requestedParallelism(),
                         context.requirementIndex(), context.allowPartialOutputs(), context.reservations(),
                         context.outputPolicies(), context.inputRouting(), context.inputScope(),
                         startup.get() ? sample : context.sampling(), context.reservationOwner()));
             });
             try {
-                RecipeRegistry.replaceDynamic(Map.of(recipe.id(), recipe));
-                assertThat(runtime.start(recipe, 1L).isCrafting()).isTrue();
+                var receipts = new ArrayList<Boolean>();
+                tank.setStack(new ChemicalStack(chemical, 1_000L));
+                var match = RuntimeTestFixtures.materialMatch(controller, recipe);
+                tank.setEmpty();
+                controller.submitRecipeCandidate(match, receipts::add);
+                assertThat(receipts).containsExactly(false);
+                tank.setStack(new ChemicalStack(chemical, 1_000L));
+                controller.submitRecipeCandidate(match, receipts::add);
+                assertThat(receipts).containsExactly(false, true);
+                assertThat(tank.amount()).isEqualTo(1_000L);
+                assertThat(runtime.activeRecipe().inputConsumptionPlan().consumedInputBatches()).containsExactly(0, 0, 0);
                 startup.set(false);
                 tank.setEmpty();
-                LevelStub.setGameTime(controller.getLevel(), 1L);
-                runtime.tick();
-                assertThat(runtime.tickCount()).isZero();
-                assertThat(runtime.failure()).isNotNull();
-                tank.setStack(new ChemicalStack(chemical, 1_000L));
-                for (int tick = 2; tick <= 3; tick++) {
-                    LevelStub.setGameTime(controller.getLevel(), tick);
-                    runtime.tick();
-                }
+                RuntimeTestFixtures.runLevelTick(level);
+                RuntimeTestFixtures.runLevelTick(level);
                 assertThat(runtime.finishPending()).isTrue();
                 assertThat(runtime.ledger().state().finalTickPaid()).isTrue();
-                runtime.finish();
+                assertThat(checks.get()).isZero();
+                assertThat(fe.energyStorage().getAmountAsLong()).isEqualTo(86);
+                assertThat(output.itemHandler().amount(0)).isZero();
+                RuntimeTestFixtures.runLevelTick(level); RuntimeTestFixtures.endLevelTick(level);
                 assertThat(runtime.active()).isFalse();
-                assertThat(checks.get()).isGreaterThanOrEqualTo(2);
-                assertThat(tank.amount()).isEqualTo(1_000L);
+                assertThat(output.itemHandler().amount(0)).isOne();
+                startup.set(true);
+                controller.submitRecipeCandidate(match, receipts::add);
+                assertThat(receipts).containsExactly(false, true, false);
+                assertThat(fe.energyStorage().getAmountAsLong()).isEqualTo(86);
+                assertThat(tank.amount()).isZero();
             } finally {
-                try { runtime.invalidate(); }
-                finally {
-                    LoadedChemicalRequirement.installHandler(previousHandler);
-                    RecipeRegistry.replaceDynamic(previous);
-                }
+                LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+                LoadedChemicalRequirement.installHandler(previousHandler);
             }
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Sampling sampled(boolean consume) throws ReflectiveOperationException {
-        var sample = new Sampling();
-        var inputs = Sampling.class.getDeclaredField("inputs");
-        inputs.setAccessible(true);
-        ((Map<Integer, RequirementHandlerSupport.ConsumeProfile>) inputs.get(sample)).put(0,
-                new RequirementHandlerSupport.ConsumeProfile(new boolean[]{consume}, 0.5F));
-        return sample;
-    }
-
-    /** Native capability owner for the real runtime condition regression.
-     * @author howxu <dev@howxu.cn>
-     */
-    private static final class ChemicalConditionHost extends BlockEntity implements CapabilityHost {
-        private final CapabilitySnapshot snapshot;
-
-        ChemicalConditionHost(BlockPos pos, MachineCapability capability) {
-            super(ModBlockEntities.BES.get("item_input_bus").get(), pos,
-                    ModBlocks.BLOCKS.get("item_input_bus").get().defaultBlockState());
-            snapshot = new CapabilitySnapshot(List.of(capability));
-        }
-
-        @Override public CapabilitySnapshot capabilitySnapshot() { return snapshot; }
     }
 
     @Test
@@ -395,6 +373,9 @@ class ChemicalConsumeChanceTest {
         public CapabilityType type() {
             return view.type();
         }
+
+        @Override
+        public CapabilityDirections directions() { return view.directions(); }
 
         @Override
         public CapabilityView view() {

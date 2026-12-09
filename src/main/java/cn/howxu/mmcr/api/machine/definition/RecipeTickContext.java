@@ -6,6 +6,7 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 
 import java.util.AbstractList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.UnaryOperator;
 import java.util.Objects;
@@ -45,8 +46,8 @@ public record RecipeTickContext(MachineBehaviorContext machineContext, MachineRe
         this.currentTick = currentTick;
         this.totalTick = totalTick;
         this.parallelism = parallelism;
-        this.requirements = readOnlyRequirements(requirements);
-        this.outputs = readOnlyOutputs(outputs);
+        this.requirements = Collections.unmodifiableList(readOnlyRequirements(requirements));
+        this.outputs = Collections.unmodifiableList(readOnlyOutputs(outputs));
         this.capabilitySnapshot = Objects.requireNonNull(capabilitySnapshot, "capabilitySnapshot");
     }
     public static List<MachineRequirement> readOnlyRequirements(List<MachineRequirement> values) {

@@ -194,7 +194,8 @@ public final class RecipeSearchGameTest {
                                           List<MachineRequirement> requirements, long maximumParallelism) {
         MachineRecipe recipe = MachineRecipe.fromCanonical(MMCR.id("search_runtime_oracle"), MMCR.id("search_runtime_pool"),
                 20, requirements, List.of(), List.of(), 0, 1, false, true, false, Set.of());
-        var expected = new CraftingContext(capabilities).planStartResult(recipe, maximumParallelism);
+        var expected = new CraftingContext(capabilities).planRequirements(requirements.stream()
+                .filter(rule -> RecipeSearchCapture.searchesInput(rule.searchProjection())).toList(), 1L, Map.of());
         var runtime = new ControllerRuntimeSnapshot(StructureSnapshot.empty(), 0L, 0L, 0L, Map.of(), Map.of(), Set.of(),
                 ModuleConnectionStatus.notRequired(), 0, null, null, List.of(), List.of(), List.of(), "", "", 0,
                 false, false, 0, 0, maximumParallelism);
@@ -203,12 +204,11 @@ public final class RecipeSearchGameTest {
         Thread owner = Thread.currentThread();
         var actual = CompletableFuture.supplyAsync(() -> {
             if (Thread.currentThread() == owner) throw new AssertionError("Search must execute on a worker");
-            return new RecipeSearchPlanner(snapshot).advance();
+            return new RecipeSearchPlanner(snapshot).advance(1);
         }).join();
         if (expected.successful()) {
-            helper.assertTrue(actual instanceof RecipeSearchPlanner.Match match
-                            && match.parallelism() == expected.plan().parallelism()
-                            && match.scope().equals(expected.plan().inputScope()),
+            helper.assertTrue(actual instanceof RecipeSearchPlanner.Batch batch
+                            && batch.candidates().size() == 1 && batch.candidates().getFirst().scope().equals(expected.plan().inputScope()),
                     "Native snapshot match must retain synchronous scope and feasible parallelism: " + actual);
         } else {
             helper.assertTrue(actual instanceof RecipeSearchPlanner.NoMatch noMatch
@@ -216,7 +216,7 @@ public final class RecipeSearchGameTest {
                             && noMatch.failures().getFirst().reasonId().equals(expected.failure().reason().id()),
                     "Native snapshot rejection must retain the synchronous failure kind: " + actual);
         }
-        return expected;
+        return new CraftingContext(capabilities).planStartResult(recipe, maximumParallelism);
     }
 
     /** Runtime lightning storage for differential search checks.

@@ -821,12 +821,12 @@ class MekanismRecipeHandlerTest {
             request = AsyncRequirementPlanner.captureRecipeSearch(runtime, List.of(recipe), 16L, snapshot,
                     List.of(), 0L, new EffectiveRecipeSet.Cache());
         }
-        var actual = CompletableFuture.supplyAsync(request::search).join();
+        var actual = CompletableFuture.supplyAsync(() -> request.search(1)).join();
         assertThat(actual.requiresMainThreadReplan()).isFalse();
         assertThat(actual.failure()).isNull();
-        assertThat(actual.result().success()).isEqualTo(expected.successful());
-        if (expected.successful()) assertThat(actual.result().planningResult().plan().parallelism()).isEqualTo(expected.plan().parallelism());
-        else assertThat(actual.result().failure().reason()).isEqualTo(expected.failure().reason());
+        if (expected.successful() || !requirement.io().isInput()) assertThat(actual.matches())
+                .extracting(match -> match.recipe()).containsExactly(recipe);
+        else assertThat(actual.missed().failure().reason()).isEqualTo(expected.failure().reason());
     }
 
     private static cn.howxu.mmcr.api.capability.plan.PlanningContext testContext() {

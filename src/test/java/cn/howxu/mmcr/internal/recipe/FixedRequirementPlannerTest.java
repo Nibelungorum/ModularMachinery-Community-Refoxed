@@ -98,13 +98,22 @@ class FixedRequirementPlannerTest {
         assertThat(installed(planner, new CapabilitySnapshot(List.of(second, first, ignored)), requirement).plan().commit()).isTrue();
         assertThat(a.getAmountAsLong()).isZero();
         assertThat(b.getAmountAsLong()).isOne();
-        var replacement = new CapabilitySnapshot(List.of(output(c), first, ignored));
+        class FixedOutputProbe extends AdmissionCapability implements FixedPlanningRoute {
+            int reads;
+            FixedOutputProbe() { super(0); }
+            @Override public CapabilityView view() { reads++; return super.view(); }
+        }
+        var taggedPort = new FixedOutputProbe();
+        var replacement = new CapabilitySnapshot(List.of(output(c), first, ignored, taggedPort));
         assertThat(installed(planner, replacement, requirement).plan().commit()).isTrue();
         assertThat(c.getAmountAsLong()).isOne();
-        int beforeTagged = ignored.reads;
+        // Tags are live on candidate outputs. An input-only occurrence is not a candidate for this route.
+        int beforeTagged = taggedPort.reads;
+        int excludedReads = ignored.reads;
         var tagged = new EnergyRequirement(RecipeModifier.IOType.OUTPUT, 1L, List.of("other"));
         var taggedResult = installed(planner, replacement, tagged);
-        assertThat(ignored.reads).isGreaterThan(beforeTagged);
+        assertThat(taggedPort.reads).isGreaterThan(beforeTagged);
+        assertThat(ignored.reads).isEqualTo(excludedReads);
         assertThat(taggedResult.successful()).isEqualTo(fixed(List.of(tagged), replacement.capabilities(), 1L, List.of(0), Map.of()).successful());
     }
 

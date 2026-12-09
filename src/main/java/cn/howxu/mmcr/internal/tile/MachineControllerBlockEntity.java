@@ -1578,7 +1578,14 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     public boolean recipeExecutionEligible(ServerLevel server) {
-        return !redstonePaused && server.tickRateManager().runsNormally() && isLoadedRecipeOwner(server);
+        if (redstonePaused || !server.tickRateManager().runsNormally() || !isLoadedRecipeOwner(server)) return false;
+        // A break event may have preceded the world write, after this level's structure turn.
+        if (!pendingStructureChanges.isEmpty()) {
+            StructureCheckSchedule.checkLoadedController(server, worldPosition);
+            if (!isLoadedRecipeOwner(server)) return false;
+        }
+        var structure = currentStructureSnapshot();
+        return structure.formed() && structure.structureAreaLoaded();
     }
 
     public boolean isLoadedRecipeOwner(ServerLevel server) {
@@ -1661,14 +1668,14 @@ public class MachineControllerBlockEntity extends BlockEntity {
         List<MachineOutputAmount> aggregated = aggregateFactoryLaneOutputs(controllerRuntime.factoryRuntime());
         if (!aggregated.isEmpty()) return aggregated;
         CraftingRuntime crafting = controllerRuntime.craftingRuntime();
-        return crafting == null ? List.of() : scaleOutputs(crafting.activeOutputs(), crafting.parallelism());
+        return crafting == null ? List.of() : scaleOutputs(crafting);
     }
 
     private static List<MachineOutputAmount> aggregateFactoryLaneOutputs(FactoryRuntime factory) {
         record Group(Object type, Object identity) {}
         Map<Object, Aggregate> aggregates = new LinkedHashMap<>();
         for (CraftingRuntime lane : factory.activeRuntimes()) {
-            for (MachineOutputAmount output : scaleOutputs(lane.activeOutputs(), lane.parallelism())) {
+            for (MachineOutputAmount output : scaleOutputs(lane)) {
                 MachineOutput owned = output.output();
                 Object identity = owned.aggregationIdentity();
                 Object key = identity == null ? new Object() : new Group(owned.outputType(), identity);
@@ -1681,13 +1688,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
         return List.copyOf(merged);
     }
 
-    private static List<MachineOutputAmount> scaleOutputs(List<MachineOutput> outputs, long parallelism) {
-        return outputs.stream().map(output -> scaleOutput(output, parallelism)).toList();
-    }
-
-    private static MachineOutputAmount scaleOutput(MachineOutput output, long parallelism) {
-        long amount = MachineOutput.scaledAmount(output);
-        return new MachineOutputAmount(output, SaturatingLong.multiply(amount, parallelism));
+    private static List<MachineOutputAmount> scaleOutputs(CraftingRuntime lane) {
+        var active = lane.activeRecipe();
+        return active != null && active.hasEffectiveExecutionSnapshot() ? active.effectiveOutputAmounts()
+                : MachineOutputAmount.scaled(lane.activeOutputs(), lane.parallelism());
     }
 
     private static final class Aggregate {
@@ -1966,7 +1970,17 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 if (componentRuntime().hasTickFacets() && !hasActiveOperation()) runtime.craftingRuntime().tickIdle();
                 if (recipe.hasIdleEnd() && !hasActiveOperation()) invokeServerTickCallback("idleEnd", recipe.idleEnd(), machine);
             } finally {
-                if (recipe.hasPostServerTick()) invokeServerTickCallback("postServerTick", recipe.postServerTick(), machine);
+                if (recipe.hasPostServerTick()) {
+                    if (hasActiveOperation() && level instanceof ServerLevel server) {
+                        long epoch = lifecycleEpoch;
+                        discovery.afterRecipeTick(server, () -> {
+                            if (epoch == lifecycleEpoch && localTickMachine == machine && !redstonePaused && isLoadedRecipeOwner(server)) {
+                                invokeServerTickCallback("postServerTick", recipe.postServerTick(), machine);
+                                syncOpenControllerScreenText();
+                            }
+                        });
+                    } else invokeServerTickCallback("postServerTick", recipe.postServerTick(), machine);
+                }
             }
         }
     }
@@ -2119,9 +2133,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private StructureSnapshot structureForCheck() {
-        if (getClass() != MachineControllerBlockEntity.class) return currentRuntimeSnapshot().structure();
         ensureFactoryRuntimeLoaded();
-        return runtime.currentStructureSnapshot();
+        return currentStructureSnapshot();
     }
 
     private void checkStructurePass() {
@@ -2146,6 +2159,14 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 ? ServerConfig.structureSafetyCheckIntervalTicks() : structureCheckIntervalTicks()), true);
         Direction facing = getBlockState().getValue(MachineControllerBlock.FACING);
         Machine configuredMachine = structure.configuredMachine();
+        if (!runtimeTopologyReady && pendingRuntimeRegistries != null && configuredMachine != null) {
+            // Keep pending payments and pattern memory until the saved stage can be checked.
+            // Older saves without a stage cannot distinguish its ports from another stage's.
+            int savedStage = structure.matchedStage();
+            for (var candidate : candidatePatterns(configuredMachine, facing)) {
+                if ((savedStage == 0 || candidate.stageNumber() == savedStage) && !isPatternAreaLoaded(candidate.pattern())) return;
+            }
+        }
         if (facing.getAxis().isVertical() && configuredMachine != null && !configuredMachine.controller().allowVerticalFacing()) {
             resetMachine();
             return;
@@ -2853,8 +2874,8 @@ public class MachineControllerBlockEntity extends BlockEntity {
             recordStructureMismatch(candidate, getBlockState().getValue(MachineControllerBlock.FACING),
                     candidatePattern.pattern(), replacements, candidatePattern.compiled() != null && candidatePattern.compiled().stateSensitive(),
                     scanResult.mismatch().orElse(null));
-            if (currentRuntimeSnapshot().structure().formed()
-                    && candidatePattern.stageNumber() == currentRuntimeSnapshot().structure().matchedStage()) {
+            if (currentStructureSnapshot().formed()
+                    && candidatePattern.stageNumber() == currentStructureSnapshot().matchedStage()) {
                 resetMachine(true, true, false);
             }
             publishStructureWork(state -> state.withPendingInvalidation(false)
@@ -2929,7 +2950,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return false;
         }
 
-        StructureSnapshot currentStructure = currentRuntimeSnapshot().structure();
+        StructureSnapshot currentStructure = structureForCheck();
         boolean stableFormation = currentStructure.formed()
                 && runtime.formationIdentityMatches(candidate, rotatedPattern, stageCompiled, facing,
                 candidatePattern.rollFacing(), candidatePattern.stageNumber())
@@ -3023,7 +3044,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         Direction rollFacing = getBlockState().getValue(MachineControllerBlock.ROLL_FACING);
         Direction normalizedRoll = BlockRotator.normalizedRoll(facing, rollFacing);
         CandidatePattern candidatePattern = work.scanCandidate() instanceof CandidatePattern candidate ? candidate : null;
-        long currentStructureVersion = currentRuntimeSnapshot().structure().version();
+        long currentStructureVersion = currentStructureVersion();
         boolean changed = work.scan().version() != currentStructureVersion
                 || work.scan().facing() != facing
                 || work.scan().rollFacing() != normalizedRoll
@@ -3229,7 +3250,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         runtime.beginUpdateBatch();
         try {
             clearStructureDiagnosticRequest();
-            ControllerRuntimeSnapshot previousSnapshot = currentRuntimeSnapshot();
+            ControllerRuntimeSnapshot previousSnapshot = executionRuntimeSnapshot();
             StructureSnapshot previousStructure = previousSnapshot.structure();
             Set<BlockPos> previousLinkedPortPositions = previousSnapshot.linkedPortPositions();
             Machine previousMachine = previousStructure.machine();
@@ -3271,7 +3292,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             if (level instanceof ServerLevel serverLevel) ModuleConnectionCoordinator.enqueueCouplers(serverLevel, this);
             boolean componentsChanged = componentsNeedRefresh();
             boolean modifiersChanged = !previousSnapshot.foundModifiers().equals(foundModifiers);
-            boolean capabilityTopologyChanged = previousCapabilityVersion != currentRuntimeSnapshot().capabilityVersion();
+            boolean capabilityTopologyChanged = previousCapabilityVersion != componentRuntime().capabilityVersion();
             // Initial component discovery must rebind, not discard, restored paid lanes.
             if (((previousMachine != null && previousMachine != matchedMachine) || structureChanged || componentsChanged)
                     && !preserveRestoredFactory) {

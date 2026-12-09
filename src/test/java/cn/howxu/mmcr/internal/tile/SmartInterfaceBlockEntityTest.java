@@ -4,15 +4,18 @@ import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.plan.CapabilityRequests;
-import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.api.machine.DynamicMachine;
+import cn.howxu.mmcr.api.machine.MachineDefinitions;
+import cn.howxu.mmcr.api.machine.MachineRegistration;
 import cn.howxu.mmcr.api.machine.SmartInterfaceType;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
-import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
-import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.registry.ModBlockEntities;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
-import cn.howxu.mmcr.test.RecipeTestSupport;
+import cn.howxu.mmcr.test.ConfigTestSupport;
+import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.util.IOType;
 import net.minecraft.core.BlockPos;
@@ -20,12 +23,15 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.lang.reflect.Field;
+import java.util.Set;
 
 import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -154,21 +160,41 @@ class SmartInterfaceBlockEntityTest {
     }
 
     @Test
-    void direct_value_change_keeps_a_bound_active_runtime_on_its_effective_snapshot() {
-        SmartInterfaceBlockEntity owner = createSmartInterface();
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        owner.setLevel(controller.getLevel());
-        assertThat(owner.claimController(controller.getBlockPos(), MMCR.id("test_cube"), Map.of(
-                "mode", new SmartInterfaceType("mode", 1F, 0)), false)).isTrue();
-        CraftingRuntime runtime = controllerRuntime(controller);
-
-        assertThat(runtime.start(RecipeTestSupport.create(MMCR.id("smart_change_controller_runtime"),
-                MMCR.id("test_cube"), 20, List.of(), List.of()), 1).isCrafting()).isTrue();
-
-        assertThat(owner.setValue("mode", 2F)).isTrue();
-
-        assertThat(runtime.active()).isTrue();
-        assertThat(runtime.failure()).isNull();
+    void direct_value_change_keeps_a_bound_active_runtime_on_its_effective_snapshot() throws Exception {
+        TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
+        var id = MMCR.id("smart_change_controller_runtime");
+        if (MachineDefinitions.getRegistration(id) == null) {
+            MachineDefinitions.beginRegistryPhase();
+            MachineDefinitions.register(MachineRegistration.builder(id).smartInterfaceType(new SmartInterfaceType("mode", 1F, 0)).build());
+        }
+        var port = new SmartInterfaceBlockEntity(BlockPos.ZERO.east(), ModBlocks.SMART_INTERFACE.get().defaultBlockState());
+        var energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.west());
+        energy.energyStorage().setAmount(14);
+        try (var ignored = ServerThreadTestScope.open()) {
+            var controller = RuntimeTestFixtures.formedController(new DynamicMachine(id, id.getPath(),
+                    RuntimeTestFixtures.portPattern(port, energy)), port, energy);
+            var level = (ServerLevel) controller.getLevel();
+            try {
+                assertThat(port.hasController(controller.getBlockPos())).isTrue();
+                var recipe = MachineRecipe.fromCanonical(id.withSuffix("_recipe"), id, 2, List.of(new EnergyRequirement(7)),
+                        List.of(), List.of(), 0, 1, false, false, false, Set.of());
+                var receipts = new ArrayList<Boolean>();
+                controller.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(controller, recipe), receipts::add);
+                assertThat(receipts).containsExactly(true);
+                var lane = RuntimeTestFixtures.craftingRuntime(controller);
+                var paid = lane.activeRecipe();
+                RuntimeTestFixtures.runLevelTick(level);
+                assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(7);
+                assertThat(port.setValue("mode", 2F)).isTrue();
+                RuntimeTestFixtures.runLevelTick(level);
+                RuntimeTestFixtures.endLevelTick(level);
+                assertThat(lane.activeRecipe()).isSameAs(paid);
+                assertThat(lane.finishPending()).isTrue();
+                assertThat(lane.failure()).isNull();
+                assertThat(energy.energyStorage().getAmountAsLong()).isZero();
+            } finally { LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level)); }
+        }
     }
 
     @Test
@@ -207,13 +233,4 @@ class SmartInterfaceBlockEntityTest {
         return entry;
     }
 
-    private static CraftingRuntime controllerRuntime(MachineControllerBlockEntity controller) {
-        try {
-            Field field = MachineControllerBlockEntity.class.getDeclaredField("runtime");
-            field.setAccessible(true);
-            return ((MachineControllerRuntime) field.get(controller)).craftingRuntime();
-        } catch (ReflectiveOperationException exception) {
-            throw new AssertionError("Unable to access controller runtime", exception);
-        }
-    }
 }

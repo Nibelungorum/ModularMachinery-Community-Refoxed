@@ -36,7 +36,7 @@ public final class WorldPreviewCompileInput {
     private final LiquidBlockRenderer fluidModels;
     private final BlockColors blockColors;
 
-    private WorldPreviewCompileInput(BlockAndTintGetter region, BlockModelShaper blockModels,
+    WorldPreviewCompileInput(BlockAndTintGetter region, BlockModelShaper blockModels,
             LiquidBlockRenderer fluidModels, BlockColors blockColors) {
         this.region = region;
         this.blockModels = blockModels;

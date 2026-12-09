@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.internal.recipe;
 
+import cn.howxu.mmcr.MMCR;
+
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.capability.plan.CapabilityResult;
@@ -59,7 +61,7 @@ public final class RecipeInputPorts {
 
     /** Settle one whole start against current balances; never pay one ingredient while another waits in the FIFO. */
     public void submitStart(MachineControllerBlockEntity controller, List<MachineRequirement> inputs,
-                            List<Integer> indexes, PlanningContext context, BooleanSupplier valid,
+                            List<Integer> indexes, PlanningContext context, PlanningResult quote, BooleanSupplier valid,
                             Consumer<PlanningResult> settle) {
         ServerLevel level = controller.getLevel() instanceof ServerLevel server ? server : null;
         var claims = level == null ? null : StructureClaimRegistry.get(level);
@@ -72,20 +74,32 @@ public final class RecipeInputPorts {
                 && (claims == null || !claims.isDiscarded()) && routing.equals(controller.componentRuntime().inputRouting());
         var rejected = new PlanningResult(null, invalidStart());
         if (!current.getAsBoolean()) { settle.accept(rejected); return; }
-        var local = planStart(inputs, indexes, context, allowed, shared, false);
-        if (local.successful() || shared.isEmpty() || !current.getAsBoolean()) {
-            settle.accept(current.getAsBoolean() ? local : rejected);
+        boolean[] contested = {false};
+        if (!shared.isEmpty()) for (var input : inputs) {
+            topology.visitMatching(input, allowed, i -> contested[0] |= shared.contains(positions.get(i)));
+            if (contested[0]) break;
+        }
+        if (!contested[0]) {
+            settle.accept(current.getAsBoolean() ? quote : rejected);
             return;
         }
         SharedIoCoordinator.get(level).enqueueStartDebit(() -> {
             if (!current.getAsBoolean()) { settle.accept(rejected); return; }
-            var result = planStart(inputs, indexes, context, allowed, claims.sharedPortsOf(controller.getBlockPos()), true);
+            PlanningResult result;
+            try {
+                result = planStart(inputs, indexes, context, allowed, claims.sharedPortsOf(controller.getBlockPos()));
+            } catch (RuntimeException exception) {
+                MMCR.LOG.warn("Queued recipe pricing failed at {}", controller.getBlockPos(), exception);
+                result = new PlanningResult(null, ExecutionStatus.blocked(BuiltinFailureReasons.RECIPE_START.id(),
+                        BuiltinFailureReasons.RECIPE_START.id(), FailureOccurrence.at(BuiltinFailureReasons.RECIPE_START,
+                                BuiltinFailureReasons.RECIPE_START.id(), FailurePhase.RECIPE_START, null, null, Map.of())));
+            }
             settle.accept(current.getAsBoolean() ? result : rejected);
         });
     }
 
     private PlanningResult planStart(List<MachineRequirement> inputs, List<Integer> indexes, PlanningContext context,
-                                     IntPredicate allowed, Set<BlockPos> shared, boolean supplement) {
+                                     IntPredicate allowed, Set<BlockPos> shared) {
         try (var ignored = PlanningReadScope.open()) {
             return new RequirementPlanner().planBoundInputs(inputs, topology, context, indexes, requirement -> {
                 if (shared.isEmpty()) return topology.matching(requirement, allowed);
@@ -94,7 +108,7 @@ public final class RecipeInputPorts {
                 topology.visitMatching(requirement, allowed, index -> {
                     var port = topology.capabilities.get(index);
                     if (!shared.contains(positions.get(index))) owned.add(port);
-                    else if (supplement) others.add(port);
+                    else others.add(port);
                 });
                 owned.addAll(others);
                 return List.copyOf(owned);
@@ -199,7 +213,14 @@ public final class RecipeInputPorts {
         /** Server-thread native settlement; a failure from planning never enters a native operation. */
         public CapabilityResult settle(BooleanSupplier valid, Runnable beforeWrite) {
             if (!current() || !valid.getAsBoolean()) return CapabilityResult.failure(invalid());
-            return commit(plan(), valid, beforeWrite);
+            try {
+                return commit(plan(), valid, beforeWrite);
+            } catch (RuntimeException exception) {
+                MMCR.LOG.warn("Native recipe debit failed at {}", controller.getBlockPos(), exception);
+                var id = requirement.type().id();
+                return CapabilityResult.failure(ExecutionStatus.blocked(id, id, FailureOccurrence.at(
+                        BuiltinFailureReasons.PER_TICK, id, FailurePhase.CAPABILITY_COMMIT, null, index, Map.of())));
+            }
         }
 
         private CapabilityResult commit(PlanningResult result, BooleanSupplier valid, Runnable beforeWrite) {

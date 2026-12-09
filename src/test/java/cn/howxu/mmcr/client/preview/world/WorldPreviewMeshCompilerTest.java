@@ -10,12 +10,15 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 
 import java.util.*;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.block.LiquidBlockRenderer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.Level;
@@ -26,11 +29,12 @@ import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Assumptions;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -193,13 +197,28 @@ class WorldPreviewMeshCompilerTest {
 
     @Test
     void productionCompileCreatesTranslucentSortMetadata() {
-        Assumptions.assumeTrue(Minecraft.getInstance() != null);
-        try (WorldPreviewMesh mesh = WorldPreviewMeshCompiler.compile(null, BlockPos.ZERO,
-                List.of(entry(0, Blocks.WATER)), Integer.MAX_VALUE,
-                new Vec3(0, 0, 0), new AtomicBoolean())) {
+        var entries = List.of(entry(0, Blocks.WATER));
+        var schema = new StructurePreviewSchema(MMCR.id("sort_water"), Map.of(BlockPos.ZERO, Blocks.WATER.defaultBlockState()), Map.of());
+        try (var level = PreviewLevel.create(schema, () -> PreviewVisibility.ALL);
+             var mesh = Minecraft.getInstance() != null
+                     ? WorldPreviewMeshCompiler.compile(level, BlockPos.ZERO, entries, Integer.MAX_VALUE, Vec3.ZERO, new AtomicBoolean())
+                     : WorldPreviewMeshCompiler.compileSnapshot(new WorldPreviewCompileInput(level, null, waterSurface(), null),
+                             BlockPos.ZERO, entries, Integer.MAX_VALUE, Vec3.ZERO, new AtomicBoolean())) {
             assertThat(mesh.meshes()).containsKey(RenderType.translucent());
             assertThat(mesh.sortStates()).containsKey(RenderType.translucent());
         }
+    }
+
+    // Only the atlas-backed vertex source is unavailable headless. Routing, buffers and sorting are real.
+    private static LiquidBlockRenderer waterSurface() {
+        return new LiquidBlockRenderer() {
+            @Override public void tesselate(BlockAndTintGetter region, BlockPos pos, VertexConsumer vertices, BlockState state, FluidState fluid) {
+                for (int corner = 0; corner < 4; corner++) {
+                    float x = corner < 2 ? 0 : 1, z = corner == 1 || corner == 2 ? 1 : 0;
+                    vertices.addVertex(x, 1, z).setColor(-1).setUv(x, z).setLight(LightTexture.FULL_BRIGHT).setNormal(0, 1, 0);
+                }
+            }
+        };
     }
 
     @Test

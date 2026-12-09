@@ -4,6 +4,8 @@ import cn.howxu.mmcr.config.ServerConfig;
 import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import com.electronwill.nightconfig.core.CommentedConfig;
 import net.neoforged.fml.config.IConfigSpec;
+import net.neoforged.neoforge.common.ModConfigSpec;
+import net.neoforged.neoforge.common.NeoForgeConfig;
 
 /** Provides configuration setup that simulates entering a world in tests.
  * @author howxu <dev@howxu.cn>
@@ -13,12 +15,33 @@ public final class ConfigTestSupport {
     }
 
     public static void ensureServerConfigLoaded() throws ReflectiveOperationException {
-        if (ServerConfig.SPEC.isLoaded()) return;
+        ensureLoaded(ServerConfig.SPEC);
+    }
+
+    private static void ensureLoaded(ModConfigSpec spec) throws ReflectiveOperationException {
+        if (spec.isLoaded()) return;
         var config = CommentedConfig.inMemory();
-        ServerConfig.SPEC.correct(config);
+        spec.correct(config);
         var constructor = Class.forName("net.neoforged.fml.config.LoadedConfig").getDeclaredConstructors()[0];
         constructor.setAccessible(true);
-        ServerConfig.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) constructor.newInstance(config, null, null));
+        spec.acceptConfig((IConfigSpec.ILoadedConfig) constructor.newInstance(config, null, null));
+    }
+
+    public static AutoCloseable removeErroringBlockEntities(boolean remove) throws ReflectiveOperationException {
+        var field = NeoForgeConfig.class.getDeclaredField("serverSpec");
+        field.setAccessible(true);
+        var spec = (ModConfigSpec) field.get(null);
+        boolean loaded = spec.isLoaded();
+        ensureLoaded(spec);
+        var value = NeoForgeConfig.SERVER.removeErroringBlockEntities;
+        boolean previous = value.get();
+        value.set(remove);
+        value.clearCache(); // NeoForge applies this setting on world restart.
+        return () -> {
+            value.set(previous);
+            value.clearCache();
+            if (!loaded) spec.acceptConfig(null);
+        };
     }
 
     public static WorkModeScope openMachineWorkMode(MachineWorkMode mode) throws ReflectiveOperationException {

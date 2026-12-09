@@ -1,9 +1,12 @@
 package cn.howxu.mmcr;
 
+import static cn.howxu.mmcr.RecipeGameTestSteps.*;
+
 import appeng.api.stacks.AEFluidKey;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.compat.mekanism.ChemicalIngredient;
 import cn.howxu.mmcr.api.machine.BlockArray;
@@ -40,9 +43,8 @@ import cn.howxu.mmcr.internal.menu.AbstractMachineMenu;
 import cn.howxu.mmcr.internal.menu.InputIsolationMenuState;
 import cn.howxu.mmcr.internal.menu.ItemBusMenu;
 import cn.howxu.mmcr.internal.menu.MachineControllerMenu;
-import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
+import cn.howxu.mmcr.internal.port.PortFamilyIds;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.runtime.PatternStartReservation;
 import cn.howxu.mmcr.internal.sync.RuntimeContentVersion;
 import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
@@ -50,6 +52,7 @@ import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
+import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.google.gson.JsonPrimitive;
 import mekanism.api.chemical.ChemicalStack;
@@ -71,7 +74,6 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.material.Fluids;
-import net.minecraft.world.level.storage.ServerLevelData;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
@@ -190,7 +192,7 @@ public final class InputIsolationGameTest {
             IOPortBlockEntity replacement = helper.getBlockEntity(replacementPos);
             fixture.controller.invalidateFormedStructure();
             fixture.controller.requestImmediateStructureCheck();
-            fixture.controller.serverTick();
+            StructureCheckSchedule.dispatchDue(helper.getLevel());
             helper.assertTrue(fixture.controller.currentStructureSnapshot().formed() && replacement != ordinary
                     && !replacement.isInputIsolated()
                     && fixture.context().inputRouting().inputPorts().stream().allMatch(port -> port.isolated()),
@@ -263,143 +265,206 @@ public final class InputIsolationGameTest {
     }
 
     public static void downstreamShardSurvivesReload(GameTestHelper helper, boolean retained) {
-        try (var fixture = fixture(helper, "shard_" + retained, "item_input_bus", "item_input_bus", "item_output_bus")) {
-            var selected = fixture.ports.getFirst();
-            var outside = fixture.ports.get(1);
-            var output = fixture.ports.getLast();
-            selected.setInputIsolated(retained);
-            outside.setInputIsolated(!retained);
-            insertItem(helper, outside, new ItemStack(Items.RED_DYE, 1));
-            var input = new Shard(true, false, 2, retained ? 0F : 1F, !retained);
-            var red = new Shard(true, true, 3, 0.25F, true);
-            var blue = new Shard(false, true, 40, 0.25F, true);
-            var redOutput = OutputAdapters.unwrap(Outputs.extension(ShardAddon.OUTPUT, red));
-            var blueOutput = OutputAdapters.unwrap(Outputs.extension(ShardAddon.OUTPUT, blue));
-            helper.assertTrue(!redOutput.aggregationIdentity().equals(blueOutput.aggregationIdentity()) && blueOutput.chance() == 0.25F,
-                    "The two colors of the same output kind retain distinct identities and their chance");
-            var requirement = RequirementAdapters.unwrap(Requirements.extension(ShardAddon.INPUT, input));
-            var legacy = RequirementAdapters.unwrap(Requirements.extension(ShardAddon.LEGACY, input));
-            helper.assertTrue(!legacy.execution().recordsStartPayment() && legacy.searchProjection() == legacy,
-                    "Legacy extension shares the carrier but does not inherit payment or search proof");
-            var recipe = recipe(fixture, "downstream", List.of(requirement, OutputRegistry.toRequirement(blueOutput, List.of())), List.of(blueOutput));
-            fixture.registerRecipe(recipe);
-            var snapshot = fixture.controller.componentRuntime().capabilitySnapshot();
-            var view = fixture.controller.currentRuntimeSnapshot();
-            for (boolean funded : List.of(false, true)) {
-                if (funded) insertItem(helper, selected, new ItemStack(Items.RED_DYE, 2));
-                var request = AsyncRequirementPlanner.captureRecipeSearch(view, List.of(recipe), 1, snapshot,
-                        List.of(), 0, new EffectiveRecipeSet.Cache());
-                var worker = request.newPlanner();
-                var outcome = worker.advance();
-                helper.assertTrue((outcome instanceof RecipeSearchPlanner.NeedsProof) == retained,
-                        "Only the extension without an exact projection requests synchronous proof");
-                if (outcome instanceof RecipeSearchPlanner.NeedsProof proof) {
-                    worker.acceptProof(request.prove(proof.request()));
-                    outcome = worker.advance();
-                }
-                var sync = fixture.context().planStartResult(recipe, 1);
-                helper.assertTrue(sync.successful() == funded && (outcome instanceof RecipeSearchPlanner.Match) == funded,
-                        "Worker and synchronous admission agree on shard availability");
-                if (!funded) helper.assertTrue(outcome instanceof RecipeSearchPlanner.NoMatch missing
-                        && missing.failures().stream().anyMatch(f -> f.reasonId().equals(sync.failure().reason().id())),
-                        "A missing shard retains its actual planning failure");
+        var fixture = fixture(helper, "shard_" + retained, "item_input_bus", "item_input_bus", "item_output_bus");
+        afterLoad(helper, fixture.controller, () -> downstreamShardSurvivesReload(helper, retained, fixture));
+    }
+
+    private static void downstreamShardSurvivesReload(GameTestHelper helper, boolean retained, Fixture fixture) {
+        var selected = fixture.ports.getFirst();
+        var outside = fixture.ports.get(1);
+        var output = fixture.ports.getLast();
+        selected.setInputIsolated(retained);
+        outside.setInputIsolated(!retained);
+        insertItem(helper, outside, new ItemStack(Items.RED_DYE, 1));
+        var input = new Shard(true, false, 2, retained ? 0F : 1F, !retained);
+        var red = new Shard(true, true, 3, 0.25F, true);
+        var blue = new Shard(false, true, 40, 0.25F, true);
+        var redOutput = OutputAdapters.unwrap(Outputs.extension(ShardAddon.OUTPUT, red));
+        var blueOutput = OutputAdapters.unwrap(Outputs.extension(ShardAddon.OUTPUT, blue));
+        helper.assertTrue(!redOutput.aggregationIdentity().equals(blueOutput.aggregationIdentity()) && blueOutput.chance() == 0.25F,
+                "The two colors of the same output kind retain distinct identities and their chance");
+        var requirement = RequirementAdapters.unwrap(Requirements.extension(ShardAddon.INPUT, input));
+        var legacy = RequirementAdapters.unwrap(Requirements.extension(ShardAddon.LEGACY, input));
+        helper.assertTrue(!legacy.execution().recordsStartPayment() && legacy.searchProjection() == legacy,
+                "Legacy extension shares the carrier but does not inherit payment or search proof");
+        var recipe = recipe(fixture, "downstream", List.of(requirement, OutputRegistry.toRequirement(blueOutput, List.of())), List.of(blueOutput));
+        fixture.registerRecipe(recipe);
+        var snapshot = fixture.controller.componentRuntime().capabilitySnapshot();
+        var view = fixture.controller.currentRuntimeSnapshot();
+        for (boolean funded : List.of(false, true)) {
+            if (funded) insertItem(helper, selected, new ItemStack(Items.RED_DYE, 2));
+            var request = AsyncRequirementPlanner.captureRecipeSearch(view, List.of(recipe), 1, snapshot,
+                    List.of(), 0, new EffectiveRecipeSet.Cache());
+            var worker = request.newPlanner();
+            var outcome = worker.advance(1);
+            helper.assertTrue((outcome instanceof RecipeSearchPlanner.NeedsProof) == retained,
+                    "Only the extension without an exact projection requests synchronous proof");
+            if (outcome instanceof RecipeSearchPlanner.NeedsProof proof) {
+                worker.acceptProof(request.prove(proof.request()));
+                outcome = worker.advance(1);
             }
-            // Exercise a fixed fractional draw against the real bus in the presence of alternative input scopes.
-            var fixed = new CraftingContext(snapshot, List.of(), null, new Sampling(() -> 0.5D));
-            var trial = fixed.planOutputs(List.of(blueOutput), 1L);
-            helper.assertTrue(trial.successful() && trial.plan().commitOutputs() && items(output) == 10,
-                    "The same declared 25% output produces exactly ten of forty at the midpoint sample");
-            output.nativeItemHandler().extractItem(0, 10, false);
-            var runtime = fixture.runtime;
-            helper.assertTrue(runtime.start(recipe, 1).isCrafting(), "Start downstream recipe with isolated and ordinary buses");
-            var scope = runtime.activeInputScope();
-            helper.assertTrue(scope.kind() == (retained ? InputScope.Kind.ISOLATED : InputScope.Kind.ORDINARY)
-                    && scope.sources().equals(List.of(selected.getBlockPos())), "Only the funded bus is pinned");
-            helper.assertTrue(items(selected) == (retained ? 2 : 0) && items(outside) == 1
-                    && runtime.activeRecipe().inputConsumptionPlan().consumedInputBatches().getFirst() == (retained ? 0 : 1),
-                    "The selected inventory and original payment bit agree");
-            var saved = new CompoundTag();
-            runtime.save(saved, helper.getLevel().registryAccess());
-            runtime.invalidate();
-            runtime.load(saved, fixture.controller.resourceDomain(), helper.getLevel().registryAccess());
-            runtime.rebindCurrentVersions();
-            helper.assertTrue(runtime.active() && runtime.activeInputScope().equals(scope), "Restored shard keeps its physical scope");
-            var program = runtime.ensureInstalledProgram();
-            for (int i = 0; i < 4; i++) {
-                helper.assertTrue(program != null && program.tryAttempt(fixture.nextRound(), helper.getLevel().getGameTime())
-                        && program.advance(), "Restored shard advances without charging twice");
-            }
-            runtime.finish();
+            var sync = fixture.context().planStartResult(recipe, 1);
+            helper.assertTrue(sync.successful() == funded && (outcome instanceof RecipeSearchPlanner.Batch) == funded,
+                    "Worker and synchronous admission agree on shard availability");
+            if (!funded) helper.assertTrue(outcome instanceof RecipeSearchPlanner.NoMatch missing
+                    && missing.failures().stream().anyMatch(f -> f.reasonId().equals(sync.failure().reason().id())),
+                    "A missing shard retains its actual planning failure");
+        }
+        // Exercise a fixed fractional draw against the real bus in the presence of alternative input scopes.
+        var fixed = new CraftingContext(snapshot, List.of(), null, new Sampling(() -> 0.5D));
+        var trial = fixed.planOutputs(List.of(blueOutput), 1L);
+        helper.assertTrue(trial.successful() && trial.plan().commitOutputs() && items(output) == 10,
+                "The same declared 25% output produces exactly ten of forty at the midpoint sample");
+        output.nativeItemHandler().extractItem(0, 10, false);
+        var runtime = fixture.runtime;
+        expectCandidate(helper, runtime, recipe, 1, true);
+        var scope = runtime.activeInputScope();
+        helper.assertTrue(scope.kind() == (retained ? InputScope.Kind.ISOLATED : InputScope.Kind.ORDINARY)
+                && scope.sources().equals(List.of(selected.getBlockPos())), "Only the funded bus is pinned");
+        helper.assertTrue(items(selected) == (retained ? 2 : 0) && items(outside) == 1
+                && runtime.activeRecipe().inputConsumptionPlan().consumedInputBatches().getFirst() == (retained ? 0 : 1),
+                "The selected inventory and original payment bit agree");
+        var saved = new CompoundTag();
+        runtime.save(saved, helper.getLevel().registryAccess());
+        runtime.invalidate();
+        runtime.load(saved, fixture.controller.resourceDomain(), helper.getLevel().registryAccess());
+        runtime.rebindCurrentVersions();
+        helper.assertTrue(runtime.active() && runtime.activeInputScope().equals(scope), "Restored shard keeps its physical scope");
+        if (retained) {
+            // This input is an admission mold, not an ongoing debit. Prevent immediate continuation.
+            selected.nativeItemHandler().extractItem(0, 2, false);
+        }
+        var sequence = new RecipeGameTestSequence(helper, fixture::close);
+        sequence.after(5, () -> {
             long produced = items(output);
-            runtime.finish();
+            post(helper);
+            if (retained) insertItem(helper, selected, new ItemStack(Items.RED_DYE, 2));
             helper.assertTrue(!runtime.active() && items(selected) == (retained ? 2 : 0) && items(outside) == 1
                     && output.nativeItemHandler().getStackInSlot(0).is(Items.BLUE_DYE) && produced >= 6 && produced <= 14 && items(output) == produced,
                     "The sampled 25% blue output is committed exactly once");
-        }
-        helper.succeed();
+            sequence.succeed();
+        });
     }
 
     public static void paidOrdinaryScopeSurvivesReload(GameTestHelper helper) { paidScopeSurvivesReload(helper, false); }
     public static void paidIsolatedScopeSurvivesReload(GameTestHelper helper) { paidScopeSurvivesReload(helper, true); }
 
     private static void paidScopeSurvivesReload(GameTestHelper helper, boolean isolated) {
-        try (var fixture = fixture(helper, "paid_" + isolated, "item_input_bus", "item_input_bus", "energy_input_hatch")) {
-            var first = fixture.ports.get(0);
-            var other = fixture.ports.get(1);
-            var energy = (EnergyInputHatchBlockEntity) fixture.ports.get(2);
-            first.setInputIsolated(isolated);
-            other.setInputIsolated(true);
-            var catalyst = new ItemStack(Items.DIAMOND_PICKAXE);
-            catalyst.set(DataComponents.DAMAGE, 7);
-            insertItem(helper, first, catalyst);
-            energy.energyStorage().setAmount(100);
-            var components = new DataComponentPredicateSet(Map.of(DataComponents.DAMAGE, ComponentPredicate.exact(new JsonPrimitive(7))));
-            var retained = new ItemRequirement(IOType.INPUT, Ingredient.of(Items.DIAMOND_PICKAXE), 1, ItemStack.EMPTY,
-                    1F, List.of(), components, 0F);
-            var recipe = recipe(fixture, "retained", List.of(retained, new EnergyRequirement(5)), List.of());
-            fixture.registerRecipe(recipe);
-            var runtime = fixture.runtime;
-            helper.assertTrue(runtime.start(recipe, 1).isCrafting(), "Real controller starts a component-bearing catalyst recipe");
-            InputScope scope = runtime.activeInputScope();
-            helper.assertTrue(scope.kind() == (isolated ? InputScope.Kind.ISOLATED : InputScope.Kind.ORDINARY)
-                    && scope.sources().equals(List.of(first.getBlockPos())), "Paid start pins the physical source");
-            var installed = runtime.ensureInstalledProgram();
-            first.setInputIsolated(!isolated);
-            other.setInputIsolated(false);
-            fixture.controller.setFullyInputIsolated(true);
-            fixture.controller.setFullyInputIsolated(false);
-            helper.assertTrue(installed != null && installed.current() && runtime.activeInputScope().equals(scope),
-                    "Configuration changes do not replace paid execution scope");
-            var ledger = runtime.ledger().state();
-            CompoundTag saved = new CompoundTag();
-            runtime.save(saved, helper.getLevel().registryAccess());
-            var portSave = first.saveWithoutMetadata(helper.getLevel().registryAccess());
-            runtime.invalidate();
-            first.loadWithComponents(portSave, helper.getLevel().registryAccess());
-            var old = LegacyContracts.load("scope-" + isolated);
-            // Only relocate the physical bus; keep the old ledger, recipe fingerprint and payment bits.
-            var oldSources = old.getCompound("input_scope").getList("sources", net.minecraft.nbt.Tag.TAG_INT_ARRAY);
-            helper.assertTrue(oldSources.size() == 1, "The old save identifies one pinned physical bus");
-            oldSources.set(0, saved.getCompound("input_scope").getList("sources", net.minecraft.nbt.Tag.TAG_INT_ARRAY).get(0).copy());
-            runtime.load(old, fixture.controller.resourceDomain(), helper.getLevel().registryAccess());
-            runtime.rebindCurrentVersions();
-            helper.assertTrue(runtime.active() && runtime.activeInputScope().equals(scope) && runtime.ledger().state().equals(ledger)
-                    && ItemStack.isSameItemSameComponents(first.nativeItemHandler().getStackInSlot(0), catalyst),
-                    "NBT preserves scope, ledger and catalyst components");
-            installed = runtime.ensureInstalledProgram();
-            long before = energy.energyStorage().getAmountAsLong();
-            helper.assertTrue(installed != null && installed.tryAttempt(fixture.nextRound(), helper.getLevel().getGameTime()) && installed.advance(),
-                    "Restored execution pays against its original source");
+        var fixture = fixture(helper, "paid_" + isolated, "item_input_bus", "item_input_bus", "energy_input_hatch");
+        afterLoad(helper, fixture.controller, () -> paidScopeSurvivesReload(helper, isolated, fixture));
+    }
+
+    private static void paidScopeSurvivesReload(GameTestHelper helper, boolean isolated, Fixture fixture) {
+        var first = fixture.ports.get(0);
+        var other = fixture.ports.get(1);
+        var energy = (EnergyInputHatchBlockEntity) fixture.ports.get(2);
+        first.setInputIsolated(isolated);
+        other.setInputIsolated(true);
+        var catalyst = new ItemStack(Items.DIAMOND_PICKAXE);
+        catalyst.set(DataComponents.DAMAGE, 7);
+        insertItem(helper, first, catalyst);
+        energy.energyStorage().setAmount(100);
+        var components = new DataComponentPredicateSet(Map.of(DataComponents.DAMAGE, ComponentPredicate.exact(new JsonPrimitive(7))));
+        var retained = new ItemRequirement(IOType.INPUT, Ingredient.of(Items.DIAMOND_PICKAXE), 1, ItemStack.EMPTY,
+                1F, List.of(), components, 0F);
+        var recipe = recipe(fixture, "retained", List.of(retained, new EnergyRequirement(5)), List.of());
+        fixture.registerRecipe(recipe);
+        var runtime = fixture.runtime;
+        expectCandidate(helper, runtime, recipe, 1, true);
+        InputScope scope = runtime.activeInputScope();
+        helper.assertTrue(scope.kind() == (isolated ? InputScope.Kind.ISOLATED : InputScope.Kind.ORDINARY)
+                && scope.sources().equals(List.of(first.getBlockPos())), "Paid start pins the physical source");
+        first.setInputIsolated(!isolated);
+        other.setInputIsolated(false);
+        fixture.controller.setFullyInputIsolated(true);
+        fixture.controller.setFullyInputIsolated(false);
+        helper.assertTrue(runtime.active() && runtime.activeInputScope().equals(scope),
+                "Configuration changes do not replace paid execution scope");
+        var ledger = runtime.ledger().state();
+        CompoundTag saved = new CompoundTag();
+        runtime.save(saved, helper.getLevel().registryAccess());
+        var portSave = first.saveWithoutMetadata(helper.getLevel().registryAccess());
+        runtime.invalidate();
+        first.loadWithComponents(portSave, helper.getLevel().registryAccess());
+        var old = LegacyContracts.load("scope-" + isolated);
+        // Only relocate the physical bus; keep the old ledger, recipe fingerprint and payment bits.
+        var oldSources = old.getCompound("input_scope").getList("sources", net.minecraft.nbt.Tag.TAG_INT_ARRAY);
+        helper.assertTrue(oldSources.size() == 1, "The old save identifies one pinned physical bus");
+        oldSources.set(0, saved.getCompound("input_scope").getList("sources", net.minecraft.nbt.Tag.TAG_INT_ARRAY).get(0).copy());
+        runtime.load(old, fixture.controller.resourceDomain(), helper.getLevel().registryAccess());
+        runtime.rebindCurrentVersions();
+        helper.assertTrue(runtime.active() && runtime.activeInputScope().equals(scope) && runtime.ledger().state().equals(ledger)
+                && ItemStack.isSameItemSameComponents(first.nativeItemHandler().getStackInSlot(0), catalyst),
+                "NBT preserves scope, ledger and catalyst components");
+        long before = energy.energyStorage().getAmountAsLong();
+        class State {
+            long beforeRejection;
+        }
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper, fixture::close);
+        sequence.after(1, () -> {
             helper.assertTrue(runtime.tickCount() == 1 && energy.energyStorage().getAmountAsLong() == before - 5, "Restored attempt pays FE once");
             helper.assertTrue(first.nativeItemHandler().extractItem(0, 1, false).getCount() == 1, "Remove original catalyst");
             insertItem(helper, other, catalyst);
-            before = energy.energyStorage().getAmountAsLong();
-            ledger = runtime.ledger().state();
-            helper.assertTrue(installed.tryAttempt(fixture.nextRound(), helper.getLevel().getGameTime()), "Missing pinned catalyst receives an attempt");
-            helper.assertFalse(installed.advance(), "Paid execution cannot migrate to another port's identical catalyst");
-            helper.assertTrue(runtime.tickCount() == 1 && energy.energyStorage().getAmountAsLong() == before
-                    && runtime.ledger().state().equals(ledger) && items(other) == 1 && runtime.activeInputScope().equals(scope),
-                    "Rejected migration preserves progress, payment and catalyst");
+        });
+        sequence.after(1, () -> {
+            post(helper);
+            helper.assertTrue(runtime.tickCount() == 2 && energy.energyStorage().getAmountAsLong() == before - 10
+                    && items(first) == 0 && items(other) == 1 && runtime.activeInputScope().equals(scope),
+                    "Paid batch does not reacquire its start mold; its continuous FE is debited exactly once per tick");
+            runtime.invalidate();
+            other.nativeItemHandler().extractItem(0, 1, false);
+            first.setInputIsolated(isolated);
+            other.setInputIsolated(true);
+            var shard = RequirementAdapters.unwrap(Requirements.extension(ShardAddon.LEGACY, new Shard(true, false, 1, 1F, true)));
+            var continuous = recipe(fixture, "continuous", List.of(shard, new EnergyRequirement(5)), List.of());
+            fixture.registerRecipe(continuous);
+            insertItem(helper, first, new ItemStack(Items.RED_DYE, 2));
+            expectCandidate(helper, runtime, continuous, 1, true);
+            var continuousSaved = new CompoundTag();
+            runtime.save(continuousSaved, helper.getLevel().registryAccess());
+            runtime.invalidate();
+            runtime.load(continuousSaved, fixture.controller.resourceDomain(), helper.getLevel().registryAccess());
+            runtime.rebindCurrentVersions();
+            helper.assertTrue(items(first) == 1 && runtime.activeInputScope().equals(scope), "Real continuous input keeps its paid source on reload");
+            first.nativeItemHandler().extractItem(0, 1, false);
+            insertItem(helper, other, new ItemStack(Items.RED_DYE));
+            state.beforeRejection = energy.energyStorage().getAmountAsLong();
+        });
+        sequence.after(1, () -> {
+            helper.assertTrue(runtime.active() && runtime.tickCount() == 0 && runtime.failure() != null
+                    && energy.energyStorage().getAmountAsLong() == state.beforeRejection && items(other) == 1 && runtime.activeInputScope().equals(scope),
+                    "An unpaid continuous shard cannot migrate to another bus or debit the subsequent FE");
+            sequence.succeed();
+        });
+    }
+
+    public static void nativeAeMaterialAliases(GameTestHelper helper) {
+        try (var fixture = fixture(helper, "ae_aliases", "ae2_me_input_interface")) {
+            var input = (InputInterfaceBlockEntity) fixture.ports.getFirst();
+            var storage = input.getInterfaceLogic().getStorage();
+            storage.setStack(0, new GenericStack(AEItemKey.of(Items.IRON_INGOT), 16));
+            storage.setStack(1, new GenericStack(AEFluidKey.of(Fluids.WATER), 2_000));
+            var caps = input.capabilitySnapshot().capabilities();
+            var item = caps.stream().filter(c -> c.type().id().equals(PortFamilyIds.ITEM)).findFirst().orElseThrow();
+            var fluid = caps.stream().filter(c -> c.type().id().equals(PortFamilyIds.FLUID)).findFirst().orElseThrow();
+            var alias = new ItemBusCapability(input, input.nativeItemHandler(), INPUT);
+            var mixed = recipe(fixture, "mixed", List.of(item(1), water(1_000)), List.of());
+            var oversized = recipe(fixture, "oversized", List.of(item(17)), List.of());
+            var matches = new ArrayList<List<ResourceLocation>>();
+            for (var views : List.of(List.of(item, alias, fluid), List.of(fluid, alias, item))) {
+                // This is the complete set of item/fluid views of one physical inventory, not an omitted controller route.
+                var request = AsyncRequirementPlanner.captureRecipeSearch(fixture.controller.executionRuntimeSnapshot(),
+                        List.of(mixed, oversized), 1, new CapabilitySnapshot(views), List.of(), 0, new EffectiveRecipeSet.Cache());
+                var batch = request.search(2);
+                helper.assertTrue(!batch.requiresMainThreadReplan() && batch.failure() == null,
+                        "Complete native material views should resolve without a live routing proof: " + batch.failure());
+                matches.add(batch.matches().stream().map(c -> c.recipe().id()).toList());
+            }
+            long iron = input.nativeItemHandler().getStackInSlot(0).getCount();
+            long water = input.nativeFluidHandler().getFluidInTank(1).getAmount();
+            helper.assertTrue(matches.equals(List.of(List.of(mixed.id()), List.of(mixed.id()))) && iron == 16 && water == 2_000,
+                    "Both orders find the mixed recipe, not 17 iron, without payment: matches=" + matches + ", iron=" + iron + ", water=" + water);
         }
         helper.succeed();
     }
@@ -550,8 +615,6 @@ public final class InputIsolationGameTest {
         var machine = new DynamicMachine(machineId, name, new BlockArray(pattern), MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none());
         MachineControllerBlockEntity controller = helper.getBlockEntity(controllerPos);
         try {
-            var mode = MachineControllerBlockEntity.class.getDeclaredField("activeWorkMode");
-            mode.setAccessible(true);
             var runtime = MachineControllerBlockEntity.class.getDeclaredField("runtime");
             runtime.setAccessible(true);
             var fixture = new Fixture(helper, controller, ports, ((MachineControllerRuntime) runtime.get(controller)).craftingRuntime(), machineId);
@@ -560,16 +623,12 @@ public final class InputIsolationGameTest {
                 fixture.machineRegistered = true;
                 MachineRegistry.register(machine);
                 controller.setMachine(machine);
-                var coordinator = SharedIoCoordinator.get(helper.getLevel());
-                coordinator.beginExecutionRound(helper.getLevel().getGameTime(), true);
-                controller.serverTick();
+                controller.requestImmediateStructureCheck();
+                StructureCheckSchedule.dispatchDue(helper.getLevel());
                 helper.assertTrue(controller.currentStructureSnapshot().formed() && controller.currentStructureSnapshot().structureAreaLoaded()
-                        && controller.resourceDomain() != null, "Real fixture forms and links ports at an explicit controller tick");
-                helper.assertTrue(coordinator.controllerPermit(controller.getBlockPos()).eligible(coordinator.executionRoundId(),
-                        helper.getLevel().getGameTime(), true), "Controller tick grants execution admission");
-                mode.set(controller, MachineWorkMode.SYNC);
+                        && controller.resourceDomain() != null, "The level dispatch forms the fixture and binds its real ports");
                 return fixture;
-            } catch (ReflectiveOperationException | RuntimeException | Error failure) {
+            } catch (RuntimeException | Error failure) {
                 fixture.close();
                 throw failure;
             }
@@ -586,7 +645,6 @@ public final class InputIsolationGameTest {
         private final MachineControllerBlockEntity controller;
         private final List<IOPortBlockEntity> ports;
         private final CraftingRuntime runtime;
-        private final long originalTime;
         private final ResourceLocation machineId;
         private final Map<ResourceLocation, Machine> previousMachines;
         private final Map<ResourceLocation, MachineRecipe> previousDynamicRecipes;
@@ -602,7 +660,6 @@ public final class InputIsolationGameTest {
             this.machineId = machineId;
             previousMachines = MachineRegistry.effectiveSnapshot();
             previousDynamicRecipes = RecipeRegistry.dynamicSnapshot();
-            originalTime = helper.getLevel().getGameTime();
         }
         private CraftingContext context() { return new CraftingContext(controller.componentRuntime().capabilitySnapshot()); }
         private void registerRecipe(MachineRecipe recipe) {
@@ -611,18 +668,11 @@ public final class InputIsolationGameTest {
             recipesChanged = true;
             RecipeRegistry.replaceDynamic(recipes);
         }
-        private long nextRound() {
-            long next = helper.getLevel().getGameTime() + 1;
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(next);
-            return SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(next, true);
-        }
         @Override public void close() {
             try {
                 runtime.invalidate();
-                SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
                 controller.releaseStructureClaims();
             } finally {
-                ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(originalTime);
                 try {
                     if (recipesChanged) RecipeRegistry.replaceDynamic(previousDynamicRecipes);
                 } finally {

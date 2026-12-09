@@ -43,22 +43,24 @@ class RecipeCommitLedgerTest {
     }
 
     @Test
-    void no_effects_intermediate_grants_match_native_empty_grants_and_reload() {
-        RecipeCommitLedger ordinary = new RecipeCommitLedger();
-        RecipeCommitLedger lightweight = new RecipeCommitLedger();
+    void reloading_between_native_payments_preserves_the_previous_receipt_without_debiting_again() {
+        var storage = chargedStorage(null);
+        var ledger = new RecipeCommitLedger();
         for (int tick = 1; tick <= 4; tick++) {
-            RecipeCommitLedger.State previous = lightweight.state();
-            ordinary.beginNativeExecution();
-            ordinary.markResourcePaid(tick - 1, false);
-            ordinary.settleTick(tick, false);
-            lightweight.settleNoEffectsTick(tick);
-
-            assertThat(lightweight.state()).isEqualTo(ordinary.state());
+            var previous = ledger.state();
+            ledger.beginNativeExecution();
+            assertThat(storage.extract(7, false)).isEqualTo(7);
+            ledger.markResourcePaid(tick - 1, false);
+            ledger.settleTick(tick, false);
             assertThat(previous.tick()).isEqualTo(tick - 1);
-            assertThat(save(lightweight)).isEqualTo(save(ordinary));
-            RecipeCommitLedger restored = new RecipeCommitLedger();
-            assertThat(load(restored, save(lightweight), tick, false)).isTrue();
-            assertThat(restored.state()).isEqualTo(lightweight.state());
+            var saved = save(ledger);
+            var restored = new RecipeCommitLedger();
+            assertThat(load(restored, saved, tick, false)).isTrue();
+            assertThat(restored.state()).isEqualTo(ledger.state());
+            restored.settleTick(tick, false);
+            assertThat(save(restored)).isEqualTo(saved);
+            assertThat(storage.amount()).isEqualTo(40L - tick * 7L);
+            ledger = restored;
         }
     }
 

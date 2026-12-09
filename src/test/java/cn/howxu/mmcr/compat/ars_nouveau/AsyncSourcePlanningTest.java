@@ -12,6 +12,7 @@ import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.compat.ars_nouveau.loaded.SourcePortCapability;
 import cn.howxu.mmcr.compat.ars_nouveau.loaded.SourcePortStorage;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
+import cn.howxu.mmcr.test.NativeScalarPlanningFixture;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.util.IOType;
 import com.mojang.authlib.GameProfile;
@@ -38,7 +39,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * @author howxu <dev@howxu.cn>
  */
-class AsyncSourcePlanningTest {
+class AsyncSourcePlanningTest extends NativeScalarPlanningFixture {
     private MinecraftServer previousServer;
 
     @BeforeAll

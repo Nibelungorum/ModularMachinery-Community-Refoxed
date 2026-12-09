@@ -2,9 +2,7 @@ package cn.howxu.mmcr.internal.runtime;
 
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
-import cn.howxu.mmcr.api.capability.CapabilityHost;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
-import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.CapabilityType;
 import cn.howxu.mmcr.api.capability.CapabilityView;
 import cn.howxu.mmcr.api.capability.MachineCapability;
@@ -19,10 +17,10 @@ import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.capability.status.FailureReason;
 import cn.howxu.mmcr.api.compat.pneumaticcraft.AirState;
 import cn.howxu.mmcr.api.compat.pneumaticcraft.PneumaticAirFacet;
+import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
-import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
@@ -34,691 +32,497 @@ import cn.howxu.mmcr.compat.pneumaticcraft.PneumaticCraftBridge;
 import cn.howxu.mmcr.compat.pneumaticcraft.PneumaticCraftBridgeBootstrap;
 import cn.howxu.mmcr.compat.pneumaticcraft.PneumaticIds;
 import cn.howxu.mmcr.compat.pneumaticcraft.PneumaticRecipeTypes;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.internal.port.IOPortKind;
+import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier.Reason;
+import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
+import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
-import cn.howxu.mmcr.registry.ModBlockEntities;
-import cn.howxu.mmcr.registry.ModBlocks;
+import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
+import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.util.IOType;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.component.DataComponents;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.bus.api.IEventBus;
-import net.neoforged.neoforge.server.ServerLifecycleHooks;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static cn.howxu.mmcr.test.RecipeTestMachine.item;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.capabilityPort;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.craftingRuntime;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.endLevelTick;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.materialMatch;
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.runLevelTick;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * Exercises production air planning and recipe lifecycle with neutral, counted storage facets.
- *
+/** Exercises production air planning and recipe lifecycle with neutral, counted storage facets.
  * @author howxu <dev@howxu.cn>
  */
 class CraftingRuntimeAirTest {
-    private RequirementHandlerRegistry.TestScope requirementScope;
-    private Field currentServerField;
-    private MinecraftServer previousServer;
+    private static final ResourceLocation POOL = MMCR.id("air_lifecycle");
+    private RequirementHandlerRegistry.TestScope requirements;
+    private ServerThreadTestScope serverThread;
+    private ServerLevel level;
+    private MachineControllerBlockEntity owner;
+    private CraftingRuntime lane;
 
-    @BeforeAll
-    static void bootstrap() throws Exception {
-        TestBootstrap.bootstrap();
+    @BeforeAll static void bootstrap() throws Exception {
+        TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
     }
-
-    @BeforeEach
-    void registerAir() throws ReflectiveOperationException {
-        requirementScope = RequirementHandlerRegistry.openTestScope();
+    @BeforeEach void registerAir() throws ReflectiveOperationException {
+        serverThread = ServerThreadTestScope.open();
+        requirements = RequirementHandlerRegistry.openTestScope();
         PneumaticRecipeTypes.register();
         PneumaticCraftBridgeBootstrap.installForTesting(new AvailableBridge());
-        currentServerField = ServerLifecycleHooks.class.getDeclaredField("currentServer");
-        currentServerField.setAccessible(true);
-        previousServer = (MinecraftServer) currentServerField.get(null);
-        Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        MinecraftServer server = (MinecraftServer) ((Unsafe) unsafeField.get(null)).allocateInstance(DedicatedServer.class);
-        Field serverThread = MinecraftServer.class.getDeclaredField("serverThread");
-        serverThread.setAccessible(true);
-        serverThread.set(server, Thread.currentThread());
-        currentServerField.set(null, server);
     }
-
-    @AfterEach
-    void cleanup() throws ReflectiveOperationException {
+    @AfterEach void cleanup() throws ReflectiveOperationException {
         try {
-            RecipeRegistry.clearForTesting();
+            if (level != null) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
             PneumaticCraftBridgeBootstrap.resetForTesting();
-            requirementScope.close();
-        } finally {
-            if (currentServerField != null) currentServerField.set(null, previousServer);
+            requirements.close();
+        } finally { serverThread.close(); }
+    }
+
+    private void form(List<IOPortBlockEntity> nativePorts, MachineCapability... facets) {
+        var ports = new ArrayList<>(nativePorts);
+        for (int i = 0; i < facets.length; i++) ports.add(capabilityPort(new BlockPos(i, 0, 2), facets[i]));
+        var blocks = ports.toArray(IOPortBlockEntity[]::new);
+        owner = RuntimeTestFixtures.formedController(new DynamicMachine(POOL, POOL.getPath(), RuntimeTestFixtures.portPattern(blocks)), blocks);
+        level = (ServerLevel) owner.getLevel();
+        lane = craftingRuntime(owner);
+    }
+
+    private static MachineRecipe recipe(String name, int duration, MachineRequirement... rules) {
+        return recipe(name, duration, List.of(rules), false, false);
+    }
+    private static MachineRecipe recipe(String name, int duration, List<MachineRequirement> rules, boolean cancel, boolean partial) {
+        return new MachineRecipe(MMCR.id(name), POOL, duration, rules, List.of(), List.of(), 0, 1, cancel, false, partial, Set.of());
+    }
+    private static List<Boolean> submit(MachineControllerBlockEntity controller, MachineRecipe source) {
+        var receipts = new ArrayList<Boolean>();
+        controller.submitRecipeCandidate(materialMatch(controller, source), receipts::add);
+        return receipts;
+    }
+    private static ItemInputBusBlockEntity iron(BlockPos pos, long amount) {
+        var items = RuntimeTestFixtures.itemInput(pos);
+        items.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), amount);
+        return items;
+    }
+    private CraftingRuntime.PreparedStart reserve(MachineRecipe source) {
+        var prepared = lane.preparePatternStart(source, 1, List.of());
+        assertThat(prepared).isNotNull();
+        assertThat(lane.reservePatternStart()).isTrue();
+        return prepared;
+    }
+    private void notifyAir(Reason reason) { owner.notifyResourceAvailability(reason, PneumaticIds.AIR); }
+
+    @ParameterizedTest @ValueSource(ints = {1, 3})
+    void startup_and_finish_do_not_move_air_and_each_paid_tick_moves_one_batch(int duration) {
+        var input = new AirCapability(IOType.INPUT, 480);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        form(List.of(), input, output);
+        assertThat(submit(owner, recipe("exact_air", duration, AirRequirement.input(40, 4F), AirRequirement.output(80)))).containsExactly(true);
+        assertThat(input.air).isEqualTo(480);
+        assertThat(output.air).isZero();
+        assertThat(input.applyCalls).isZero();
+        assertThat(input.validateCalls).isPositive();
+        assertThat(lane.activeRecipe().inputConsumptionPlan().consumedInputBatches()).containsExactly(0, 0);
+        for (int step = 1; step <= duration; step++) {
+            runLevelTick(level); endLevelTick(level);
+            assertThat(lane.tickCount()).isEqualTo(step);
+            assertThat(input.air).isEqualTo(480 - step * 40);
+            assertThat(output.air).isEqualTo(step * 80);
         }
+        assertThat(lane.finishPending()).isTrue();
+        int validations = input.validateCalls;
+        runLevelTick(level); endLevelTick(level);
+        assertThat(lane.active()).isFalse();
+        assertThat(input.validateCalls).isEqualTo(validations);
+        assertThat(input.applyCalls).isEqualTo(duration);
+        assertThat(output.applyCalls).isEqualTo(duration);
     }
 
-    @Test
-    void startupAndFinishDoNotMoveAirAndEverySuccessfulTickMovesExactlyOneBatch() {
-        for (int duration : List.of(1, 3)) {
-            AirCapability input = new AirCapability(IOType.INPUT, 480);
-            AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-            CraftingRuntime runtime = runtime(controller(input, output));
-            MachineRecipe recipe = recipe("exact_" + duration, duration,
-                    List.of(AirRequirement.input(40, 4F), AirRequirement.output(80)));
-
-            assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-            assertThat(input.air).isEqualTo(480);
-            assertThat(output.air).isZero();
-            assertThat(input.applyCalls).isZero();
-            assertThat(input.validateCalls).isPositive();
-            assertThat(runtime.activeRecipe().inputConsumptionPlan().consumedInputBatches()).containsExactly(0, 0);
-            for (int step = 1; step <= duration; step++) {
-                assertThat(runtime.tick().isCrafting()).isTrue();
-                assertThat(input.air).isEqualTo(480 - step * 40);
-                assertThat(output.air).isEqualTo(step * 80);
-            }
-            // The final debit crosses below 4 bar in the duration=3 case.
-            assertThat(runtime.finishPending()).isTrue();
-            int validations = input.validateCalls;
-            runtime.tick();
-            runtime.finish();
-            runtime.finish();
-            runtime.tick();
-            assertThat(runtime.active()).isFalse();
-            assertThat(input.validateCalls).isEqualTo(validations);
-            assertThat(input.applyCalls).isEqualTo(duration);
-            assertThat(output.applyCalls).isEqualTo(duration);
-            assertThat(input.air).isEqualTo(480 - duration * 40);
-            assertThat(output.air).isEqualTo(duration * 80);
-        }
-    }
-
-    @Test
-    void pressureWaitPreservesProgressAndBothStoresUntilRefilled() {
-        AirCapability input = new AirCapability(IOType.INPUT, 400);
-        AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-        CraftingRuntime runtime = runtime(controller(input, output));
-        assertThat(runtime.start(recipe("pressure_wait", 3,
-                List.of(AirRequirement.input(40, 4F), AirRequirement.output(80))), 1).isCrafting()).isTrue();
-        runtime.tick();
-        runtime.tick();
-        assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
-        assertThat(runtime.tickCount()).isEqualTo(1);
-        assertThat(input.air).isEqualTo(360);
-        assertThat(output.air).isEqualTo(80);
-        input.air = 440;
-        runtime.tick();
-        runtime.tick();
-        runtime.finish();
-        assertThat(runtime.active()).isFalse();
-        assertThat(input.air).isEqualTo(360);
-        assertThat(output.air).isEqualTo(240);
-        assertThat(input.applyCalls).isEqualTo(3);
-    }
-
-    @Test
-    void pressureOnlyInputIsContinuousAndRevalidatedAtCommitEvenWithZeroRate() {
-        AirCapability input = new AirCapability(IOType.INPUT, 400);
-        AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-        PrefetchCapability prefetch = new PrefetchCapability(6);
-        CraftingRuntime runtime = runtime(controller(prefetch, input, output));
-        assertThat(runtime.start(recipe("pressure_only", 3,
-                List.of(new EnergyRequirement(2), AirRequirement.input(0, 4F), AirRequirement.output(80))), 1)
-                .isCrafting()).isTrue();
-        runtime.tick();
-        assertThat(input.air).isEqualTo(400);
-        assertThat(output.air).isEqualTo(80);
-        // Production runtime consumes prefetch after simulation and before committing the air operation.
-        prefetch.onConsume = () -> input.air = 399;
-        runtime.tick();
-        assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
-        assertThat(runtime.tickCount()).isEqualTo(1);
-        assertThat(output.air).isEqualTo(80);
-        runtime.tick();
-        assertThat(runtime.tickCount()).isEqualTo(1);
-        assertThat(output.air).isEqualTo(80);
-        prefetch.onConsume = () -> { };
-        input.air = 400;
-        runtime.tick();
-        runtime.tick();
-        runtime.finish();
-        assertThat(runtime.active()).isFalse();
-        assertThat(input.air).isEqualTo(400);
-        assertThat(output.air).isEqualTo(240);
-        assertThat(prefetch.consumed).isEqualTo(6);
-    }
-
-    @Test
-    void startupExclusionUsesOriginalIndexesWithItemAndOrdinaryEnergy() {
-        var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-        stack.set(DataComponents.MAX_STACK_SIZE, 64);
-        items.itemHandler().setContents(0, stack, 2);
-        var energy = RuntimeTestFixtures.energyInput(new BlockPos(2, 0, 0));
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void low_pressure_holds_the_paid_process_until_a_refill_and_never_refunds_an_earlier_fe_debit(boolean withEnergy) {
+        var input = new AirCapability(IOType.INPUT, 400);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        var energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
         energy.energyStorage().setAmount(100);
-        AirCapability input = new AirCapability(IOType.INPUT, 480);
-        AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items, energy);
-        attach(controller, input, output);
-        CraftingRuntime runtime = runtime(controller);
-        // Output index 0 is omitted by startup input planning; air's original index is 3, not 2.
-        assertThat(runtime.start(recipe("mixed_fe", 3, List.of(AirRequirement.output(80), itemInput(),
-                new EnergyRequirement(2), AirRequirement.input(40, 4F))), 1).isCrafting()).isTrue();
-        assertThat(items.itemHandler().amount(0)).isEqualTo(1);
-        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(100);
-        assertThat(input.air).isEqualTo(480);
-        assertThat(runtime.activeRecipe().inputConsumptionPlan().consumedInputBatches()).containsExactly(0, 1, 0, 0);
-        for (int tick = 0; tick < 3; tick++) runtime.tick();
-        runtime.finish();
-        assertThat(runtime.active()).isFalse();
-        assertThat(items.itemHandler().amount(0)).isEqualTo(1);
-        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(94);
+        form(List.of(energy), input, output);
+        var rules = new ArrayList<MachineRequirement>();
+        if (withEnergy) rules.add(new EnergyRequirement(2));
+        rules.addAll(List.of(AirRequirement.input(40, 4F), AirRequirement.output(80)));
+        var prepared = new CraftingContext(owner.componentRuntime().capabilitySnapshot()).planAsync(rules, 1);
+        int firstAir = withEnergy ? 1 : 0;
+        assertThat(prepared.initialMainThreadRequirements()).containsExactly(firstAir, firstAir + 1);
+        assertThat(input.applyCalls).isZero();
+        assertThat(submit(owner, recipe("pressure_wait", 3, rules, false, false))).containsExactly(true);
+        var paid = lane.activeRecipe();
+        runLevelTick(level); runLevelTick(level);
+        assertThat(lane.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
+        assertThat(lane.tickCount()).isOne();
         assertThat(input.air).isEqualTo(360);
-        assertThat(output.air).isEqualTo(240);
-    }
-
-    @Test
-    void post_prefetch_pressure_check_preserves_sparse_original_air_order_before_startup_items() {
-        var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        items.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 1L);
-        AirCapability air = new AirCapability(IOType.INPUT, 110);
-        air.volume = 10;
-        PrefetchCapability prefetch = new PrefetchCapability(2L);
-        prefetch.onReserve = () -> air.air = 100;
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-        attach(controller, prefetch, air);
-        List<MachineRequirement> requirements = new ArrayList<>();
-        requirements.add(itemInput());
-        requirements.add(new EnergyRequirement(2L));
-        requirements.add(AirRequirement.input(10L, 0F)); // original index 2
-        for (int index = 3; index < 17; index++) {
-            requirements.add(new ItemRequirement(RecipeModifier.IOType.OUTPUT, null, 0,
-                    new ItemStack(Items.GOLD_INGOT), 0F, List.of()));
-        }
-        requirements.add(AirRequirement.input(0L, 10F)); // original index 17, same physical air handler
-        CraftingRuntime runtime = runtime(controller);
-        assertThat(runtime.start(recipe("sparse_pressure_checkpoint", 1, requirements), 1L).isCrafting()).isFalse();
-        assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
-        assertThat(items.itemHandler().amount(0)).isEqualTo(1L);
-        assertThat(air.air).isEqualTo(100);
-        assertThat(air.applyCalls).isZero();
-        assertThat(runtime.tickCount()).isZero();
-    }
-
-    @Test
-    void prefetchAndPatternStartKeepOriginalAirAndItemIndexes() {
-        var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-        stack.set(DataComponents.MAX_STACK_SIZE, 64);
-        items.itemHandler().setContents(0, stack, 2);
-        PrefetchCapability prefetch = new PrefetchCapability(6);
-        AirCapability input = new AirCapability(IOType.INPUT, 480);
-        AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-        attach(controller, prefetch, input, output);
-        CraftingRuntime runtime = runtime(controller);
-        MachineRecipe recipe = recipe("mixed_prefetch", 3, List.of(new EnergyRequirement(2),
-                AirRequirement.output(80), itemInput(), AirRequirement.input(40, 4F)));
-        CraftingRuntime.PreparedStart prepared = runtime.preparePatternStart(recipe, 1, List.of());
-        assertThat(prepared).isNotNull();
-        assertThat(prepared.plan().requirements()).extracting(plan -> plan.requirementIndex()).containsExactly(2, 3);
-        assertThat(input.air).isEqualTo(480);
-        assertThat(items.itemHandler().amount(0)).isEqualTo(2);
-        assertThat(runtime.reservePatternStart()).isTrue();
-        assertThat(runtime.commitPatternStart(prepared)).isTrue();
-        assertThat(prefetch.reserved).isEqualTo(6);
-        assertThat(prefetch.consumed).isZero();
-        assertThat(items.itemHandler().amount(0)).isEqualTo(1);
-        assertThat(input.air).isEqualTo(480);
-        assertThat(runtime.activeRecipe().inputConsumptionPlan().consumedInputBatches()).containsExactly(0, 0, 1, 0);
-        for (int tick = 0; tick < 3; tick++) runtime.tick();
-        runtime.finish();
-        assertThat(runtime.active()).isFalse();
-        assertThat(prefetch.reserved).isZero();
-        assertThat(prefetch.consumed).isEqualTo(6);
-        assertThat(items.itemHandler().amount(0)).isEqualTo(1);
-        assertThat(input.air).isEqualTo(360);
-        assertThat(output.air).isEqualTo(240);
-    }
-
-    @Test
-    void patternPrepareThenLivePressureOrAmountLossRejectsBeforeOrdinaryInputsCommit() {
-        for (AirRequirement requirement : List.of(AirRequirement.input(0, 4F),
-                AirRequirement.input(40, 4F), AirRequirement.input(40, 0F))) {
-            var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-            ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-            stack.set(DataComponents.MAX_STACK_SIZE, 64);
-            items.itemHandler().setContents(0, stack, 2);
-            var energy = RuntimeTestFixtures.energyInput(new BlockPos(2, 0, 0));
-            energy.energyStorage().setAmount(100);
-            AirCapability input = new AirCapability(IOType.INPUT, 480);
-            AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-            MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items, energy);
-            attach(controller, input, output);
-            CraftingRuntime runtime = runtime(controller);
-            var prepared = runtime.preparePatternStart(recipe("stale_pattern_" + requirement.airPerTick()
-                    + "_" + requirement.minPressure(), 3,
-                    List.of(AirRequirement.output(80), itemInput(), new EnergyRequirement(2), requirement)),
-                    1, List.of());
-            assertThat(prepared).isNotNull();
-            assertThat(runtime.reservePatternStart()).isTrue();
-            input.air = requirement.minPressure() == 0F ? 39 : 399;
-            assertThat(runtime.commitPatternStart(prepared)).isFalse();
-            assertThat(runtime.active()).isFalse();
-            assertThat(runtime.pendingPatternRecipeId()).isNull();
-            assertThat(runtime.failure().reason()).isEqualTo(requirement.minPressure() == 0F
-                    ? AirFailureReasons.INSUFFICIENT_AIR : AirFailureReasons.INSUFFICIENT_PRESSURE);
-            assertThat(runtime.failure().failure().trace().frames().getFirst().requirementIndex()).isEqualTo(3);
-            assertThat(items.itemHandler().amount(0)).isEqualTo(2);
-            assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(100);
-            assertThat(input.air).isEqualTo(requirement.minPressure() == 0F ? 39 : 399);
-            assertThat(input.applyCalls).isZero();
-            assertThat(output.air).isZero();
-            assertThat(output.applyCalls).isZero();
-        }
-    }
-
-    @Test
-    void startupRevalidatesAfterPrefetchSettlementAndReleasesFailedReservation() {
-        for (boolean pattern : List.of(false, true)) {
-            for (AirRequirement requirement : List.of(AirRequirement.input(0, 4F), AirRequirement.input(40, 0F))) {
-                var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-                ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-                stack.set(DataComponents.MAX_STACK_SIZE, 64);
-                items.itemHandler().setContents(0, stack, 2);
-                PrefetchCapability prefetch = new PrefetchCapability(6);
-                AirCapability input = new AirCapability(IOType.INPUT, 480);
-                MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-                attach(controller, prefetch, input);
-                CraftingRuntime runtime = runtime(controller);
-                MachineRecipe recipe = recipe("stale_prefetch_" + pattern + "_" + requirement.airPerTick(), 3,
-                        List.of(new EnergyRequirement(2), itemInput(), requirement));
-                prefetch.onReserve = () -> input.air = requirement.airPerTick() == 0 ? 399 : 39;
-                if (pattern) {
-                    var prepared = runtime.preparePatternStart(recipe, 1, List.of());
-                    assertThat(prepared).isNotNull();
-                    assertThat(input.air).isEqualTo(480);
-                    assertThat(runtime.reservePatternStart()).isTrue();
-                    assertThat(runtime.commitPatternStart(prepared)).isFalse();
-                } else {
-                    assertThat(runtime.start(recipe, 1).isCrafting()).isFalse();
-                }
-                assertThat(runtime.failure().reason()).isEqualTo(requirement.airPerTick() == 0
-                        ? AirFailureReasons.INSUFFICIENT_PRESSURE : AirFailureReasons.INSUFFICIENT_AIR);
-                assertThat(runtime.failure().failure().trace().frames().getFirst().requirementIndex()).isEqualTo(2);
-                assertThat(runtime.active()).isFalse();
-                assertThat(items.itemHandler().amount(0)).isEqualTo(2);
-                assertThat(input.air).isEqualTo(requirement.airPerTick() == 0 ? 399 : 39);
-                assertThat(input.applyCalls).isZero();
-                assertThat(prefetch.reserved).isZero();
-                assertThat(prefetch.available).isEqualTo(6);
-                assertThat(prefetch.consumed).isZero();
-            }
-        }
-    }
-
-    @Test
-    void stalePatternSplitCannotBorrowPressureFromAnotherPortOrConsumeStartupItem() {
-        var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-        stack.set(DataComponents.MAX_STACK_SIZE, 64);
-        items.itemHandler().setContents(0, stack, 2);
-        AirCapability first = new AirCapability(IOType.INPUT, 450);
-        AirCapability second = new AirCapability(IOType.INPUT, 450);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-        attach(controller, first, second);
-        CraftingRuntime runtime = runtime(controller);
-        var prepared = runtime.preparePatternStart(recipe("stale_split", 3,
-                List.of(itemInput(), AirRequirement.input(800, 4F))), 1, List.of());
-        assertThat(prepared).isNotNull();
-        assertThat(runtime.reservePatternStart()).isTrue();
-        second.air = 399;
-        assertThat(runtime.commitPatternStart(prepared)).isFalse();
-        assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_AIR);
-        assertThat(runtime.active()).isFalse();
-        assertThat(items.itemHandler().amount(0)).isEqualTo(2);
-        assertThat(first.air).isEqualTo(450);
-        assertThat(second.air).isEqualTo(399);
-        assertThat(first.applyCalls + second.applyCalls).isZero();
-    }
-
-    @Test
-    void startupSplitRunsLiveFacetValidationBeforeCommittingTheItem() {
-        var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-        stack.set(DataComponents.MAX_STACK_SIZE, 64);
-        items.itemHandler().setContents(0, stack, 2);
-        AirCapability first = new AirCapability(IOType.INPUT, 450);
-        AirCapability second = new AirCapability(IOType.INPUT, 450);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-        attach(controller, first, second);
-        CraftingRuntime runtime = runtime(controller);
-        // Snapshots permit the split; the second live facet loses pressure during preflight itself.
-        second.onValidate = () -> second.air = 399;
-        assertThat(runtime.start(recipe("start_split_preflight", 3,
-                List.of(itemInput(), AirRequirement.input(800, 4F))), 1).isCrafting()).isFalse();
-        assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
-        assertThat(runtime.active()).isFalse();
-        assertThat(items.itemHandler().amount(0)).isEqualTo(2);
-        assertThat(first.air).isEqualTo(450);
-        assertThat(second.air).isEqualTo(399);
-        assertThat(first.validateCalls).isEqualTo(1);
-        assertThat(second.validateCalls).isEqualTo(1);
-        assertThat(first.applyCalls + second.applyCalls).isZero();
-    }
-
-    @Test
-    void isolation_change_during_live_air_preflight_rejects_before_the_first_native_payment() {
-        var first = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-        var second = RuntimeTestFixtures.itemInput(new BlockPos(2, 0, 0));
-        ItemStack stack = new ItemStack(Items.IRON_INGOT);
-        stack.set(DataComponents.MAX_STACK_SIZE, 64);
-        first.itemHandler().setContents(0, stack, 1);
-        second.itemHandler().setContents(0, stack, 1);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), first, second);
-        AirCapability air = new AirCapability(IOType.INPUT, 500);
-        attach(controller, air);
-        CraftingRuntime runtime = runtime(controller);
-        air.onValidate = () -> controller.setFullyInputIsolated(true);
-        MachineRecipe recipe = recipe("air_preflight_isolation", 3, List.of(
-                new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 2, ItemStack.EMPTY),
-                AirRequirement.input(0, 4F)));
-        assertThat(runtime.start(recipe, 1).isCrafting()).isFalse();
-        assertThat(runtime.failure().reason()).isEqualTo(BuiltinFailureReasons.VERSION_INVALIDATED);
-        assertThat(runtime.active()).isFalse();
-        assertThat(runtime.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.READY);
-        assertThat(first.itemHandler().amount(0)).isEqualTo(1);
-        assertThat(second.itemHandler().amount(0)).isEqualTo(1);
-        assertThat(air.applyCalls).isZero();
-    }
-
-    @Test
-    void patternStartChecksLaterRequirementsAgainstLiveVirtualDrainWithoutApplyingEarlierOnes() {
-        for (long laterRate : List.of(0L, 20L)) {
-            var items = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
-            ItemStack stack = new ItemStack(Items.IRON_INGOT, 2);
-            stack.set(DataComponents.MAX_STACK_SIZE, 64);
-            items.itemHandler().setContents(0, stack, 2);
-            AirCapability input = new AirCapability(IOType.INPUT, 500);
-            MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), items);
-            attach(controller, input);
-            CraftingRuntime runtime = runtime(controller);
-            var prepared = runtime.preparePatternStart(recipe("stale_virtual_" + laterRate, 3,
-                    List.of(itemInput(), AirRequirement.input(100, 4F), AirRequirement.input(laterRate, 4F))),
-                    1, List.of());
-            assertThat(prepared).isNotNull();
-            assertThat(runtime.reservePatternStart()).isTrue();
-            input.air = 499;
-            assertThat(runtime.commitPatternStart(prepared)).isFalse();
-            assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
-            assertThat(runtime.failure().failure().trace().frames().getFirst().requirementIndex()).isEqualTo(2);
-            assertThat(runtime.active()).isFalse();
-            assertThat(items.itemHandler().amount(0)).isEqualTo(2);
-            assertThat(input.air).isEqualTo(499);
-            assertThat(input.validateCalls).isEqualTo(1);
-            assertThat(input.applyCalls).isZero();
-        }
-    }
-
-    @Test
-    void fullOutputBlocksWholeTickAndPartialPolicySettlesOnlyAvailableAir() {
-        for (boolean partial : List.of(false, true)) {
-            AirCapability input = new AirCapability(IOType.INPUT, 480);
-            AirCapability output = new AirCapability(IOType.OUTPUT, 2_000);
-            CraftingRuntime runtime = runtime(controller(input, output));
-            MachineRecipe recipe = recipe("output_" + partial, 1,
-                    List.of(AirRequirement.output(80), AirRequirement.input(40, 4F)), false, partial);
-            assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-            runtime.tick();
-            assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.OUTPUT_BLOCKED);
-            assertThat(runtime.tickCount()).isZero();
-            assertThat(input.air).isEqualTo(480);
-            assertThat(output.air).isEqualTo(2_000);
-            output.air -= 30;
-            runtime.tick();
-            if (!partial) {
-                assertThat(runtime.finishPending()).isFalse();
-                assertThat(input.air).isEqualTo(480);
-                assertThat(output.air).isEqualTo(1_970);
-                output.air -= 50;
-                runtime.tick();
-            }
-            assertThat(runtime.finishPending()).isTrue();
-            runtime.finish();
-            assertThat(runtime.active()).isFalse();
-            assertThat(input.air).isEqualTo(440);
-            assertThat(output.air).isEqualTo(2_000);
-            assertThat(output.moved).isEqualTo(partial ? 30 : 80);
-            assertThat(output.applyCalls).isEqualTo(1);
-        }
-    }
-
-    @Test
-    void controllersSharingFiniteAirCannotSpendTheSameBatch() {
-        AirCapability input = new AirCapability(IOType.INPUT, 40);
-        CraftingRuntime first = runtime(controller(input));
-        CraftingRuntime second = runtime(controller(input));
-        MachineRecipe recipe = recipe("shared", 1, List.of(AirRequirement.input(40, 0F)));
-        assertThat(first.start(recipe, 1).isCrafting()).isTrue();
-        assertThat(second.start(recipe, 1).isCrafting()).isTrue();
-        assertThat(input.air).isEqualTo(40);
-        first.tick();
-        second.tick();
-        assertThat(first.finishPending()).isTrue();
-        assertThat(second.finishPending()).isFalse();
-        assertThat(second.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_AIR);
-        assertThat(input.air).isZero();
-        assertThat(input.applyCalls).isEqualTo(1);
-        input.air = 40;
-        second.tick();
-        first.finish();
-        second.finish();
-        assertThat(first.active()).isFalse();
-        assertThat(second.active()).isFalse();
-        assertThat(input.air).isZero();
-        assertThat(input.applyCalls).isEqualTo(2);
-    }
-
-    @Test
-    void pauseResumeSerializedRestoreAndFinishPendingRestoreNeverReplayTicks() {
-        AirCapability input = new AirCapability(IOType.INPUT, 480);
-        AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = runtime(controller);
-        MachineRecipe recipe = recipe("restore", 3, List.of(AirRequirement.input(40, 4F), AirRequirement.output(80)));
-        RecipeRegistry.registerStatic(recipe);
-        assertThat(runtime.start(recipe, 1).isCrafting()).isTrue();
-        runtime.tick();
-        runtime.pause();
-        runtime.tick();
-        runtime.finish();
-        assertThat(runtime.tickCount()).isEqualTo(1);
-        assertThat(input.air).isEqualTo(440);
         assertThat(output.air).isEqualTo(80);
-        runtime.resume();
-        CraftingRuntime restored = reload(runtime, controller, input, output);
-        assertThat(restored.tickCount()).isEqualTo(1);
-        assertThat(restored.activeRecipe().inputConsumptionPlan().consumedInputBatches()).containsExactly(0, 0);
-        restored.tick();
-        restored.tick();
-        assertThat(restored.finishPending()).isTrue();
-        assertThat(input.air).isEqualTo(360);
-        assertThat(output.air).isEqualTo(240);
-        restored = reload(restored, controller, input, output);
-        assertThat(restored.finishPending()).isTrue();
-        restored.tick();
-        restored.finish();
-        restored.finish();
-        assertThat(restored.active()).isFalse();
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(withEnergy ? 96 : 100);
+        input.air = 440;
+        owner.notifyResourceAvailability(Reason.INPUT_AVAILABLE, Items.REDSTONE);
+        runLevelTick(level);
+        assertThat(lane.tickCount()).isOne();
+        assertThat(lane.activeRecipe()).isSameAs(paid);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(withEnergy ? 96 : 100);
+        notifyAir(Reason.INPUT_AVAILABLE);
+        runLevelTick(level); runLevelTick(level); runLevelTick(level); endLevelTick(level);
+        assertThat(lane.active()).isFalse();
         assertThat(input.air).isEqualTo(360);
         assertThat(output.air).isEqualTo(240);
         assertThat(input.applyCalls).isEqualTo(3);
         assertThat(output.applyCalls).isEqualTo(3);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(withEnergy ? 92 : 100);
     }
 
-    @Test
-    void cancellationAndUnloadDoNotRefundInputOrCreateOutput() {
-        for (boolean cancelOnFailure : List.of(false, true)) {
-            AirCapability input = new AirCapability(IOType.INPUT, 400);
-            AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-            CraftingRuntime runtime = runtime(controller(input, output));
-            assertThat(runtime.start(recipe("cancel_" + cancelOnFailure, 3,
-                    List.of(AirRequirement.input(40, 4F), AirRequirement.output(80)), cancelOnFailure, false), 1)
-                    .isCrafting()).isTrue();
-            runtime.tick();
-            runtime.tick();
-            if (cancelOnFailure) assertThat(runtime.active()).isFalse();
-            else assertThat(runtime.active()).isTrue();
-            runtime.invalidate();
-            runtime.invalidate();
-            runtime.tick();
-            runtime.finish();
-            assertThat(input.air).isEqualTo(360);
-            assertThat(output.air).isEqualTo(80);
-            assertThat(input.applyCalls).isEqualTo(1);
-            assertThat(output.applyCalls).isEqualTo(1);
-        }
+    @Test void prefetched_energy_cannot_turn_a_stale_zero_rate_pressure_check_into_output() {
+        var input = new AirCapability(IOType.INPUT, 400);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        var prefetch = new PrefetchCapability(6);
+        form(List.of(), prefetch, input, output);
+        assertThat(submit(owner, recipe("pressure_only", 3, new EnergyRequirement(2), AirRequirement.input(0, 4F), AirRequirement.output(80))))
+                .containsExactly(true);
+        runLevelTick(level);
+        assertThat(input.air).isEqualTo(400);
+        assertThat(output.air).isEqualTo(80);
+        prefetch.onConsume = () -> input.air = 399;
+        runLevelTick(level); endLevelTick(level);
+        assertThat(lane.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
+        assertThat(lane.tickCount()).isOne();
+        assertThat(output.air).isEqualTo(80);
+        prefetch.onConsume = () -> {};
+        input.air = 400;
+        notifyAir(Reason.INPUT_AVAILABLE);
+        runLevelTick(level); runLevelTick(level); runLevelTick(level);
+        assertThat(lane.active()).isFalse();
+        assertThat(input.air).isEqualTo(400);
+        assertThat(output.air).isEqualTo(240);
+        assertThat(prefetch.consumed).isEqualTo(6);
     }
 
-    @Test
-    void unsupportedAsyncPlanningFallsBackToLivePressureChecksAndMatchesSyncTotals() {
-        for (boolean async : List.of(false, true)) {
-            AirCapability input = new AirCapability(IOType.INPUT, 400);
-            AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-            var energy = RuntimeTestFixtures.energyInput(new BlockPos(1, 0, 0));
-            energy.energyStorage().setAmount(100);
-            MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), energy);
-            attach(controller, input, output);
-            CraftingRuntime runtime = runtime(controller);
-            List<MachineRequirement> requirements = List.of(new EnergyRequirement(2),
-                    AirRequirement.input(40, 4F), AirRequirement.output(80));
-            var unsupported = new CraftingContext(new CapabilitySnapshot(controller.componentRuntime().capabilities()))
-                    .planAsync(requirements, 1);
-            assertThat(unsupported.initialMainThreadRequirements()).containsExactly(1, 2);
-            assertThat(input.applyCalls).isZero();
-            assertThat(runtime.start(recipe("fallback_" + async, 3, requirements), 1).isCrafting()).isTrue();
-            assertThat(runTick(runtime, controller, async)).isTrue();
-            assertThat(runTick(runtime, controller, async)).isFalse();
-            assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
-            assertThat(runtime.tickCount()).isEqualTo(1);
-            assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(98);
-            input.air = 440;
-            assertThat(runTick(runtime, controller, async)).isTrue();
-            assertThat(runTick(runtime, controller, async)).isTrue();
-            runtime.finish();
-            assertThat(runtime.active()).isFalse();
-            assertThat(input.air).isEqualTo(360);
-            assertThat(output.air).isEqualTo(240);
-            assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(94);
-            assertThat(input.applyCalls).isEqualTo(3);
-            assertThat(output.applyCalls).isEqualTo(3);
-        }
-    }
-
-    @Test
-    void asyncFallbackRechecksPressureAfterWorkerPlanningInsteadOfTrustingCapture() {
-        AirCapability input = new AirCapability(IOType.INPUT, 400);
-        AirCapability output = new AirCapability(IOType.OUTPUT, 0);
-        MachineControllerBlockEntity controller = controller(input, output);
-        CraftingRuntime runtime = runtime(controller);
-        assertThat(runtime.start(recipe("fallback_live", 1,
-                List.of(AirRequirement.input(0, 4F), AirRequirement.output(80))), 1).isCrafting()).isTrue();
-        var prepared = runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot());
-        assertThat(prepared.initialMainThreadRequirements()).containsExactly(0, 1);
-        var planned = prepared.plan();
+    @Test void a_pressure_change_after_material_capture_is_rechecked_before_processing() {
+        var input = new AirCapability(IOType.INPUT, 400);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        form(List.of(), input, output);
+        var source = recipe("live_pressure", 1, AirRequirement.input(0, 4F), AirRequirement.output(80));
+        var capture = new CraftingContext(owner.componentRuntime().capabilitySnapshot()).planAsync(source.requirements(), 1);
+        assertThat(capture.initialMainThreadRequirements()).containsExactly(0, 1);
+        assertThat(submit(owner, source)).containsExactly(true);
         input.air = 399;
-        assertThat(runtime.commitAsyncTick(planned)).isFalse();
-        runtime.discardAsyncTickPreparation();
-        assertThat(runtime.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
-        assertThat(runtime.finishPending()).isFalse();
+        runLevelTick(level);
+        assertThat(lane.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
+        assertThat(lane.finishPending()).isFalse();
         assertThat(output.air).isZero();
         input.air = 400;
-        assertThat(runTick(runtime, controller, true)).isTrue();
-        runtime.finish();
-        assertThat(runtime.active()).isFalse();
+        notifyAir(Reason.INPUT_AVAILABLE);
+        runLevelTick(level); runLevelTick(level);
+        assertThat(lane.active()).isFalse();
         assertThat(input.air).isEqualTo(400);
         assertThat(output.air).isEqualTo(80);
     }
 
-    private static boolean runTick(CraftingRuntime runtime, MachineControllerBlockEntity controller, boolean async) {
-        if (!async) return runtime.tick().isCrafting();
-        var prepared = runtime.prepareAsyncTickPlan(controller.currentRuntimeSnapshot());
-        assertThat(prepared).isNotNull();
-        assertThat(prepared.initialMainThreadRequirements()).isNotEmpty();
-        var planned = prepared.plan();
-        assertThat(planned.operations()).isEmpty();
-        if (!runtime.commitAsyncTick(planned)) {
-            runtime.discardAsyncTickPreparation();
-            return false;
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void ordinary_energy_and_prefetched_pattern_payment_keep_original_item_and_air_indexes(boolean pattern) {
+        var input = new AirCapability(IOType.INPUT, 480);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        var prefetch = new PrefetchCapability(6);
+        var items = iron(BlockPos.ZERO.east(), 2);
+        var energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.west());
+        energy.energyStorage().setAmount(100);
+        if (pattern) form(List.of(items), prefetch, input, output);
+        else form(List.of(items, energy), input, output);
+        var source = pattern ? recipe("pattern_prefetch", 3, new EnergyRequirement(2), AirRequirement.output(80), item(Items.IRON_INGOT), AirRequirement.input(40, 4F))
+                : recipe("mixed_fe", 3, AirRequirement.output(80), item(Items.IRON_INGOT), new EnergyRequirement(2), AirRequirement.input(40, 4F));
+        if (pattern) {
+            var proposal = reserve(source);
+            assertThat(proposal.plan().requirements()).extracting(r -> r.requirementIndex()).containsExactly(2, 3);
+            assertThat(items.itemHandler().amount(0)).isEqualTo(2);
+            assertThat(input.air).isEqualTo(480);
+            assertThat(lane.commitPatternStart(proposal)).isTrue();
+            assertThat(prefetch.reserved).isEqualTo(6);
+            assertThat(prefetch.consumed).isZero();
+        } else assertThat(submit(owner, source)).containsExactly(true);
+        assertThat(lane.activeRecipe().inputConsumptionPlan().consumedInputBatches()).isEqualTo(pattern ? List.of(0, 0, 1, 0) : List.of(0, 1, 0, 0));
+        assertThat(items.itemHandler().amount(0)).isOne();
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(100);
+        assertThat(input.air).isEqualTo(480);
+        for (int tick = 0; tick < 4; tick++) runLevelTick(level);
+        assertThat(lane.active()).isFalse();
+        assertThat(items.itemHandler().amount(0)).isOne();
+        assertThat(prefetch.reserved).isZero();
+        assertThat(prefetch.consumed).isEqualTo(pattern ? 6 : 0);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(pattern ? 100 : 94);
+        assertThat(input.air).isEqualTo(360);
+        assertThat(output.air).isEqualTo(240);
+    }
+
+    @Test void post_prefetch_pressure_check_respects_sparse_original_indexes_before_spending_items() {
+        var items = iron(BlockPos.ZERO.east(), 1);
+        var air = new AirCapability(IOType.INPUT, 110);
+        air.volume = 10;
+        var prefetch = new PrefetchCapability(2);
+        prefetch.onReserve = () -> air.air = 100;
+        form(List.of(items), prefetch, air);
+        var rules = new ArrayList<MachineRequirement>(List.of(item(Items.IRON_INGOT), new EnergyRequirement(2), AirRequirement.input(10, 0F)));
+        for (int index = 3; index < 17; index++) rules.add(new ItemRequirement(RecipeModifier.IOType.OUTPUT, null, 0, new ItemStack(Items.GOLD_INGOT), 0F, List.of()));
+        rules.add(AirRequirement.input(0, 10F));
+        assertThat(submit(owner, recipe("sparse_pressure", 1, rules, false, false))).containsExactly(false);
+        assertThat(lane.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
+        assertThat(items.itemHandler().amount(0)).isOne();
+        assertThat(air.air).isEqualTo(100);
+        assertThat(air.applyCalls).isZero();
+        assertThat(lane.tickCount()).isZero();
+    }
+
+    @ParameterizedTest @CsvSource({"0,4,399", "40,4,399", "40,0,39"})
+    void prepared_pattern_cannot_pay_after_live_pressure_or_amount_loss(int rate, float pressure, int remaining) {
+        var items = iron(BlockPos.ZERO.east(), 2);
+        var energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.west());
+        energy.energyStorage().setAmount(100);
+        var input = new AirCapability(IOType.INPUT, 480);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        form(List.of(items, energy), input, output);
+        var prepared = reserve(recipe("stale_air", 3, AirRequirement.output(80), item(Items.IRON_INGOT), new EnergyRequirement(2), AirRequirement.input(rate, pressure)));
+        input.air = remaining;
+        assertThat(lane.commitPatternStart(prepared)).isFalse();
+        assertThat(lane.active()).isFalse();
+        assertThat(lane.pendingPatternRecipeId()).isNull();
+        assertThat(lane.failure().reason()).isEqualTo(pressure == 0 ? AirFailureReasons.INSUFFICIENT_AIR : AirFailureReasons.INSUFFICIENT_PRESSURE);
+        assertThat(lane.failure().failure().trace().frames().getFirst().requirementIndex()).isEqualTo(3);
+        assertThat(items.itemHandler().amount(0)).isEqualTo(2);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(100);
+        assertThat(input.air).isEqualTo(remaining);
+        assertThat(input.applyCalls).isZero();
+        assertThat(output.air).isZero();
+        assertThat(output.applyCalls).isZero();
+    }
+
+    @ParameterizedTest @CsvSource({"true,0,4,399", "true,40,0,39", "false,0,4,399", "false,40,0,39"})
+    void post_prefetch_live_guard_releases_the_rejected_reservation(boolean pattern, int rate, float pressure, int remaining) {
+        var items = iron(BlockPos.ZERO.east(), 2);
+        var prefetch = new PrefetchCapability(6);
+        var input = new AirCapability(IOType.INPUT, 480);
+        form(List.of(items), prefetch, input);
+        var source = recipe("air_after_prefetch", 3, new EnergyRequirement(2), item(Items.IRON_INGOT), AirRequirement.input(rate, pressure));
+        prefetch.onReserve = () -> input.air = remaining;
+        if (pattern) {
+            var prepared = reserve(source);
+            assertThat(input.air).isEqualTo(480);
+            assertThat(lane.commitPatternStart(prepared)).isFalse();
+        } else assertThat(submit(owner, source)).containsExactly(false);
+        assertThat(lane.failure().reason()).isEqualTo(rate == 0 ? AirFailureReasons.INSUFFICIENT_PRESSURE : AirFailureReasons.INSUFFICIENT_AIR);
+        assertThat(lane.failure().failure().trace().frames().getFirst().requirementIndex()).isEqualTo(2);
+        assertThat(lane.active()).isFalse();
+        assertThat(items.itemHandler().amount(0)).isEqualTo(2);
+        assertThat(input.air).isEqualTo(remaining);
+        assertThat(input.applyCalls).isZero();
+        assertThat(prefetch.reserved).isZero();
+        assertThat(prefetch.available).isEqualTo(6);
+        assertThat(prefetch.consumed).isZero();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void air_split_checks_each_live_port_before_spending_the_item(boolean duringValidation) {
+        var items = iron(BlockPos.ZERO.east(), 2);
+        var first = new AirCapability(IOType.INPUT, 450);
+        var second = new AirCapability(IOType.INPUT, 450);
+        form(List.of(items), first, second);
+        var source = recipe("air_split", 3, item(Items.IRON_INGOT), AirRequirement.input(800, 4F));
+        if (duringValidation) {
+            second.onValidate = () -> second.air = 399;
+            assertThat(submit(owner, source)).containsExactly(false);
+            assertThat(first.validateCalls).isOne();
+            assertThat(second.validateCalls).isOne();
+        } else {
+            var prepared = reserve(source);
+            second.air = 399;
+            assertThat(lane.commitPatternStart(prepared)).isFalse();
         }
-        assertThat(runtime.completeAsyncTickAfterInputs()).isTrue();
-        return runtime.completeAsyncTickAfterRecipe().isCrafting();
+        assertThat(lane.failure().reason()).isEqualTo(duringValidation ? AirFailureReasons.INSUFFICIENT_PRESSURE : AirFailureReasons.INSUFFICIENT_AIR);
+        assertThat(lane.active()).isFalse();
+        assertThat(items.itemHandler().amount(0)).isEqualTo(2);
+        assertThat(first.air).isEqualTo(450);
+        assertThat(second.air).isEqualTo(399);
+        assertThat(first.applyCalls + second.applyCalls).isZero();
     }
 
-    private static CraftingRuntime reload(CraftingRuntime runtime, MachineControllerBlockEntity controller,
-                                          AirCapability input, AirCapability output) {
-        var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
-        CompoundTag saved = new CompoundTag();
-        runtime.save(saved, registries);
-        CompoundTag inputSaved = input.save();
-        CompoundTag outputSaved = output.save();
-        runtime.invalidate();
-        input.load(inputSaved);
-        output.load(outputSaved);
-        CraftingRuntime restored = runtime(controller);
-        restored.load(saved, controller.resourceDomain(), registries);
-        assertThat(restored.active()).isTrue();
-        assertThat(restored.failure()).isNull();
-        return restored;
+    @Test void isolation_change_during_air_preflight_rejects_before_the_first_native_payment() {
+        var first = iron(BlockPos.ZERO.east(), 1);
+        var second = iron(BlockPos.ZERO.west(), 1);
+        var air = new AirCapability(IOType.INPUT, 500);
+        form(List.of(first, second), air);
+        var source = recipe("air_preflight_isolation", 3, item(Items.IRON_INGOT), item(Items.IRON_INGOT), AirRequirement.input(0, 4F));
+        air.onValidate = () -> owner.setFullyInputIsolated(true);
+        assertThat(submit(owner, source)).containsExactly(false);
+        assertThat(lane.failure().reason()).isEqualTo(BuiltinFailureReasons.VERSION_INVALIDATED);
+        assertThat(lane.active()).isFalse();
+        assertThat(lane.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.READY);
+        assertThat(first.itemHandler().amount(0)).isOne();
+        assertThat(second.itemHandler().amount(0)).isOne();
+        assertThat(air.applyCalls).isZero();
     }
 
-    private static ItemRequirement itemInput() {
-        return new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY);
+    @ParameterizedTest @ValueSource(longs = {0, 20})
+    void two_air_rules_on_one_store_preflight_the_virtual_drain_without_applying_either(long laterRate) {
+        var items = iron(BlockPos.ZERO.east(), 2);
+        var input = new AirCapability(IOType.INPUT, 500);
+        form(List.of(items), input);
+        var prepared = reserve(recipe("virtual_air", 3, item(Items.IRON_INGOT), AirRequirement.input(100, 4F), AirRequirement.input(laterRate, 4F)));
+        input.air = 499;
+        assertThat(lane.commitPatternStart(prepared)).isFalse();
+        assertThat(lane.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_PRESSURE);
+        assertThat(lane.failure().failure().trace().frames().getFirst().requirementIndex()).isEqualTo(2);
+        assertThat(lane.active()).isFalse();
+        assertThat(items.itemHandler().amount(0)).isEqualTo(2);
+        assertThat(input.air).isEqualTo(499);
+        assertThat(input.validateCalls).isOne();
+        assertThat(input.applyCalls).isZero();
     }
 
-    private static MachineRecipe recipe(String id, int duration, List<MachineRequirement> requirements) {
-        return recipe(id, duration, requirements, false, false);
-    }
-
-    private static MachineRecipe recipe(String id, int duration, List<MachineRequirement> requirements,
-                                         boolean cancel, boolean partial) {
-        return new MachineRecipe(MMCR.id("runtime_air_" + id), MMCR.id("test_cube"), duration,
-                requirements, List.of(), List.of(), 0, 1, cancel, false, partial, Set.of());
-    }
-
-    private static CraftingRuntime runtime(MachineControllerBlockEntity controller) {
-        return new CraftingRuntime(controller, controller.componentRuntime());
-    }
-
-    private static MachineControllerBlockEntity controller(MachineCapability... capabilities) {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        attach(controller, capabilities);
-        return controller;
-    }
-
-    private static void attach(MachineControllerBlockEntity controller, MachineCapability... capabilities) {
-        List<ProcessingComponent> components = new ArrayList<>(controller.componentRuntime().components());
-        for (MachineCapability capability : capabilities) {
-            components.add(new ProcessingComponent(null, new CapabilityOwner(capability), BlockPos.ZERO,
-                    BlockPos.ZERO, (String) null));
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void continuous_air_output_waits_for_real_space_and_respects_its_partial_policy(boolean partial) {
+        var input = new AirCapability(IOType.INPUT, 480);
+        var output = new AirCapability(IOType.OUTPUT, 2000);
+        form(List.of(), input, output);
+        assertThat(submit(owner, recipe("blocked_air", 1, List.of(AirRequirement.output(80), AirRequirement.input(40, 4F)), false, partial))).containsExactly(true);
+        runLevelTick(level);
+        assertThat(lane.failure().reason()).isEqualTo(AirFailureReasons.OUTPUT_BLOCKED);
+        assertThat(lane.tickCount()).isZero();
+        assertThat(input.air).isEqualTo(480);
+        assertThat(output.air).isEqualTo(2000);
+        output.air -= 30;
+        notifyAir(Reason.OUTPUT_CAPACITY);
+        runLevelTick(level);
+        if (!partial) {
+            assertThat(lane.finishPending()).isFalse();
+            assertThat(input.air).isEqualTo(480);
+            assertThat(output.air).isEqualTo(1970);
+            output.air -= 50;
+            notifyAir(Reason.OUTPUT_CAPACITY);
+            runLevelTick(level);
         }
-        controller.componentRuntime().replaceComponents(components);
-        RuntimeTestFixtures.republish(controller);
+        assertThat(lane.finishPending()).isTrue();
+        runLevelTick(level); endLevelTick(level);
+        assertThat(lane.active()).isFalse();
+        assertThat(input.air).isEqualTo(440);
+        assertThat(output.air).isEqualTo(2000);
+        assertThat(output.moved).isEqualTo(partial ? 30 : 80);
+        assertThat(output.applyCalls).isOne();
+    }
+
+    @Test void controllers_on_the_same_physical_air_port_cannot_spend_the_same_batch() {
+        var input = new AirCapability(IOType.INPUT, 40);
+        var port = capabilityPort(BlockPos.ZERO.east(), input);
+        form(List.of(port));
+        var neighbor = RuntimeTestFixtures.formNeighbor(owner, POOL, BlockPos.ZERO.east(2), port);
+        var other = craftingRuntime(neighbor);
+        var source = recipe("shared_air", 1, AirRequirement.input(40, 0F));
+        var a = submit(owner, source);
+        var b = submit(neighbor, source);
+        endLevelTick(level);
+        assertThat(a).containsExactly(true);
+        assertThat(b).containsExactly(true);
+        assertThat(input.air).isEqualTo(40);
+        runLevelTick(level); endLevelTick(level);
+        assertThat(lane.finishPending()).isTrue();
+        assertThat(other.finishPending()).isFalse();
+        assertThat(other.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_AIR);
+        assertThat(input.air).isZero();
+        assertThat(input.applyCalls).isOne();
+        input.air = 40;
+        neighbor.notifyResourceAvailability(Reason.INPUT_AVAILABLE, PneumaticIds.AIR);
+        runLevelTick(level); runLevelTick(level); endLevelTick(level);
+        assertThat(lane.active()).isFalse();
+        assertThat(other.active()).isFalse();
+        assertThat(input.air).isZero();
+        assertThat(input.applyCalls).isEqualTo(2);
+    }
+
+    @Test void restoring_progress_or_the_paid_final_tick_does_not_replay_continuous_air() {
+        var input = new AirCapability(IOType.INPUT, 480);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        form(List.of(), input, output);
+        var source = recipe("stored_air", 3, AirRequirement.input(40, 4F), AirRequirement.output(80));
+        var previous = RecipeRegistry.dynamicSnapshot();
+        try {
+            RecipeRegistry.replaceDynamic(Map.of(source.id(), source));
+            assertThat(submit(owner, source)).containsExactly(true);
+            runLevelTick(level);
+            lane.pause(); runLevelTick(level); endLevelTick(level);
+            assertThat(lane.tickCount()).isOne();
+            assertThat(input.air).isEqualTo(440);
+            assertThat(output.air).isEqualTo(80);
+            lane.resume();
+            reload(input, output);
+            assertThat(lane.tickCount()).isOne();
+            assertThat(lane.activeRecipe().inputConsumptionPlan().consumedInputBatches()).containsExactly(0, 0);
+            runLevelTick(level); runLevelTick(level);
+            assertThat(lane.finishPending()).isTrue();
+            assertThat(input.air).isEqualTo(360);
+            assertThat(output.air).isEqualTo(240);
+            reload(input, output);
+            assertThat(lane.finishPending()).isTrue();
+            runLevelTick(level); endLevelTick(level);
+            assertThat(lane.active()).isFalse();
+            assertThat(input.air).isEqualTo(360);
+            assertThat(output.air).isEqualTo(240);
+            assertThat(input.applyCalls).isEqualTo(3);
+            assertThat(output.applyCalls).isEqualTo(3);
+        } finally { RecipeRegistry.replaceDynamic(previous); }
+    }
+
+    private void reload(AirCapability input, AirCapability output) {
+        var saved = new CompoundTag();
+        lane.save(saved, level.registryAccess());
+        var in = input.save(); var out = output.save();
+        lane.invalidate();
+        input.air = output.air = 0;
+        input.air = in.getInt("air"); output.air = out.getInt("air");
+        lane.load(saved, owner.resourceDomain(), level.registryAccess());
+        lane.rebindCurrentVersions();
+        endLevelTick(level);
+        assertThat(lane.active()).isTrue();
+        assertThat(lane.failure()).isNull();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void cancellation_or_unload_cannot_refund_paid_air_or_create_output(boolean cancel) {
+        var input = new AirCapability(IOType.INPUT, 400);
+        var output = new AirCapability(IOType.OUTPUT, 0);
+        form(List.of(), input, output);
+        assertThat(submit(owner, recipe("cancel_air", 3, List.of(AirRequirement.input(40, 4F), AirRequirement.output(80)), cancel, false))).containsExactly(true);
+        runLevelTick(level); runLevelTick(level);
+        assertThat(lane.active()).isEqualTo(!cancel);
+        owner.onChunkUnloaded(); owner.setRemoved();
+        runLevelTick(level); endLevelTick(level);
+        assertThat(input.air).isEqualTo(360);
+        assertThat(output.air).isEqualTo(80);
+        assertThat(input.applyCalls).isOne();
+        assertThat(output.applyCalls).isOne();
     }
 
     private static ExecutionStatus blocked(FailureReason reason) {
@@ -730,18 +534,7 @@ class CraftingRuntimeAirTest {
     private static final class AvailableBridge implements PneumaticCraftBridge {
         @Override public boolean available() { return true; }
         @Override public List<IOPortKind> portKinds() { return List.of(); }
-        @Override public void registerPorts(IEventBus modBus) { }
-    }
-
-    /** @author howxu <dev@howxu.cn> */
-    private static final class CapabilityOwner extends BlockEntity implements CapabilityHost {
-        private final CapabilitySnapshot snapshot;
-        private CapabilityOwner(MachineCapability capability) {
-            super(ModBlockEntities.BES.get("item_input_bus").get(), BlockPos.ZERO,
-                    ModBlocks.BLOCKS.get("item_input_bus").get().defaultBlockState());
-            snapshot = new CapabilitySnapshot(List.of(capability));
-        }
-        @Override public CapabilitySnapshot capabilitySnapshot() { return snapshot; }
+        @Override public void registerPorts(IEventBus modBus) {}
     }
 
     /** Only storage is emulated; the requirement handler, reservations and lifecycle are production code.
@@ -754,7 +547,7 @@ class CraftingRuntimeAirTest {
         private int applyCalls;
         private int validateCalls;
         private long moved;
-        private Runnable onValidate = () -> { };
+        private Runnable onValidate = () -> {};
         private AirCapability(IOType direction, int air) { this.direction = direction; this.air = air; }
         @Override public CapabilityType type() { return new CapabilityType(PneumaticIds.AIR); }
         @Override public CapabilityDirections directions() { return CapabilityDirections.of(direction); }
@@ -775,30 +568,23 @@ class CraftingRuntimeAirTest {
             return CapabilityResult.successful();
         }
         @Override public CapabilityResult apply(long amount, boolean insert, float minPressure) {
-            CapabilityResult result = validate(amount, insert, minPressure);
+            var result = validate(amount, insert, minPressure);
             if (!result.success()) return result;
             air += (int) (insert ? amount : -amount);
             moved += amount;
             applyCalls++;
             return CapabilityResult.successful();
         }
-        private CompoundTag save() {
-            CompoundTag tag = new CompoundTag();
-            tag.putInt("air", air);
-            return tag;
-        }
-        private void load(CompoundTag tag) { air = tag.getInt("air"); }
+        private CompoundTag save() { var tag = new CompoundTag(); tag.putInt("air", air); return tag; }
     }
 
     /** Counts actual reserved FE consumption and can change pressure between planning and commit.
      * @author howxu <dev@howxu.cn>
      */
     private static final class PrefetchCapability implements MachineCapability, CapabilityView, RecipeEnergyPrefetchFacet {
-        private long available;
-        private long reserved;
-        private long consumed;
-        private Runnable onReserve = () -> { };
-        private Runnable onConsume = () -> { };
+        private long available, reserved, consumed;
+        private Runnable onReserve = () -> {};
+        private Runnable onConsume = () -> {};
         private PrefetchCapability(long available) { this.available = available; }
         @Override public CapabilityType type() { return new CapabilityType(MMCR.id("air_test_prefetch")); }
         @Override public CapabilityDirections directions() { return CapabilityDirections.input(); }

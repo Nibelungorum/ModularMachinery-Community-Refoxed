@@ -1,5 +1,7 @@
 package cn.howxu.mmcr;
 
+import static cn.howxu.mmcr.RecipeGameTestSteps.*;
+
 import appeng.api.stacks.AEFluidKey;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.KeyCounter;
@@ -38,21 +40,17 @@ import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.tile.PatternInterfaceBlockEntity;
-import cn.howxu.mmcr.config.ServerConfig;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
-import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.internal.capability.FluidHatchCapability;
 import cn.howxu.mmcr.internal.capability.ItemBusCapability;
-import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
-import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.recipe.MachineRecipeThread;
 import cn.howxu.mmcr.internal.registration.MachineDefinitionConverter;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.runtime.PatternStartReservation;
 import cn.howxu.mmcr.internal.sync.RuntimeContentVersion;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
+import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -61,18 +59,15 @@ import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.material.Fluids;
-import net.minecraft.world.level.storage.ServerLevelData;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
 
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -83,7 +78,7 @@ import static cn.howxu.mmcr.util.IOType.INPUT;
 import static cn.howxu.mmcr.api.machine.definition.BlockPredicate.any;
 import static cn.howxu.mmcr.api.machine.definition.BlockPredicate.block;
 
-/** Explicit synchronous production rounds and a single native item/fluid request owner.
+/** Level-driven processing with a single native item/fluid request owner.
  * @author howxu <dev@howxu.cn>
  */
 public final class PatternBatchRuntimeGameTest {
@@ -110,19 +105,20 @@ public final class PatternBatchRuntimeGameTest {
         var combinedLevels = new ArrayList<>(levels);
         combinedLevels.addAll(List.of(low, high));
         MachineLevelRegistry.installSnapshot(combinedTypes, combinedLevels);
-        try (var fixture = new Fixture(helper, false, 1L, false, "eligibility", true)) {
-            helper.assertTrue(fixture.controller.currentStructureSnapshot().matchedStage() == 1
-                            && high.equals(fixture.controller.currentRuntimeSnapshot().foundLevels().get(typeId)),
-                    "Real initial structure has sufficient coil level but only stage one; structure="
-                            + fixture.controller.currentStructureSnapshot() + ", levels="
-                            + fixture.controller.currentRuntimeSnapshot().foundLevels());
-            fixture.assertGateDenied();
-            helper.setBlock(new BlockPos(2, 1, 1), Blocks.DIAMOND_BLOCK.defaultBlockState());
-            helper.setBlock(new BlockPos(1, 1, 1), Blocks.COPPER_BLOCK.defaultBlockState());
-            // Direct GameTest block writes do not emit the player block-change notification.
-            MachineControllerBlockEntity.markStructureDirty(helper.getLevel(), helper.absolutePos(new BlockPos(1, 1, 1)));
-            fixture.controller.requestImmediateStructureCheck();
-            for (int round = 0; round < 32; round++) fixture.round();
+        var fixture = new Fixture(helper, false, 1L, false, "eligibility", true);
+        helper.assertTrue(fixture.controller.currentStructureSnapshot().matchedStage() == 1
+                        && high.equals(fixture.controller.currentRuntimeSnapshot().foundLevels().get(typeId)),
+                "Real initial structure has sufficient coil level but only stage one; structure="
+                        + fixture.controller.currentStructureSnapshot() + ", levels="
+                        + fixture.controller.currentRuntimeSnapshot().foundLevels());
+        fixture.assertGateDenied();
+        helper.setBlock(new BlockPos(2, 1, 1), Blocks.DIAMOND_BLOCK.defaultBlockState());
+        helper.setBlock(new BlockPos(1, 1, 1), Blocks.COPPER_BLOCK.defaultBlockState());
+        // Direct GameTest block writes do not emit the player block-change notification.
+        MachineControllerBlockEntity.markStructureDirty(helper.getLevel(), helper.absolutePos(new BlockPos(1, 1, 1)));
+        fixture.checkStructure();
+        var sequence = new RecipeGameTestSequence(helper, () -> { try { fixture.close(); } finally { MachineLevelRegistry.installSnapshot(types, levels); } });
+        sequence.after(4, () -> {
             helper.assertTrue(fixture.controller.currentStructureSnapshot().matchedStage() == 2
                             && low.equals(fixture.controller.currentRuntimeSnapshot().foundLevels().get(typeId)),
                     "Physical stage upgrade with a low coil is still level-ineligible; structure="
@@ -131,8 +127,9 @@ public final class PatternBatchRuntimeGameTest {
             fixture.assertGateDenied();
             helper.setBlock(new BlockPos(1, 1, 1), Blocks.GOLD_BLOCK.defaultBlockState());
             MachineControllerBlockEntity.markStructureDirty(helper.getLevel(), helper.absolutePos(new BlockPos(1, 1, 1)));
-            fixture.controller.requestImmediateStructureCheck();
-            for (int round = 0; round < 32; round++) fixture.round();
+            fixture.checkStructure();
+        });
+        sequence.after(4, () -> {
             helper.assertTrue(fixture.controller.currentStructureSnapshot().matchedStage() == 2
                             && high.equals(fixture.controller.currentRuntimeSnapshot().foundLevels().get(typeId)),
                     "Physical gold coil restores the actual high level at stage two; structure="
@@ -149,13 +146,15 @@ public final class PatternBatchRuntimeGameTest {
                          "Final-guard refusal preserves the complete mixed request");
             }
             MachineControllerBlockEntity.markStructureDirty(helper.getLevel(), helper.absolutePos(new BlockPos(1, 1, 1)));
-            fixture.controller.requestImmediateStructureCheck();
-            for (int round = 0; round < 32; round++) fixture.round();
+            fixture.checkStructure();
+        });
+        sequence.after(4, () -> {
             fixture.start(1L);
-            for (int round = 0; round < 8; round++) fixture.round();
+        });
+        sequence.after(8, () -> {
             fixture.assertOutputs(1L);
-        } finally { MachineLevelRegistry.installSnapshot(types, levels); }
-        helper.succeed();
+            sequence.succeed();
+        });
     }
 
     public static void conditionalBatchRunsAllNativeCallbacksAtRequestedParallelism(GameTestHelper helper) {
@@ -180,58 +179,64 @@ public final class PatternBatchRuntimeGameTest {
     }
 
     private static void complete(GameTestHelper helper, boolean factory, long copies, boolean reload, boolean guarded) {
-        try (var fixture = new Fixture(helper, factory, copies, reload, "execution", false, guarded)) {
-            var incomplete = fixture.request(copies, true);
-            try (var denied = fixture.reserve(copies, incomplete)) {
-                helper.assertTrue(denied.status() == PatternStartReservation.Status.UNAVAILABLE,
-                        "One missing item rejects the entire exact single-lane request, never a prefix");
-            }
-            helper.assertTrue(incomplete.inventory().getAvailableStacks().get(AEItemKey.of(Items.IRON_INGOT)) == 2L * copies - 1
-                            && incomplete.inventory().getAvailableStacks().get(AEFluidKey.of(Fluids.WATER)) == 250L * copies
-                            && incomplete.holder().get(AEItemKey.of(Items.IRON_INGOT)) == 2L * copies - 1,
-                    "Rejected native admission leaves both material families and the caller holder untouched");
+        var fixture = new Fixture(helper, factory, copies, reload, "execution", false, guarded);
+        var incomplete = fixture.request(copies, true);
+        try (var denied = fixture.reserve(copies, incomplete)) {
+            helper.assertTrue(denied.status() == PatternStartReservation.Status.UNAVAILABLE,
+                    "One missing item rejects the entire exact single-lane request, never a prefix");
+        }
+        helper.assertTrue(incomplete.inventory().getAvailableStacks().get(AEItemKey.of(Items.IRON_INGOT)) == 2L * copies - 1
+                        && incomplete.inventory().getAvailableStacks().get(AEFluidKey.of(Fluids.WATER)) == 250L * copies
+                        && incomplete.holder().get(AEItemKey.of(Items.IRON_INGOT)) == 2L * copies - 1,
+                "Rejected native admission leaves both material families and the caller holder untouched");
+        var sequence = new RecipeGameTestSequence(helper, fixture::close);
+        sequence.after(1, () -> {
             fixture.start(copies);
             if (reload) fixture.reloadPaid();
+        });
+        sequence.after(1, () -> {
             if (reload && !factory) {
-                // Both delivery slots must await ACK before a restored execution is backpressured.
-                fixture.round(false);
+                helper.assertTrue(fixture.active() != null, "The restored paid pattern must still be active at T+1");
+                int before = fixture.active().tickCount();
                 fixture.reloadPaid();
-                int restoredTick = fixture.active().tickCount();
-                fixture.round(false);
-                helper.assertTrue(fixture.active().tickCount() == restoredTick && !fixture.workers.isEmpty(),
-                        "Restored execution remains backpressured while terminal receipts await their worker; tick="
-                                + fixture.active().tickCount() + ", workers=" + fixture.workers.size());
-                fixture.drainReceiptWorkers();
+                post(helper);
+                helper.assertTrue(before == 1 && fixture.active().tickCount() == before && fixture.tickParallelisms.size() == 1,
+                        "Reload and a repeated Post cannot run the previously settled callback twice");
             }
-            for (int round = 0; round < 8; round++) fixture.round();
+        });
+        sequence.after(8, () -> {
             fixture.assertOutputs(copies);
             helper.assertTrue(fixture.active() == null, "Completed source execution has no active runtime");
             helper.assertTrue(!fixture.tickParallelisms.isEmpty() && fixture.tickParallelisms.stream().allMatch(value -> value == copies)
                             && fixture.finishParallelisms.equals(List.of(copies)),
                     "Native tick and finish callbacks observe the whole batch parallelism and finish exactly once");
-            for (int round = 0; round < 3; round++) fixture.round();
+        });
+        sequence.after(3, () -> {
             fixture.assertOutputs(copies);
-        }
-        helper.succeed();
+            sequence.succeed();
+        });
     }
 
     private static void remembered(GameTestHelper helper, boolean factory) {
-        try (var fixture = new Fixture(helper, factory, 256, false, "remembered")) {
-            fixture.start(256, PatternStartReservation.RecipeSelection.CATALOG);
-            for (int round = 0; round < 8; round++) fixture.round();
+        var fixture = new Fixture(helper, factory, 256, false, "remembered");
+        var sequence = new RecipeGameTestSequence(helper, fixture::close);
+        sequence.after(1, () -> fixture.start(256, PatternStartReservation.RecipeSelection.CATALOG));
+        sequence.after(8, () -> {
             fixture.assertOutputs(256);
             helper.assertTrue(fixture.cachedRecipe() == fixture.recipe,
                     "Real recipe-thread memory contains the validated exact-start recipe");
-            for (int round = 0; round < 4; round++) fixture.round();
+        });
+        sequence.after(4, () -> {
             helper.assertTrue(fixture.active() == null && fixture.cachedRecipe() == fixture.recipe,
                     "Remembered external recipe stays idle without new request ownership");
             fixture.start(256, PatternStartReservation.RecipeSelection.LAST_RECIPE);
-            for (int round = 0; round < 8; round++) fixture.round();
+        });
+        sequence.after(8, () -> {
             fixture.assertOutputs(512);
             helper.assertTrue(fixture.active() == null && fixture.cachedRecipe() == fixture.recipe,
                     "A fresh exact request uses retained recipe-thread memory and settles only its own batch");
-        }
-        helper.succeed();
+            sequence.succeed();
+        });
     }
 
     /** Scopes the actual server work-mode config, clock and shared registry changes.
@@ -240,8 +245,7 @@ public final class PatternBatchRuntimeGameTest {
     private static final class Fixture implements AutoCloseable {
         private final GameTestHelper helper;
         private final boolean factory;
-        private final long originalTime;
-        private final MachineWorkMode originalMode;
+
         private final ResourceLocation machineId;
         private final Map<ResourceLocation, MachineRecipe> previousRecipes;
         private final Map<ResourceLocation, MachineStructureDefinition> previousStructures;
@@ -249,8 +253,6 @@ public final class PatternBatchRuntimeGameTest {
         private final MachineControllerRuntime runtime;
         private final PatternInterfaceBlockEntity host;
         private final MachineRecipe recipe;
-        private final ArrayDeque<Runnable> workers = new ArrayDeque<>();
-        private final MachineAsyncCoordinator previousAsync;
         private final AtomicInteger hooks = new AtomicInteger();
         private final List<Long> tickParallelisms = new ArrayList<>();
         private final List<Long> finishParallelisms = new ArrayList<>();
@@ -275,8 +277,7 @@ public final class PatternBatchRuntimeGameTest {
                         boolean gated, boolean guarded, float consumeChance, float outputChance) {
             this.helper = helper;
             this.factory = factory;
-            originalTime = helper.getLevel().getGameTime();
-            originalMode = ServerConfig.machineWorkMode();
+
             previousRecipes = RecipeRegistry.dynamicSnapshot();
             previousStructures = MachineStructureRegistry.dynamicSnapshot();
             machineId = MMCR.id("batch_runtime_" + purpose + "_" + factory + "_" + copies + "_" + reload);
@@ -340,8 +341,6 @@ public final class PatternBatchRuntimeGameTest {
             if (guarded) requirements.add(new StageRequirement(1));
             recipe = MachineRecipe.fromCanonical(machineId.withSuffix("_recipe"), machineId, 2, requirements,
                     List.of(), List.of(), 0, 1, false, true, false, Set.of());
-            previousAsync = MachineAsyncCoordinator.get(helper.getLevel());
-            replaceAsyncCoordinator(MachineAsyncCoordinator.forTesting(workers::addLast));
             try {
                 helper.assertFalse(MachineRegistry.containsStatic(machineId), "Fixture machine ID starts clean");
                 if (gated) {
@@ -385,26 +384,16 @@ public final class PatternBatchRuntimeGameTest {
                 var recipes = new LinkedHashMap<>(previousRecipes);
                 recipes.put(recipe.id(), recipe);
                 RecipeRegistry.replaceDynamic(recipes);
-                ServerConfig.MACHINE_WORK_MODE.clearCache();
-                ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
-                helper.assertTrue(ServerConfig.MACHINE_WORK_MODE.get() == MachineWorkMode.SYNC,
-                        "The scoped world-restart config reads back SYNC before ticking");
                 controller.setMachine(machine);
                 controller.setStructureCheckIntervalForTesting(1);
                 var mismatch = StructureMatcher.firstMismatch(stageOne, helper.getLevel(), controller.getBlockPos(), Map.of(), false);
                 helper.assertTrue(mismatch.isEmpty(), "Real fixture layout matches the SOUTH-facing base stage: " + mismatch);
-                controller.requestImmediateStructureCheck();
-                SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(originalTime, true);
+                checkStructure();
                 controller.serverTick();
-                for (int step = 0; step < 32 && (!controller.currentStructureSnapshot().formed()
-                        || controller.resourceDomain() == null); step++) round();
                 var structure = controller.currentStructureSnapshot();
-                helper.assertTrue(ServerConfig.machineWorkMode() == MachineWorkMode.SYNC
-                                && controller.activeWorkMode() == MachineWorkMode.SYNC
-                                && structure.formed() && controller.resourceDomain() != null,
-                        "Actual server SYNC config forms the real structure and hardware before admission; pos="
+                helper.assertTrue(structure.formed() && controller.resourceDomain() != null,
+                        "The real structure and hardware must be bound before admission; pos="
                                 + controller.getBlockPos() + ", block=" + controller.getBlockState()
-                                + ", mode=" + ServerConfig.machineWorkMode() + ", activeMode=" + controller.activeWorkMode()
                                 + ", formed=" + structure.formed() + ", stage=" + structure.matchedStage()
                                 + ", loaded=" + structure.structureAreaLoaded() + ", mismatch=" + structure.structureMismatchDiagnostic()
                                 + ", formationFailure=" + structure.lastFormationFailure()
@@ -485,7 +474,8 @@ public final class PatternBatchRuntimeGameTest {
             var returns = host.getLogic().getReturnInv().getAvailableStacks();
             helper.assertTrue(returns.get(AEItemKey.of(Items.GOLD_INGOT)) == Math.multiplyExact(3L, copies)
                             && returns.get(AEFluidKey.of(Fluids.LAVA)) == Math.multiplyExact(100L, copies),
-                    "Actual native return inventory settles the saved mixed output snapshot exactly once");
+                    "Native mixed return for " + copies + " copies: gold=" + returnedItems() + ", lava=" + returnedFluids()
+                            + ", tick callbacks=" + tickParallelisms + ", finish callbacks=" + finishParallelisms);
         }
 
         void reloadPaid() {
@@ -507,62 +497,21 @@ public final class PatternBatchRuntimeGameTest {
             helper.assertTrue(active() != null && active().requiresPatternRequest(), "Paid reload retains request-only provenance");
         }
 
-        @SuppressWarnings("unchecked")
-        private void replaceAsyncCoordinator(MachineAsyncCoordinator coordinator) {
-            try {
-                var field = MachineAsyncCoordinator.class.getDeclaredField("COORDINATORS");
-                field.setAccessible(true);
-                synchronized (MachineAsyncCoordinator.class) {
-                    ((Map<ServerLevel, MachineAsyncCoordinator>) field.get(null)).put(helper.getLevel(), coordinator);
-                }
-            } catch (ReflectiveOperationException exception) {
-                throw new AssertionError("Cannot install controlled receipt worker", exception);
-            }
-        }
-
-        private void drainReceiptWorkers() {
-            MachineAsyncCoordinator.get(helper.getLevel()).pumpReceiptDrains();
-            while (!workers.isEmpty()) workers.removeFirst().run();
-            SharedIoCoordinator.get(helper.getLevel()).drainReceiptAcknowledgements(helper.getLevel());
-        }
-
-        void round() {
-            round(true);
-        }
-
-        private void round(boolean runReceiptWorkers) {
-            long next = helper.getLevel().getGameTime() + 1;
-            ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(next);
-            SharedIoCoordinator.get(helper.getLevel()).beginExecutionRound(next, true);
-            controller.serverTick();
-            LevelTickFireEvents.completeLevelTick(helper.getLevel());
-            // SYNC execution still publishes asynchronous receipts. Advance their real worker/ACK boundary explicitly.
-            if (runReceiptWorkers) drainReceiptWorkers();
+        void checkStructure() {
+            controller.requestImmediateStructureCheck();
+            StructureCheckSchedule.dispatchDue(helper.getLevel());
         }
 
         @Override public void close() {
             try {
                 runtime.craftingRuntime().invalidate();
                 runtime.factoryRuntime().clear();
-                SharedIoCoordinator.get(helper.getLevel()).cancel(controller.getBlockPos());
                 controller.releaseStructureClaims();
-                drainReceiptWorkers();
             } finally {
-                try {
-                    ServerConfig.MACHINE_WORK_MODE.clearCache();
-                    ServerConfig.MACHINE_WORK_MODE.set(originalMode);
-                    ((ServerLevelData) helper.getLevel().getLevelData()).setGameTime(originalTime);
-                    try { RecipeRegistry.replaceDynamic(previousRecipes); }
-                    finally {
-                        try { if (structuresInstalled) MachineStructureRegistry.replaceDynamic(previousStructures); }
-                        finally { if (registered || declarationRegistered) removeMachine(); }
-                    }
-                } finally {
-                    try {
-                        MachineAsyncCoordinator.discard(helper.getLevel());
-                    } finally {
-                        replaceAsyncCoordinator(previousAsync);
-                    }
+                try { RecipeRegistry.replaceDynamic(previousRecipes); }
+                finally {
+                    try { if (structuresInstalled) MachineStructureRegistry.replaceDynamic(previousStructures); }
+                    finally { if (registered || declarationRegistered) removeMachine(); }
                 }
             }
         }

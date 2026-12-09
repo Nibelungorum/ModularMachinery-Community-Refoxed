@@ -31,7 +31,6 @@ import cn.howxu.mmcr.internal.api.PublicApiBootstrap;
 import cn.howxu.mmcr.internal.reload.DynamicContentReloadService;
 import cn.howxu.mmcr.internal.registration.ContentRegistrationCoordinator;
 import cn.howxu.mmcr.internal.registration.StartupContentRegistration;
-import cn.howxu.mmcr.internal.recipe.FactoryRecipeThread;
 import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.ModuleCouplerBlockEntity;
@@ -44,7 +43,6 @@ import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
-import cn.howxu.mmcr.internal.runtime.FactoryRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
 import cn.howxu.mmcr.internal.port.UpgradeBusSize;
 import cn.howxu.mmcr.registry.ModBlocks;
@@ -171,6 +169,20 @@ public final class TestBootstrap {
         }
     }
 
+    /** Mirrors production registration without depending on the registry left by the previous test. */
+    public static AutoCloseable openFailureReasons(Runnable registerCompat) {
+        var previous = FailureReasonRegistry.snapshot();
+        boolean frozen = FailureReasonRegistry.isFrozen();
+        FailureReasonRegistry.clearForTesting();
+        BuiltinFailureReasons.register();
+        registerCompat.run();
+        return () -> {
+            FailureReasonRegistry.clearForTesting();
+            previous.values().forEach(FailureReasonRegistry::register);
+            if (frozen) FailureReasonRegistry.freeze();
+        };
+    }
+
     private static void ensureFailureReasons() {
         if (FailureReasonRegistry.find(BuiltinFailureReasons.UNKNOWN.id()) != null) return;
         boolean frozen = FailureReasonRegistry.isFrozen();
@@ -211,36 +223,6 @@ public final class TestBootstrap {
         return RuntimeTestFixtures.controller(MMCR.id("test_cube"));
     }
 
-    /**
-     * Pushes a synthetic factory lane whose {@link CraftingRuntime#activeOutputs()} returns the
-     * supplied list and whose {@link CraftingRuntime#active()} returns {@code true}.
-     * Used to exercise the controller-level factory aggregation path without standing up a real
-     * factory controller or starting a recipe.
-     */
-    public static void bindFactoryWithOutputs(MachineControllerBlockEntity controller,
-                                               List<MachineOutput> outputs) {
-        bindFactoryWithOutputs(controller, outputs, 1L);
-    }
-
-    public static void bindFactoryWithOutputs(MachineControllerBlockEntity controller,
-                                              List<MachineOutput> outputs, long parallelism) {
-        if (controller == null) throw new IllegalArgumentException("controller must not be null");
-        try {
-            MachineControllerRuntime controllerRuntime = controllerRuntimeField(controller);
-            FactoryRuntime factoryRuntime = controllerRuntime.factoryRuntime();
-            @SuppressWarnings("unchecked")
-            List<FactoryRecipeThread> lanes =
-                    (List<FactoryRecipeThread>) FACTORY_LANES_FIELD.get(factoryRuntime);
-            CraftingRuntime runtime = syntheticCraftingRuntimeWithOutputs(controller, outputs, parallelism);
-            FactoryRecipeThread lane = syntheticLaneFor(controller, runtime, lanes.size());
-            var addLane = FactoryRuntime.class.getDeclaredMethod("addLane", FactoryRecipeThread.class);
-            addLane.setAccessible(true);
-            addLane.invoke(factoryRuntime, lane);
-        } catch (ReflectiveOperationException exception) {
-            throw new AssertionError("Unable to bind factory outputs", exception);
-        }
-    }
-
     public static void bindCraftingWithOutputs(MachineControllerBlockEntity controller,
                                                List<MachineOutput> outputs, long parallelism) {
         if (controller == null) throw new IllegalArgumentException("controller must not be null");
@@ -255,27 +237,16 @@ public final class TestBootstrap {
     private static final sun.misc.Unsafe UNSAFE = resolveUnsafe();
     private static final Field CONTROLLER_RUNTIME_FIELD = fieldOnHierarchy(
             MachineControllerBlockEntity.class, "runtime");
-    private static final Field FACTORY_LANES_FIELD = fieldOnHierarchy(FactoryRuntime.class, "lanes");
     private static final Field CRAFTING_ACTIVE_RECIPE_FIELD =
             fieldOnHierarchy(CraftingRuntime.class, "activeRecipe");
     private static final Field CRAFTING_EFFECTIVE_OUTPUTS_FIELD =
             fieldOnHierarchy(CraftingRuntime.class, "effectiveOutputs");
     private static final Field CRAFTING_EFFECTIVE_REQUIREMENTS_FIELD =
             fieldOnHierarchy(CraftingRuntime.class, "effectiveRequirements");
-    private static final Field RECIPE_THREAD_RUNTIME_FIELD =
-            fieldOnHierarchy(FactoryRecipeThread.class.getSuperclass(), "runtime");
 
     private static MachineControllerRuntime controllerRuntimeField(MachineControllerBlockEntity controller)
             throws ReflectiveOperationException {
         return (MachineControllerRuntime) CONTROLLER_RUNTIME_FIELD.get(controller);
-    }
-
-    private static CraftingRuntime syntheticCraftingRuntimeWithOutputs(MachineControllerBlockEntity controller,
-                                                                       List<MachineOutput> outputs, long parallelism)
-            throws ReflectiveOperationException {
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        configureCraftingRuntimeWithOutputs(runtime, outputs, parallelism);
-        return runtime;
     }
 
     private static void configureCraftingRuntimeWithOutputs(CraftingRuntime runtime,
@@ -311,15 +282,6 @@ public final class TestBootstrap {
         } catch (ReflectiveOperationException exception) {
             throw new AssertionError("Unable to resolve sun.misc.Unsafe", exception);
         }
-    }
-
-    private static FactoryRecipeThread syntheticLaneFor(MachineControllerBlockEntity controller,
-                                                       CraftingRuntime runtime, int index)
-            throws ReflectiveOperationException {
-        String laneId = "test-lane-" + index;
-        FactoryRecipeThread lane = FactoryRecipeThread.simple(controller, laneId);
-        RECIPE_THREAD_RUNTIME_FIELD.set(lane, runtime);
-        return lane;
     }
 
     private static Field fieldOnHierarchy(Class<?> type, String name) {

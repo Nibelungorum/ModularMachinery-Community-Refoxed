@@ -14,6 +14,7 @@ import cn.howxu.mmcr.api.capability.plan.CapabilityOperation;
 import cn.howxu.mmcr.api.capability.plan.CapabilityResult;
 import cn.howxu.mmcr.api.compat.mekanism.ChemicalIngredient;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
+import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.compat.mekanism.loaded.ChemicalPortCapability;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
@@ -210,8 +211,15 @@ class AsyncChemicalPlanningTest {
                 new AsyncCapabilitySnapshot.Resource(input.type().id(), List.of(
                         new AsyncCapabilitySnapshot.ResourceSlot(Optional.of(ChemicalSearchValues.chemical(chemical)),
                                 1_000L, 1_000L))), Set.of(IOType.INPUT));
-        return CraftingContext.prepareAsyncPlan(List.of(input), parallelism, List.of(capability))
-                .requirements().stream().findFirst().orElse(null);
+        boolean nativeHandler = LoadedChemicalRequirement.supportsSearchSnapshot();
+        try (var types = RequirementHandlerRegistry.openTestScope()) {
+            RequirementHandlerRegistry.register(LoadedChemicalRequirement.TYPE);
+            if (!nativeHandler) LoadedChemicalRequirement.installHandler(LoadedMekanismBridge.chemicalHandler());
+            return CraftingContext.prepareAsyncPlan(List.of(input), parallelism, List.of(capability))
+                    .requirements().stream().findFirst().orElse(null);
+        } finally {
+            if (!nativeHandler) LoadedChemicalRequirement.installUnavailableHandler();
+        }
     }
 
     private static Object invoke(AsyncPlanningFacet facet, String name, Class<?>... parameterTypes) throws Exception {

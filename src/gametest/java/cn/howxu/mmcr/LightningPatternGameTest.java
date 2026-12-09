@@ -120,11 +120,11 @@ public final class LightningPatternGameTest {
                             "A real decoded mixed pattern reaches controller admission");
                     host.dispatchHostedPatterns();
                     var group = host.hostedPatterns().group(pattern.getDefinition());
-                    helper.assertTrue((factory ? controller.runtimeSnapshot().factory().activeLaneCount() == 2
+                    helper.assertTrue((factory ? controller.runtimeSnapshot().factory().activeLaneCount() == 1
                                     : recipeId.equals(controller.runtimeSnapshot().crafting().recipeId()))
                                     && holders[0].isEmpty() && holders[1].isEmpty() && holders[2].isEmpty() && holders[3].isEmpty(),
                             "One mixed delivery funds one real recipe");
-                    helper.assertTrue(group.materials().equals(Map.of(iron, factory ? 1L : 2L, water, factory ? 500L : 750L, high, factory ? 1L : 3L, extreme, factory ? 1L : 4L))
+                    helper.assertTrue(group.materials().equals(Map.of(iron, 2L, water, 750L, high, 3L, extreme, 4L))
                                     && host.getLogic().getReturnInv().isEmpty(),
                             "Item, fluid and tier-specific leftovers remain hosted, not in the return inventory");
                     KeyCounter[] next = {new KeyCounter(), new KeyCounter(), new KeyCounter(), new KeyCounter()};

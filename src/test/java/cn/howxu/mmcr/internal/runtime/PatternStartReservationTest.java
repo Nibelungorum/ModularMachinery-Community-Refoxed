@@ -1,7 +1,6 @@
 package cn.howxu.mmcr.internal.runtime;
 
 import cn.howxu.mmcr.MMCR;
-import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.api.capability.CapabilityHost;
 import cn.howxu.mmcr.api.capability.CapabilityDirections;
 import cn.howxu.mmcr.api.capability.CapabilityRequest;
@@ -18,7 +17,6 @@ import cn.howxu.mmcr.api.capability.storage.LongValueStorage;
 import cn.howxu.mmcr.api.capability.storage.FloatValueStorage;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.BlockPredicate;
-import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
 import cn.howxu.mmcr.api.machine.definition.ModifierDefinition;
@@ -26,7 +24,6 @@ import cn.howxu.mmcr.api.machine.level.LevelType;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.MachineControllerSpec;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
-import cn.howxu.mmcr.api.machine.PortRequirementSpec;
 import cn.howxu.mmcr.api.recipe.IntegrationTypeHelper;
 import cn.howxu.mmcr.api.recipe.MachineComponent;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
@@ -49,16 +46,19 @@ import cn.howxu.mmcr.compat.appliedflux.loaded.storage.FluxEnergyBuffer;
 import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksTestBootstrap;
 import cn.howxu.mmcr.compat.fluxnetworks.loaded.FluxNetworkInputCapability;
 import cn.howxu.mmcr.compat.fluxnetworks.loaded.FluxNetworkPointHandler;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.internal.capability.ItemBusCapability;
 import cn.howxu.mmcr.internal.storage.LongItemStorage;
 import cn.howxu.mmcr.internal.capability.SmartInterfaceCapability;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionStatus;
 import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
 import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
+import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
-import cn.howxu.mmcr.registry.ModBlocks;
+import cn.howxu.mmcr.registry.ModItems;
+import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
@@ -90,6 +90,7 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.Blocks;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.fluids.FluidStack;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -110,11 +111,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class PatternStartReservationTest {
     private static final BlockPos PATTERN_PORT = new BlockPos(3, 0, 0);
+    private static final List<ServerLevel> clockWorlds = new ArrayList<>();
 
     @BeforeAll
     static void bootstrapMinecraft() throws Exception {
         TestBootstrap.bootstrap();
         TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
         TestBootstrap.registerType(new LevelType(MMCR.id("missing_coil"), Component.empty()));
         TestBootstrap.registerLevel(new MachineLevel(MMCR.id("missing_level"), MMCR.id("missing_coil"), 1,
                 new BlockPredicate.OfBlockState(Blocks.IRON_BLOCK.defaultBlockState()), ItemStack.EMPTY, ModifierDefinition.EMPTY));
@@ -122,7 +125,13 @@ class PatternStartReservationTest {
 
     @AfterEach
     void cleanup() {
+        unloadClockWorlds();
         RecipeRegistry.clearForTesting();
+    }
+
+    static void unloadClockWorlds() {
+        for (var level : clockWorlds) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        clockWorlds.clear();
     }
 
     @Test
@@ -422,11 +431,7 @@ class PatternStartReservationTest {
         var factory = new FactoryRuntime();
         factory.ensureBaseLane(fixture.controller);
         factory.setLaneLimit(4);
-        var warmup = MachineRecipe.fromCanonical(MMCR.id("exact_warmup"), MMCR.id("test_cube"), 20,
-                List.of(), List.of(), List.of(), 0, 0, false, true, false, Set.of());
-        var lanes = factory.reservePatternStarts(warmup, 40L, List.of(), PATTERN_PORT);
-        assertThat(lanes).hasSize(4);
-        lanes.forEach(factory::releasePatternStart);
+        fillThenReleaseDistinctLanes(factory, fixture.recipe, 4);
         assertThat(factory.reserveExactPatternStart(fixture.recipe, 10L, List.of(), PATTERN_PORT)).isNull();
         assertThat(hooks).hasValue(1);
         assertThat(factory.laneCount()).isEqualTo(4);
@@ -435,23 +440,29 @@ class PatternStartReservationTest {
     @Test
     void the_next_external_request_selects_the_real_remembered_candidate() throws Exception {
         try (var ignored = ServerThreadTestScope.open()) {
-            var fixture = new PendingStartFixture("exact_real_cache", RecipeBehavior.defaults(),
-                    List.of(input(Items.IRON_INGOT, 1)));
-            var request = fixture.view(2L, stack(Items.IRON_INGOT, 2));
-            var first = fixture.controller.reserveExactPatternStart(PATTERN_PORT, fixture.recipe.id(), List.of(), 1L, request);
+            var host = RuntimeTestFixtures.itemInput(PATTERN_PORT);
+            var controller = timedController("exact_cache_host", RecipeBehavior.defaults(), 1, host);
+            var recipe = RecipeTestSupport.create(MMCR.id("exact_real_cache"), controller.currentRecipePoolId(), 20,
+                    List.of(input(Items.IRON_INGOT, 1)), List.of());
+            RecipeRegistry.registerStatic(recipe);
+            var escrow = new LongItemStorage(1, 64L, null);
+            escrow.setContents(0, stack(Items.IRON_INGOT, 1), 2L);
+            List<MachineCapability> request = List.of(new ItemBusCapability(escrow, IOType.INPUT));
+            var first = controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), List.of(), 1L, request);
             assertThat(first.recipeSelection()).isEqualTo(PatternStartReservation.RecipeSelection.CATALOG);
             assertThat(first.commit()).isTrue();
-            for (int tick = 0; tick < fixture.recipe.tickTime(); tick++) {
-                LevelStub.setGameTime(fixture.controller.getLevel(), tick + 1L);
-                fixture.runtime.tick();
-            }
-            fixture.runtime.finish();
-            assertThat(fixture.runtime.active()).isFalse();
-            var second = fixture.controller.reserveExactPatternStart(PATTERN_PORT, fixture.recipe.id(), List.of(), 1L, request);
+            assertThat(escrow.amount(0)).isOne();
+            var level = (ServerLevel) controller.getLevel();
+            for (int n = 0; n < recipe.tickTime(); n++) RuntimeTestFixtures.runLevelTick(level);
+            assertThat(RuntimeTestFixtures.craftingRuntime(controller).tickCount()).isEqualTo(recipe.tickTime());
+            RuntimeTestFixtures.runLevelTick(level);
+            assertThat(RuntimeTestFixtures.craftingRuntime(controller).active()).isFalse();
+            assertThat(escrow.amount(0)).isOne();
+            var second = controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), List.of(), 1L, request);
             assertThat(second.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
             assertThat(second.recipeSelection()).isEqualTo(PatternStartReservation.RecipeSelection.LAST_RECIPE);
             assertThat(second.commit()).isTrue();
-            assertThat(fixture.views.getFirst().amount(0)).isZero();
+            assertThat(escrow.amount(0)).isZero();
         }
     }
 
@@ -580,28 +591,56 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void pendingFactoryStartReservesOneLane() {
-        PendingStartFixture fixture = new PendingStartFixture("pending_factory", RecipeBehavior.defaults(),
-                List.of(input(Items.IRON_INGOT, 1), new EnergyRequirement(1L)));
-        FactoryRuntime factory = new FactoryRuntime();
-        factory.ensureBaseLane(fixture.controller);
-        factory.setLaneLimit(3);
-        var first = factory.reservePendingPatternStart(fixture.recipe, 10L,
-                copies -> fixture.view(copies, stack(Items.IRON_INGOT, (int) copies)), PATTERN_PORT);
-        assertThat(first).isNotNull();
-        assertThat(first.laneId()).isEqualTo("base");
-        assertThat(first.preparedStart().plan().parallelism()).isEqualTo(3L);
-        assertThat(factory.laneCount()).isEqualTo(1);
-        var second = factory.reservePendingPatternStart(fixture.recipe, 10L,
-                copies -> fixture.view(copies, stack(Items.IRON_INGOT, (int) copies)), PATTERN_PORT);
-        assertThat(second).isNotNull();
-        assertThat(second.laneId()).isNotEqualTo(first.laneId());
-        int attempts = fixture.plannedCopies.size();
-        assertThat(factory.reservePendingPatternStart(fixture.recipe, 10L,
-                copies -> fixture.view(copies, stack(Items.IRON_INGOT, (int) copies)), PATTERN_PORT)).isNull();
-        assertThat(fixture.plannedCopies).hasSize(attempts);
-        factory.releasePatternStart(first);
-        factory.releasePatternStart(second);
+    void pendingFactoryStartReservesOneLane() throws Exception {
+        try (var ignored = ServerThreadTestScope.open()) {
+            var energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+            var controller = RuntimeTestFixtures.formedFactory(MMCR.id("pending_factory_host"), 3, 10,
+                    RuntimeTestFixtures.itemInput(PATTERN_PORT), energy, RuntimeTestFixtures.itemOutput(BlockPos.ZERO.west()));
+            var level = (ServerLevel) controller.getLevel();
+            clockWorlds.add(level);
+            energy.energyStorage().setAmount(3L);
+            var gold = new MachineOutput.ItemOutput(stack(Items.GOLD_NUGGET, 1), 1F);
+            var iron = new MachineOutput.ItemOutput(stack(Items.IRON_NUGGET, 1), 1F);
+            for (var product : List.of(gold, iron)) {
+                var recipe = MachineRecipe.fromCanonical(MMCR.id(product == gold ? "pending_factory" : "pending_factory_neighbor"),
+                        controller.currentRecipePoolId(), 20, List.of(input(Items.IRON_INGOT, 1), new EnergyRequirement(1L),
+                        OutputRegistry.tryToRequirement(product, List.of())), List.of(product), List.of(), 0, 2, false, true, false, Set.of());
+                RecipeRegistry.registerStatic(recipe);
+            }
+            var views = new ArrayList<LongItemStorage>();
+            LongFunction<List<MachineCapability>> source = copies -> {
+                var escrow = ironEscrow(Math.toIntExact(copies));
+                views.add(escrow);
+                return List.of(new ItemBusCapability(escrow, IOType.INPUT));
+            };
+            try (var first = controller.reservePendingPatternStart(PATTERN_PORT, List.of(gold), 10L, source)) {
+                assertThat(first.laneId()).isEqualTo("base");
+                assertThat(first.parallelism()).isEqualTo(3L);
+                assertThat(controller.recipeRuntime().freeSlots()).isEqualTo(2);
+                var firstEscrow = views.getLast();
+                int attempts = views.size();
+                assertThat(controller.reservePendingPatternStart(PATTERN_PORT, List.of(gold), 10L, source).status())
+                        .isEqualTo(PatternStartReservation.Status.UNAVAILABLE);
+                assertThat(views).hasSize(attempts);
+                try (var other = controller.reservePendingPatternStart(PATTERN_PORT, List.of(iron), 10L, source)) {
+                    assertThat(other.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+                    assertThat(other.laneId()).isNotEqualTo(first.laneId());
+                    assertThat(other.parallelism()).isEqualTo(3L);
+                    assertThat(controller.recipeRuntime().freeSlots()).isOne();
+                }
+                assertThat(firstEscrow.amount(0)).isEqualTo(3L);
+                assertThat(first.commit()).isTrue();
+                assertThat(firstEscrow.amount(0)).isZero();
+                assertThat(views.getLast().amount(0)).isEqualTo(3L);
+                // This recipe uses FE per processing tick, not a three-FE start charge.
+                assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(3L);
+                RuntimeTestFixtures.runLevelTick(level);
+                RuntimeTestFixtures.endLevelTick(level);
+                assertThat(energy.energyStorage().getAmountAsLong()).isZero();
+                assertThat(controller.factoryThreadSnapshots()).filteredOn(FactoryRuntime.ThreadSnapshot::active)
+                        .extracting(FactoryRuntime.ThreadSnapshot::tick).containsExactly(1);
+            }
+        }
     }
 
     @Test
@@ -618,11 +657,7 @@ class PatternStartReservationTest {
         FactoryRuntime factory = new FactoryRuntime();
         factory.ensureBaseLane(fixture.controller);
         factory.setLaneLimit(1024);
-        MachineRecipe warmup = MachineRecipe.fromCanonical(MMCR.id("pending_factory_warmup"), MMCR.id("test_cube"),
-                20, List.of(), List.of(), List.of(), 0, 0, false, true, false, Set.of());
-        var reservations = factory.reservePatternStarts(warmup, 10240L, List.of(), PATTERN_PORT);
-        assertThat(reservations).hasSize(1024);
-        reservations.forEach(factory::releasePatternStart);
+        fillThenReleaseDistinctLanes(factory, fixture.recipe, 1024);
 
         assertThat(factory.reservePendingPatternStart(fixture.recipe, 10L,
                 copies -> fixture.view(copies), PATTERN_PORT)).isNull();
@@ -1112,11 +1147,13 @@ class PatternStartReservationTest {
     @Test
     void redstone_paused_controller_rejects_admission() {
         MachineControllerBlockEntity controller = factoryController();
-        controller.componentRuntime().replaceLinkedPortPositions(Set.of(PATTERN_PORT));
-        RuntimeTestFixtures.republish(controller);
-        RecipeRegistry.registerStatic(recipe("reservation_redstone_paused", List.of()));
-        RuntimeTestFixtures.setDirectSignal(controller.getLevel(), controller.getBlockPos(), 15);
-        controller.tickRuntimeWork((ServerLevel) controller.getLevel(), controller.getBlockPos());
+        RecipeRegistry.registerStatic(RecipeTestSupport.create(MMCR.id("reservation_redstone_paused"),
+                controller.currentRecipePoolId(), 20, List.of(), List.of()));
+        try (var unpowered = controller.reservePatternStart(PATTERN_PORT, List.of(), List.of())) {
+            assertThat(unpowered.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+        }
+        controller.getLevel().setBlock(controller.getBlockPos().below(), Blocks.REDSTONE_TORCH.defaultBlockState(), 3);
+        controller.refreshDirectSignal();
 
         assertThat(controller.isRedstonePaused()).isTrue();
         assertThat(controller.reservePatternStart(PATTERN_PORT, List.of(), List.of()).status())
@@ -1124,16 +1161,25 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void ordinary_start_cannot_preempt_a_live_reservation() {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        MachineRecipe recipe = recipe("reservation_ordinary_preemption", List.of());
-        CraftingRuntime.PreparedStart prepared = runtime.preparePatternStart(recipe, 1L, List.of());
-
-        assertThat(prepared).isNotNull();
-        assertThat(runtime.reservePatternStart()).isTrue();
-        assertThat(runtime.start(recipe, 1).isCrafting()).isFalse();
-        assertThat(runtime.commitPatternStart(prepared)).isTrue();
+    void ordinary_start_cannot_preempt_a_live_reservation() throws Exception {
+        try (var ignored = ServerThreadTestScope.open()) {
+            var port = RuntimeTestFixtures.itemInput(PATTERN_PORT);
+            var controller = timedController("reservation_ordinary_host", RecipeBehavior.defaults(), 1, port);
+            var recipe = RecipeTestSupport.create(MMCR.id("reservation_ordinary_preemption"), controller.currentRecipePoolId(),
+                    20, List.of(input(Items.IRON_INGOT, 1)), List.of());
+            RecipeRegistry.registerStatic(recipe);
+            setItem(port.itemHandler(), 0, stack(Items.IRON_INGOT, 1));
+            try (var held = controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), List.of(), 1L, List.of())) {
+                assertThat(held.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+                var receipts = new ArrayList<Boolean>();
+                controller.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(controller, recipe), receipts::add);
+                assertThat(receipts).containsExactly(false);
+                assertThat(port.itemHandler().amount(0)).isOne();
+                assertThat(held.commit()).isTrue();
+                assertThat(port.itemHandler().amount(0)).isZero();
+                assertThat(RuntimeTestFixtures.craftingRuntime(controller).requiresPatternRequest()).isTrue();
+            }
+        }
     }
 
     @Test
@@ -1202,48 +1248,74 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void factory_reserves_all_idle_lanes_for_one_pattern_batch() {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        FactoryRuntime factory = new FactoryRuntime();
-        factory.ensureBaseLane(controller);
-        factory.setLaneLimit(2);
-        MachineRecipe recipe = recipe("reservation_factory_batch", List.of());
-
-        List<FactoryRuntime.PatternLane> lanes = factory.reservePatternStarts(recipe, 2L, List.of());
-
-        assertThat(lanes).extracting(FactoryRuntime.PatternLane::laneId)
-                .containsExactly("base", "factory-0");
+    void a_factory_batch_admits_one_same_id_prefix_and_leaves_its_remainder_to_the_caller() throws Exception {
+        try (var ignored = ServerThreadTestScope.open()) {
+            var controller = factoryController();
+            setDispersers(controller, 1);
+            var recipe = registerFactoryIronRecipe(controller, "reservation_factory_batch");
+            var escrow = ironEscrow(2);
+            var input = new ItemBusCapability(escrow, IOType.INPUT);
+            assertThat(controller.effectiveFactoryThreadLimit()).isEqualTo(2);
+            try (var batch = controller.reservePatternStarts(PATTERN_PORT, List.of(), 2L, copies -> List.of(input))) {
+                assertThat(batch.reservations()).extracting(PatternStartReservation::laneId).containsExactly("base");
+                assertThat(batch.parallelism()).isOne();
+                assertThat(controller.recipeRuntime().freeSlots()).isOne();
+                assertThat(controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), List.of(), 1L, List.of(input)).status())
+                        .isEqualTo(PatternStartReservation.Status.UNAVAILABLE);
+                assertThat(escrow.amount(0)).isEqualTo(2);
+                assertThat(batch.commit()).isTrue();
+                assertThat(batch.commit()).isFalse();
+                assertThat(escrow.amount(0)).isOne();
+                assertThat(controller.runtimeSnapshot().factory().activeLaneCount()).isOne();
+            }
+        }
     }
 
     @Test
-    void batch_commit_starts_every_reserved_lane() {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        FactoryRuntime factory = new FactoryRuntime();
-        factory.ensureBaseLane(controller);
-        factory.setLaneLimit(2);
-        MachineRecipe recipe = recipe("reservation_factory_batch_commit", List.of());
-        List<PatternStartReservation> reservations = factory.reservePatternStarts(recipe, 2L, List.of()).stream()
-                .map(lane -> reservation(recipe, factory, lane)).toList();
-
-        PatternStartBatchReservation batch = PatternStartBatchReservation.reserved(reservations);
-
-        assertThat(batch.commit()).isTrue();
-        assertThat(factory.activeRuntimes()).hasSize(2);
+    void batch_commit_starts_every_distinct_reserved_recipe_and_pays_each_escrow_once() throws Exception {
+        try (var ignored = ServerThreadTestScope.open()) {
+            var controller = factoryController();
+            setDispersers(controller, 1);
+            var a = registerFactoryIronRecipe(controller, "reservation_batch_a");
+            var b = registerFactoryIronRecipe(controller, "reservation_batch_b");
+            var first = ironEscrow(2);
+            var second = ironEscrow(2);
+            try (var head = exactCopy(controller, a, first); var tail = exactCopy(controller, b, second);
+                 var batch = PatternStartBatchReservation.reserved(List.of(head, tail))) {
+                assertThat(head.laneId()).isNotEqualTo(tail.laneId());
+                assertThat(controller.recipeRuntime().freeSlots()).isZero();
+                assertThat(first.amount(0)).isEqualTo(2);
+                assertThat(second.amount(0)).isEqualTo(2);
+                assertThat(batch.commit()).isTrue();
+                assertThat(batch.commit()).isFalse();
+                assertThat(first.amount(0)).isOne();
+                assertThat(second.amount(0)).isOne();
+                assertThat(controller.factoryThreadSnapshots()).filteredOn(FactoryRuntime.ThreadSnapshot::active)
+                        .extracting(FactoryRuntime.ThreadSnapshot::recipeId).containsExactlyInAnyOrder(a.id().toString(), b.id().toString());
+            }
+        }
     }
 
     @Test
-    void factory_scheduler_cannot_preempt_a_live_reservation() {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        FactoryRuntime factory = new FactoryRuntime();
-        factory.ensureBaseLane(controller);
-        MachineRecipe recipe = recipe("reservation_factory_preemption", List.of());
-        FactoryRuntime.PatternLane lane = factory.reservePatternStart(recipe, 1L, List.of());
-        assertThat(lane).isNotNull();
-        PatternStartReservation reservation = reservation(recipe, factory, lane);
-        factory.tick(List.of(recipe), 1, 0L);
-
-        assertThat(factory.activeRuntimes()).isEmpty();
-        assertThat(reservation.commit()).isTrue();
+    void factory_scheduler_cannot_preempt_a_live_reservation() throws Exception {
+        try (var ignored = ServerThreadTestScope.open()) {
+            var controller = factoryController();
+            var level = (ServerLevel) controller.getLevel();
+            var source = (ItemInputBusBlockEntity) level.getBlockEntity(PATTERN_PORT);
+            setItem(source.itemHandler(), 0, stack(Items.IRON_INGOT, 1));
+            var recipe = RecipeTestSupport.create(MMCR.id("reservation_factory_preemption"), controller.currentRecipePoolId(),
+                    20, List.of(input(Items.IRON_INGOT, 1)), List.of());
+            RecipeRegistry.registerStatic(recipe);
+            try (var reservation = controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), List.of(), 1L, List.of())) {
+                assertThat(reservation.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+                long collections = controller.recipeRuntime().collectionsForTesting();
+                RuntimeTestFixtures.runLevelTick(level);
+                assertThat(controller.recipeRuntime().collectionsForTesting()).isEqualTo(collections);
+                assertThat(source.itemHandler().amount(0)).isOne();
+                assertThat(reservation.commit()).isTrue();
+                assertThat(source.itemHandler().amount(0)).isZero();
+            }
+        }
     }
 
     @Test
@@ -1263,23 +1335,27 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void lowering_factory_limit_keeps_existing_live_reservations() {
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
-        FactoryRuntime factory = new FactoryRuntime();
-        factory.ensureBaseLane(controller);
-        factory.setLaneLimit(2);
-        MachineRecipe recipe = recipe("reservation_factory_removal", List.of());
-        FactoryRuntime.PatternLane base = factory.reservePatternStart(recipe, 1L, List.of());
-        FactoryRuntime.PatternLane removable = factory.reservePatternStart(recipe, 1L, List.of());
-        assertThat(base).isNotNull();
-        assertThat(removable).isNotNull();
-        PatternStartReservation removedReservation = reservation(recipe, factory, removable);
-        PatternStartReservation baseReservation = reservation(recipe, factory, base);
-        factory.setLaneLimit(1);
-        assertThat(removedReservation.commit()).isTrue();
-
-        factory.clear();
-        assertThat(baseReservation.commit()).isFalse();
+    void removing_a_disperser_releases_only_the_tail_reservation_before_it_can_take_payment() throws Exception {
+        try (var ignored = ServerThreadTestScope.open()) {
+            var controller = factoryController();
+            setDispersers(controller, 1);
+            var a = registerFactoryIronRecipe(controller, "reservation_shrink_head");
+            var b = registerFactoryIronRecipe(controller, "reservation_shrink_tail");
+            var headEscrow = ironEscrow(1);
+            var tailEscrow = ironEscrow(1);
+            try (var head = exactCopy(controller, a, headEscrow); var tail = exactCopy(controller, b, tailEscrow)) {
+                assertThat(head.laneId()).isEqualTo("base");
+                assertThat(tail.laneId()).isNotEqualTo(head.laneId());
+                setDispersers(controller, 0);
+                assertThat(controller.effectiveFactoryThreadLimit()).isOne();
+                assertThat(tail.commit()).isFalse();
+                assertThat(tailEscrow.amount(0)).isOne();
+                assertThat(head.commit()).isTrue();
+                assertThat(headEscrow.amount(0)).isZero();
+                assertThat(controller.factoryThreadSnapshots()).filteredOn(FactoryRuntime.ThreadSnapshot::active)
+                        .extracting(FactoryRuntime.ThreadSnapshot::recipeId).containsExactly(a.id().toString());
+            }
+        }
     }
 
     @Test
@@ -1725,47 +1801,57 @@ class PatternStartReservationTest {
             var catalystItem = overlaps ? Items.IRON_INGOT : Items.DIAMOND;
             var catalyst = new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(catalystItem), 1,
                     ItemStack.EMPTY, 1F, List.of(), DataComponentPredicateSet.EMPTY, 0F);
-            var fixture = new PendingStartFixture("exact_retained_request", RecipeBehavior.defaults(),
-                    List.of(input(Items.IRON_INGOT, overlaps ? 2 : 1), catalyst), 4L);
             var physical = RuntimeTestFixtures.itemInput(new BlockPos(5, 0, 0));
-            physical.setLevel(fixture.controller.getLevel());
+            var host = RuntimeTestFixtures.itemInput(PATTERN_PORT);
+            var output = RuntimeTestFixtures.itemOutput(BlockPos.ZERO.west());
+            var controller = timedController("retained_request_host", RecipeBehavior.defaults(), 4, host, physical, output);
+            var runtime = RuntimeTestFixtures.craftingRuntime(controller);
+            var level = (ServerLevel) controller.getLevel();
+            var promised = new MachineOutput.ItemOutput(stack(Items.GOLD_NUGGET, 1), 1F);
+            var recipe = RecipeTestSupport.create(MMCR.id("exact_retained_request"), controller.currentRecipePoolId(), 3,
+                    List.of(input(Items.IRON_INGOT, overlaps ? 2 : 1), catalyst, output(Items.GOLD_NUGGET, 1)), List.of(promised), List.of(), 0, 1,
+                    false, true, List.of(), false, Set.of());
+            RecipeRegistry.registerStatic(recipe);
             setItem(physical.itemHandler(), 0, stack(catalystItem, 4));
-            var components = new ArrayList<>(fixture.controller.componentRuntime().components());
-            components.add(new ProcessingComponent(new MachineComponent(physical.kind(), physical.ioType()), physical,
-                    physical.getBlockPos(), physical.getBlockPos(), (String) null));
-            fixture.controller.componentRuntime().replaceComponents(components);
-            formForPattern(fixture.controller, true);
             var request = new LongItemStorage(2, 64L, () -> { });
             request.setContents(0, stack(Items.IRON_INGOT, 1), 4L);
             request.setContents(1, stack(Items.DIAMOND, 1), overlaps ? 0 : requestCatalysts);
             var saved = new CompoundTag();
-            try (var reservation = fixture.controller.reserveExactPatternStart(PATTERN_PORT, fixture.recipe.id(), List.of(),
+            try (var reservation = controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), List.of(promised),
                     4L, List.of(new ItemBusCapability(request, IOType.INPUT)))) {
                 assertThat(reservation.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
                 assertThat(reservation.commit(() -> {
-                    if (saveDuringCommit) fixture.runtime.save(saved, fixture.controller.getLevel().registryAccess());
+                    if (saveDuringCommit) runtime.save(saved, level.registryAccess());
                 })).isTrue();
             }
             assertThat(request.amount(0)).isZero();
             assertThat(request.amount(1)).isEqualTo(overlaps ? 0 : requestCatalysts);
             assertThat(physical.itemHandler().amount(0)).isEqualTo(overlaps ? 0L : 4L);
-            if (!saveDuringCommit) fixture.runtime.save(saved, fixture.controller.getLevel().registryAccess());
+            if (!saveDuringCommit) runtime.save(saved, level.registryAccess());
             // AE owns the unconsumed request again; it is not a persistent physical input source.
             request.setContents(1, stack(Items.DIAMOND, 1), 0L);
             if (!overlaps) assertThat(physical.itemHandler().forceExtract(0, 4L, false)).isEqualTo(4L);
-            var restored = new CraftingRuntime(fixture.controller, fixture.controller.componentRuntime());
-            restored.load(saved, fixture.controller.resourceDomain(), fixture.controller.getLevel().registryAccess());
+            controller.onChunkUnloaded();
+            var empty = RuntimeTestFixtures.itemInput(physical.getBlockPos());
+            var restoredOutput = RuntimeTestFixtures.itemOutput(output.getBlockPos());
+            var restoredOwner = timedController("retained_request_host", RecipeBehavior.defaults(), 4,
+                    RuntimeTestFixtures.itemInput(PATTERN_PORT), empty, restoredOutput);
+            var fresh = (ServerLevel) restoredOwner.getLevel();
+            var restored = RuntimeTestFixtures.craftingRuntime(restoredOwner);
+            restored.load(saved, restoredOwner.resourceDomain(), fresh.registryAccess());
             assertThat(restored.active()).isTrue();
             restored.rebindCurrentVersions();
-            boolean validatedRequest = requestCatalysts >= 1 && !overlaps;
-            if (validatedRequest) assertThat(restored.installedTickRequirements()).isEmpty();
-            else assertThat(restored.installedTickRequirements()).isNotEmpty();
-            LevelStub.setGameTime(fixture.controller.getLevel(), 1L);
-            restored.tick();
-            assertThat(restored.tickCount()).isEqualTo(validatedRequest && !saveDuringCommit ? 1 : 0);
-            if (saveDuringCommit) assertThat(restored.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.ERROR_PAUSED);
-            if (validatedRequest && !saveDuringCommit) assertThat(restored.failure()).isNull();
-            else assertThat(restored.failure()).isNotNull();
+            RuntimeTestFixtures.runLevelTick(fresh);
+            assertThat(restored.tickCount()).isEqualTo(saveDuringCommit ? 0 : 1);
+            if (saveDuringCommit) {
+                assertThat(restored.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.ERROR_PAUSED);
+                assertThat(restored.failure()).isNotNull();
+            } else assertThat(restored.failure()).isNull();
+            for (int n = 0; n < recipe.tickTime(); n++) RuntimeTestFixtures.runLevelTick(fresh);
+            assertThat(restoredOutput.itemHandler().amount(0)).isEqualTo(saveDuringCommit ? 0 : 4);
+            if (!saveDuringCommit) assertThat(restoredOutput.itemHandler().resource(0).is(Items.GOLD_NUGGET)).isTrue();
+            assertThat(request.amount(0)).isZero();
+            assertThat(empty.itemHandler().amount(0)).isZero();
         }
     }
 
@@ -1876,7 +1962,7 @@ class PatternStartReservationTest {
             Runnable action = notification.getAndSet(null);
             if (action != null) action.run();
         });
-        final MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
+        final MachineControllerBlockEntity controller;
         final ItemInputBusBlockEntity physicalInput = RuntimeTestFixtures.itemInput(new BlockPos(1, 0, 0));
         final CraftingRuntime runtime;
         final MachineRecipe recipe;
@@ -1904,28 +1990,18 @@ class PatternStartReservationTest {
                 if (action != null) action.run();
                 return CapabilityResult.successful();
             }));
-            if (behavior != null) {
-                Machine original = controller.currentStructureSnapshot().configuredMachine();
-                controller.setMachine(new Machine() {
-                    @Override public ResourceLocation registryName() { return original.registryName(); }
-                    @Override public BlockArray pattern() { return original.pattern(); }
-                    @Override public MachineControllerSpec controller() { return original.controller(); }
-                    @Override public RecipeBehavior behavior() { return behavior; }
-                });
-            }
+            var host = RuntimeTestFixtures.itemInput(PATTERN_PORT);
+            controller = timedController(name + "_host", behavior == null ? RecipeBehavior.defaults() : behavior, 1,
+                    jointInputs ? new IOPortBlockEntity[]{physicalInput, host} : new IOPortBlockEntity[]{host});
             var components = new ArrayList<>(controller.componentRuntime().components());
-            if (jointInputs) {
-                physicalInput.setLevel(controller.getLevel());
-                setItem(physicalInput.itemHandler(), 0, stack(Items.IRON_INGOT, 1));
-                components.add(new ProcessingComponent(new MachineComponent(physicalInput.kind(), physicalInput.ioType()),
-                        physicalInput, physicalInput.getBlockPos(), physicalInput.getBlockPos(), (String) null));
-            }
-            components.add(new ProcessingComponent(null, new PatternFluxHost(flux), BlockPos.ZERO, BlockPos.ZERO,
-                    (String) null));
+            if (jointInputs) setItem(physicalInput.itemHandler(), 0, stack(Items.IRON_INGOT, 1));
+            var fluxHost = new PatternFluxHost(RuntimeTestFixtures.energyInput(BlockPos.ZERO.east(2)), flux);
+            RuntimeTestFixtures.replaceBlockEntity(controller, fluxHost);
+            components.add(new ProcessingComponent(null, fluxHost, fluxHost.getBlockPos(), fluxHost.getBlockPos(), (String) null));
             controller.componentRuntime().replaceComponents(components);
-            formForPattern(controller, true);
+            RuntimeTestFixtures.republish(controller);
             runtime = RuntimeTestFixtures.craftingRuntime(controller);
-            recipe = MachineRecipe.fromCanonical(MMCR.id(name), MMCR.id("test_cube"), 2,
+            recipe = MachineRecipe.fromCanonical(MMCR.id(name), controller.currentRecipePoolId(), 2,
                     List.of(input(Items.IRON_INGOT, jointInputs ? 2 : 1), new EnergyRequirement(2L)), List.of(),
                     List.of(), 0, 1, false, false, false, Set.of());
             RecipeRegistry.registerStatic(recipe);
@@ -1974,10 +2050,14 @@ class PatternStartReservationTest {
             assertThat(buffer.reserved() + buffer.idleExcess()).isEqualTo(4L);
             if (runtime.active()) assertAllocation();
             var state = payment.state();
+            int calls = afterCommit.get(), withdrawals = networkCommits.get();
             runtime.resume();
-            runtime.tick();
-            runtime.finish();
+            var level = (ServerLevel) controller.getLevel();
+            for (int tick = 0; tick <= recipe.tickTime(); tick++) RuntimeTestFixtures.runLevelTick(level);
+            RuntimeTestFixtures.endLevelTick(level);
             assertThat(payment.state()).isEqualTo(state);
+            assertThat(afterCommit).hasValue(calls);
+            assertThat(networkCommits).hasValue(withdrawals);
             assertThat(inputs.amount(0)).isEqualTo(1L);
             assertThat(network.amount()).isEqualTo(96L);
             assertThat(buffer.reserved() + buffer.idleExcess()).isEqualTo(4L);
@@ -2124,23 +2204,69 @@ class PatternStartReservationTest {
         storage.setContents(slot, stack, stack.getCount());
     }
 
+    private static MachineControllerBlockEntity timedController(String name, RecipeBehavior behavior, long limit, IOPortBlockEntity... ports) {
+        var id = MMCR.id(name);
+        var pattern = RuntimeTestFixtures.portPattern(ports);
+        var controller = RuntimeTestFixtures.formedController(new Machine() {
+            @Override public ResourceLocation registryName() { return id; }
+            @Override public BlockArray pattern() { return pattern; }
+            @Override public MachineControllerSpec controller() { return MachineControllerSpec.defaultsFor(id); }
+            @Override public RecipeBehavior behavior() { return behavior; }
+            @Override public boolean parallelizable() { return limit > 1; }
+            @Override public long maxParallelism() { return limit; }
+        }, ports);
+        if (limit > 1) {
+            controller.componentRuntime().setAllowedModifierIds(Set.of(ResourceLocation.parse("parallelism")));
+            controller.componentRuntime().replaceModifiers(Map.of("parallelism", List.of(
+                    MachineModifier.numeric("parallelism", "machine", limit - 1D, "add", false))));
+            RuntimeTestFixtures.republish(controller);
+        }
+        clockWorlds.add((ServerLevel) controller.getLevel());
+        return controller;
+    }
+
+    // Materialize real eligible lanes, rather than using multiple slots for a single warm-up ID.
+    private static void fillThenReleaseDistinctLanes(FactoryRuntime factory, MachineRecipe template, int count) {
+        var held = new ArrayList<FactoryRuntime.PatternLane>();
+        for (int n = 0; n < count; n++) {
+            var warmup = template.withId(MMCR.id("pattern_warmup_" + n));
+            var lane = factory.reserveExactPatternStart(warmup, 1L, List.of(), PATTERN_PORT);
+            assertThat(lane).as("warm-up lane %s", n).isNotNull();
+            held.add(lane);
+        }
+        assertThat(factory.laneCount()).isEqualTo(count);
+        held.forEach(factory::releasePatternStart);
+    }
+
+    private static LongItemStorage ironEscrow(int count) {
+        var escrow = new LongItemStorage(1, 64L, null);
+        setItem(escrow, 0, stack(Items.IRON_INGOT, count));
+        return escrow;
+    }
+
+    private static MachineRecipe registerFactoryIronRecipe(MachineControllerBlockEntity owner, String name) {
+        var recipe = RecipeTestSupport.create(MMCR.id(name), owner.currentRecipePoolId(), 20,
+                List.of(input(Items.IRON_INGOT, 1)), List.of());
+        RecipeRegistry.registerStatic(recipe);
+        return recipe;
+    }
+
+    private static PatternStartReservation exactCopy(MachineControllerBlockEntity owner, MachineRecipe recipe, LongItemStorage escrow) {
+        var result = owner.reserveExactPatternStart(PATTERN_PORT, recipe.id(), List.of(), 1L,
+                List.of(new ItemBusCapability(escrow, IOType.INPUT)));
+        assertThat(result.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+        return result;
+    }
+
+    private static void setDispersers(MachineControllerBlockEntity owner, int count) {
+        var scheduler = (FactorySchedulerBlockEntity) owner.getLevel().getBlockEntity(BlockPos.ZERO.above());
+        scheduler.itemHandler().setContents(0, count == 0 ? ItemStack.EMPTY : new ItemStack(ModItems.THREAD_DISPERSER.get()), count);
+    }
+
     private static MachineControllerBlockEntity factoryController() {
-        ResourceLocation machineId = MMCR.id("reservation_factory");
-        RuntimeTestFixtures.registerRecipePool(machineId);
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        BlockPos schedulerPos = controller.getBlockPos().offset(-1, 0, 0);
-        BlockArray pattern = new BlockArray(Map.of(new BlockPos(1, 0, 0),
-                new BlockPredicate.OfBlock(ModBlocks.BLOCKS.get("factory_controller").get())));
-        DynamicMachine machine = new DynamicMachine(machineId, "reservation factory", pattern,
-                MachineControllerSpec.defaultsFor(machineId), PortRequirementSpec.none(), List.of(), Map.of(),
-                1, false, true, 1);
-        FactorySchedulerBlockEntity scheduler = new FactorySchedulerBlockEntity(schedulerPos,
-                ModBlocks.BLOCKS.get("factory_controller").get().defaultBlockState());
-        RuntimeTestFixtures.formStructureWithComponents(controller, machine, scheduler);
-        controller.componentRuntime().replaceComponents(List.of(
-                new ProcessingComponent(null, scheduler, scheduler.getBlockPos(), BlockPos.ZERO, (String) null)));
-        controller.setFormed(true);
-        RuntimeTestFixtures.republish(controller);
+        var controller = RuntimeTestFixtures.formedFactory(MMCR.id("reservation_factory"), 1, 1,
+                RuntimeTestFixtures.itemInput(PATTERN_PORT));
+        clockWorlds.add((ServerLevel) controller.getLevel());
         return controller;
     }
 

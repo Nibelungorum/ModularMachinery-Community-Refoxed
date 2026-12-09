@@ -40,6 +40,8 @@ public final class StructureRuntime {
     private Direction matchedRollFacing = Direction.SOUTH;
     private int matchedStructureStage;
     private long version;
+    // Dirty notifications advance version for observers, but do not replace a paid lane's binding.
+    private long bindingSince;
     private long stateEpoch;
     private @Nullable StructureSnapshot cachedSnapshot;
     private long cachedSnapshotEpoch = Long.MIN_VALUE;
@@ -136,7 +138,7 @@ public final class StructureRuntime {
         controllerFacing = null;
         matchedRollFacing = Direction.SOUTH;
         matchedStructureStage = 0;
-        version = nextVersion;
+        bindingSince = version = nextVersion;
         checkReason = CheckReason.DIRTY_EVENT;
         componentRefreshRequired = false;
         checkCounter = 0;
@@ -172,6 +174,14 @@ public final class StructureRuntime {
         return version;
     }
 
+    boolean bindingCurrent(long bound) {
+        return formed && structureAreaLoaded && bound >= bindingSince && bound <= version;
+    }
+
+    private void bindingChanged() {
+        bindingSince = version = nextVersion(version);
+    }
+
     long countStructureBlocks(Block block) {
         return formed ? structureBlockCounts.getOrDefault(Objects.requireNonNull(block, "block"), 0L) : 0L;
     }
@@ -179,7 +189,7 @@ public final class StructureRuntime {
     void restoreVersion(long version) {
         long restored = Math.max(0L, version);
         if (this.version == restored) return;
-        this.version = restored;
+        bindingSince = this.version = restored;
         stateEpoch = nextVersion(stateEpoch);
     }
 
@@ -246,7 +256,7 @@ public final class StructureRuntime {
     boolean setMachine(@Nullable Machine machine) {
         if (Objects.equals(this.machine, machine)) return false;
         this.machine = machine;
-        version = nextVersion(version);
+        bindingChanged();
         stateEpoch = nextVersion(stateEpoch);
         return true;
     }
@@ -278,7 +288,7 @@ public final class StructureRuntime {
     boolean setMatchedStructureStage(int matchedStructureStage) {
         if (this.matchedStructureStage == matchedStructureStage) return false;
         this.matchedStructureStage = matchedStructureStage;
-        version = nextVersion(version);
+        bindingChanged();
         stateEpoch = nextVersion(stateEpoch);
         return true;
     }
@@ -464,7 +474,7 @@ public final class StructureRuntime {
     boolean setFormed(boolean formed) {
         if (this.formed == formed) return false;
         this.formed = formed;
-        version = nextVersion(version);
+        bindingChanged();
         stateEpoch = nextVersion(stateEpoch);
         return true;
     }
@@ -488,9 +498,7 @@ public final class StructureRuntime {
         this.matchedStructureStage = matchedStage;
         this.formed = true;
         this.structureBlockCounts = Map.copyOf(Objects.requireNonNull(structureBlockCounts, "structureBlockCounts"));
-        if (changed) {
-            version = nextVersion(version);
-        }
+        if (changed) bindingChanged();
         if (snapshotChanged) stateEpoch = nextVersion(stateEpoch);
         return changed;
     }
@@ -539,7 +547,7 @@ public final class StructureRuntime {
         this.pendingInvalidation = false;
         this.formed = formed;
         this.dirty = false;
-        if (changed) version = nextVersion(version);
+        if (changed) bindingChanged();
         if (changed || referencesChanged) stateEpoch = nextVersion(stateEpoch);
         return changed;
     }
@@ -551,7 +559,7 @@ public final class StructureRuntime {
     boolean setStructureAreaLoaded(boolean structureAreaLoaded) {
         if (this.structureAreaLoaded == structureAreaLoaded) return false;
         this.structureAreaLoaded = structureAreaLoaded;
-        version = nextVersion(version);
+        bindingChanged();
         stateEpoch = nextVersion(stateEpoch);
         return true;
     }
@@ -564,7 +572,7 @@ public final class StructureRuntime {
         Set<ChunkPos> next = Set.copyOf(criticalChunks == null ? Set.of() : criticalChunks);
         if (this.criticalChunks.equals(next)) return false;
         this.criticalChunks = next;
-        version = nextVersion(version);
+        bindingChanged();
         stateEpoch = nextVersion(stateEpoch);
         return true;
     }
