@@ -7,7 +7,7 @@ import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
+import cn.howxu.mmcr.StructureGameTestFixture;
 import cn.howxu.mmcr.registry.ModBlockEntities;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.authlib.GameProfile;
@@ -133,7 +133,7 @@ public final class FluxNetworksGameTestFixtures {
 
     public static void form(GameTestHelper helper, MachineControllerBlockEntity controller) {
         controller.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(controller);
         helper.assertTrue(controller.currentStructureSnapshot().formed()
                         && controller.runtimeSnapshot().linkedPortPositions().contains(controller.getBlockPos().west())
                         && controller.runtimeSnapshot().linkedPortPositions().contains(controller.getBlockPos().east()),

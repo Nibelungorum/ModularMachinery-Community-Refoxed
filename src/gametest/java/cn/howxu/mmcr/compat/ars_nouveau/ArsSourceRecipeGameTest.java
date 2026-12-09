@@ -14,7 +14,7 @@ import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
+import cn.howxu.mmcr.StructureGameTestFixture;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.util.IOType;
 import net.minecraft.core.BlockPos;
@@ -43,7 +43,7 @@ public final class ArsSourceRecipeGameTest {
         MachineControllerBlockEntity controller = helper.getBlockEntity(controllerPos);
         controller.setMachine(MachineRegistry.getMachine(MACHINE_ID));
         controller.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(controller);
         helper.assertTrue(controller.currentStructureSnapshot().formed()
                         && input.linkedControllerPositions().contains(controller.getBlockPos())
                         && output.linkedControllerPositions().contains(controller.getBlockPos()),

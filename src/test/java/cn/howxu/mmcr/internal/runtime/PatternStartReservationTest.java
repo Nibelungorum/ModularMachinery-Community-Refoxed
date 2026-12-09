@@ -345,7 +345,7 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void exact_start_revalidates_before_start_output_and_complete_capacity_before_payment() {
+    void exact_start_rejects_a_changed_output_promise_not_a_full_receiver() {
         ItemOutputBusBlockEntity outputBus = RuntimeTestFixtures.itemOutput(new BlockPos(1, 0, 0));
         MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), outputBus);
         formForPattern(controller, true);
@@ -357,9 +357,9 @@ class PatternStartReservationTest {
         for (int slot = 0; slot < outputBus.itemHandler().getSlots(); slot++) {
             outputBus.itemHandler().setContents(slot, stack(Items.GOLD_INGOT, 1), outputBus.itemHandler().capacity(slot));
         }
-        assertThat(reservation.commit()).isFalse();
-        assertThat(reservation.ownershipAccepted()).isFalse();
-        assertThat(RuntimeTestFixtures.craftingRuntime(controller).active()).isFalse();
+        assertThat(reservation.commit()).isTrue();
+        assertThat(reservation.ownershipAccepted()).isTrue();
+        assertThat(RuntimeTestFixtures.craftingRuntime(controller).active()).isTrue();
 
         PaidPatternFixture mutated = new PaidPatternFixture("exact_mutated_output", RecipeBehavior.builder()
                 .beforeStart(context -> context.setOutputs(promised)).build());
@@ -371,7 +371,7 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void ordinary_probability_fallback_reserves_full_possible_output_capacity_without_batching() {
+    void probability_fallback_does_not_reserve_space_for_a_possible_finish_output() {
         var outputBus = RuntimeTestFixtures.itemOutput(new BlockPos(1, 0, 0));
         var controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), outputBus);
         formForPattern(controller, true);
@@ -384,8 +384,48 @@ class PatternStartReservationTest {
         for (int slot = 0; slot < outputBus.itemHandler().getSlots(); slot++) {
             outputBus.itemHandler().setContents(slot, stack(Items.GOLD_INGOT, 1), outputBus.itemHandler().capacity(slot));
         }
-        assertThat(controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), outputs, 1L, List.of()).status())
-                .isEqualTo(PatternStartReservation.Status.UNAVAILABLE);
+        try (var full = controller.reserveExactPatternStart(PATTERN_PORT, recipe.id(), outputs, 1L, List.of())) {
+            assertThat(full.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void an_external_order_pays_once_then_waits_for_finish_space(boolean exact) {
+        var receiver = RuntimeTestFixtures.itemOutput(BlockPos.ZERO.east());
+        var owner = timedController("pattern_finish_space", RecipeBehavior.defaults(), 1,
+                RuntimeTestFixtures.itemInput(PATTERN_PORT), receiver);
+        var level = (ServerLevel) owner.getLevel();
+        var outputs = List.<MachineOutput>of(new MachineOutput.ItemOutput(stack(Items.GOLD_NUGGET, 1), 1F));
+        var recipe = MachineRecipe.fromCanonical(MMCR.id("ordered_nugget"), owner.currentRecipePoolId(), 1,
+                List.of(input(Items.IRON_INGOT, 1), output(Items.GOLD_NUGGET, 1)), outputs,
+                List.of(), 0, 1, false, false, false, Set.of());
+        RecipeRegistry.registerStatic(recipe);
+        var escrow = ironEscrow(2);
+        var inputs = List.<MachineCapability>of(new ItemBusCapability(escrow, IOType.INPUT));
+        var store = receiver.itemHandler();
+        for (int slot = 0; slot < store.getSlots(); slot++) store.setContents(slot, stack(Items.STONE, 1), store.capacity(slot));
+        assertThat(owner.previewHostedPattern(PATTERN_PORT, outputs, inputs, Set.of(), recipe.id()).payable()).isOne();
+        assertThat(owner.probeHostedPattern(PATTERN_PORT, outputs, inputs, Set.of()).payable()).isOne();
+        var order = exact ? owner.reserveExactPatternStart(PATTERN_PORT, recipe.id(), outputs, 1L, inputs)
+                : owner.reserveHostedPatternStart(PATTERN_PORT, recipe.id(), outputs, 1L, inputs);
+        assertThat(order.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+        assertThat(escrow.amount(0)).isEqualTo(2L);
+        assertThat(order.commit()).isTrue();
+        assertThat(order.ownershipAccepted()).isTrue();
+        var lane = RuntimeTestFixtures.craftingRuntime(owner);
+        RuntimeTestFixtures.runLevelTick(level);
+        RuntimeTestFixtures.runLevelTick(level);
+        assertThat(lane.finishPending()).isTrue();
+        assertThat(store.getStackInSlot(0).is(Items.STONE)).isTrue();
+        assertThat(escrow.amount(0)).isOne();
+        store.setContents(0, ItemStack.EMPTY, 0);
+        owner.notifyResourceAvailability(ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY, null);
+        RuntimeTestFixtures.runLevelTick(level);
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(lane.active()).isFalse();
+        assertThat(store.getStackInSlot(0).is(Items.GOLD_NUGGET)).isTrue();
+        assertThat(store.amount(0)).isOne();
+        assertThat(escrow.amount(0)).isOne();
     }
 
     @Test

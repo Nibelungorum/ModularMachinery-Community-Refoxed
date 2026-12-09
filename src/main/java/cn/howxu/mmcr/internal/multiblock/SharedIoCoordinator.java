@@ -35,7 +35,7 @@ public final class SharedIoCoordinator {
         debits.addLast(() -> receipt.accept(debit.settle(valid, beforeWrite)));
     }
 
-    public void enqueueStartDebit(Runnable settleStart) { debits.addLast(settleStart); }
+    public void enqueueDebit(Runnable settleDebit) { debits.addLast(settleDebit); }
 
     public int settle(ServerLevel level) {
         if (settling || debits.isEmpty() || !level.tickRateManager().runsNormally()) return 0;

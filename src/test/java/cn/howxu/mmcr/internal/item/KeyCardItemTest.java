@@ -283,10 +283,10 @@ class KeyCardItemTest {
         MachineControllerRuntime runtime = (MachineControllerRuntime) runtimeField.get(controller);
         Method publishFormationState = MachineControllerRuntime.class.getDeclaredMethod("publishFormationState",
                 Machine.class, BlockArray.class, CompiledMachinePattern.class,
-                Direction.class, Direction.class, int.class);
+                Direction.class, Direction.class, int.class, Map.class);
         publishFormationState.setAccessible(true);
         publishFormationState.invoke(runtime, machine, machine.pattern(), MachinePatternCompiler.compile(machine),
-                Direction.SOUTH, Direction.NORTH, 1);
+                Direction.SOUTH, Direction.NORTH, 1, Map.of());
     }
 
     private static void publishUnformed(MachineControllerBlockEntity controller) throws Exception {

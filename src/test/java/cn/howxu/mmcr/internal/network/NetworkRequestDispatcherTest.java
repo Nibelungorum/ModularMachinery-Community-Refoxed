@@ -523,9 +523,9 @@ class NetworkRequestDispatcherTest {
         runtimeField.setAccessible(true);
         MachineControllerRuntime runtime = (MachineControllerRuntime) runtimeField.get(controller);
         Method publish = MachineControllerRuntime.class.getDeclaredMethod("publishFormationState", Machine.class,
-                BlockArray.class, CompiledMachinePattern.class, Direction.class, Direction.class, int.class);
+                BlockArray.class, CompiledMachinePattern.class, Direction.class, Direction.class, int.class, Map.class);
         publish.setAccessible(true);
-        publish.invoke(runtime, machine, machine.pattern(), MachinePatternCompiler.compile(machine), Direction.SOUTH, Direction.NORTH, 1);
+        publish.invoke(runtime, machine, machine.pattern(), MachinePatternCompiler.compile(machine), Direction.SOUTH, Direction.NORTH, 1, Map.of());
         setField(controller, "activeNetworkInterfacePositions", Set.of(interfacePos));
         level.blockEntities.put(pos, controller);
         return controller;

@@ -106,10 +106,7 @@ public record RecipeTestMachine(MachineControllerBlockEntity owner, ItemInputBus
     }
 
     /** Only replaces the worker executor in this world; deadlines, main steps, IO and receipts remain real. */
-    @SuppressWarnings("unchecked")
     public void installWorkers(MachineAsyncCoordinator coordinator) throws ReflectiveOperationException {
-        var field = MachineAsyncCoordinator.class.getDeclaredField("COORDINATORS");
-        field.setAccessible(true);
-        ((Map<ServerLevel, MachineAsyncCoordinator>) field.get(null)).put(level(), coordinator);
+        RuntimeTestFixtures.installWorkers(level(), coordinator);
     }
 }

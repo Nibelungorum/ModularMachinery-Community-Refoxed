@@ -595,6 +595,7 @@ public final class MachineControllerRuntime {
     void startStructureScan(StructureMatcher.ScanState scan, Machine scanMachine,
                             Object scanCandidate, long steppedTick, long startedTick) {
         structure.setScan(scan);
+        structure.setPendingInvalidation(false);
         structure.setScanMachine(scanMachine);
         structure.setScanCandidate(scanCandidate);
         structure.setScanSteppedTick(steppedTick);
@@ -608,6 +609,8 @@ public final class MachineControllerRuntime {
     StructureMatcher.ScanBatch captureStructureScan(ServerLevel level, BlockPos controllerPos) {
         return structure.captureScan(level, controllerPos);
     }
+
+    Map<Block, Long> scannedBlockCounts() { return structure.scan().blockCounts(); }
 
     void markStructureScanStepped(long gameTime) {
         structure.setScanSteppedTick(gameTime);
@@ -644,10 +647,9 @@ public final class MachineControllerRuntime {
 
     boolean publishFormationState(Machine machine, BlockArray pattern,
                                   @Nullable CompiledMachinePattern compiledPattern,
-                                  Direction facing, Direction rollFacing, int matchedStage) {
+                                  Direction facing, Direction rollFacing, int matchedStage, Map<Block, Long> blockCounts) {
         if (structure.machine() != machine) clearHookInstances();
-        boolean changed = structure.publishFormationState(machine, pattern, compiledPattern, facing, rollFacing, matchedStage,
-                countStructureBlocks(pattern));
+        boolean changed = structure.publishFormationState(machine, pattern, compiledPattern, facing, rollFacing, matchedStage, blockCounts);
         refreshLocalTickBinding();
         publishSnapshot();
         return changed;
@@ -655,17 +657,6 @@ public final class MachineControllerRuntime {
 
     long countStructureBlocks(Block block) {
         return structure.countStructureBlocks(block);
-    }
-
-    private Map<Block, Long> countStructureBlocks(BlockArray pattern) {
-        Level level = controller.getLevel();
-        if (!(level instanceof ServerLevel)) return Map.of();
-        Map<Block, Long> counts = new LinkedHashMap<>();
-        for (BlockPos relativePos : pattern.pattern().keySet()) {
-            Block block = level.getBlockState(controller.getBlockPos().offset(relativePos)).getBlock();
-            counts.merge(block, 1L, Long::sum);
-        }
-        return Map.copyOf(counts);
     }
 
     boolean formationIdentityMatches(Machine machine, BlockArray pattern,

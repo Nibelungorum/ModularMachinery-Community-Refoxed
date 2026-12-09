@@ -35,6 +35,7 @@ import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.api.recipe.RecipeSearchResult;
 import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
+import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.capability.CapabilityFactories;
 import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
@@ -208,6 +209,7 @@ public final class RuntimeTestFixtures {
         controller.onLoad();
         controller.requestImmediateStructureCheck();
         StructureCheckSchedule.dispatchDue(level);
+        MachineAsyncCoordinator.get(level).pumpMainThreadSteps();
         if (!controller.currentStructureSnapshot().formed()) throw new AssertionError("Unformed neighbor: " + controller.currentStructureSnapshot());
         return controller;
     }
@@ -299,9 +301,10 @@ public final class RuntimeTestFixtures {
     public static void formStructureWithComponents(MachineControllerBlockEntity controller, Machine machine,
                                                    int stageNumber, BlockEntity... components) {
         ServerLevel level = attachStructureLevel(controller, machine, stageNumber, components);
-        for (int tick = 0; tick < 32 && !controller.structureSnapshot().formed(); tick++) {
-            controller.tickStructure(level, controller.getBlockPos());
-        }
+        controller.onLoad();
+        StructureCheckSchedule.dispatchDue(level);
+        MachineAsyncCoordinator.get(level).pumpMainThreadSteps();
+        for (int tick = 0; tick < 32 && !controller.structureSnapshot().formed(); tick++) runLevelTick(level);
         if (!controller.structureSnapshot().formed()) {
             throw new AssertionError("Unable to form test structure: " + controller.structureSnapshot());
         }
@@ -314,6 +317,19 @@ public final class RuntimeTestFixtures {
         controller.setLevel(level);
         for (BlockEntity component : components) component.setLevel(level);
         return level;
+    }
+
+    public static List<BlockPos> recordBlockReads(ServerLevel level) {
+        var fixture = (TestServerLevel) level;
+        fixture.blockReads = new ArrayList<>();
+        return fixture.blockReads;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void installWorkers(ServerLevel level, MachineAsyncCoordinator coordinator) throws ReflectiveOperationException {
+        var field = MachineAsyncCoordinator.class.getDeclaredField("COORDINATORS");
+        field.setAccessible(true);
+        ((Map<ServerLevel, MachineAsyncCoordinator>) field.get(null)).put(level, coordinator);
     }
 
     public static List<ChunkPos> recordLoadedChunkLookups(ServerLevel level) {
@@ -386,6 +402,7 @@ public final class RuntimeTestFixtures {
             setField(ChunkMap.class, chunkMap, "playerMap", new PlayerMap());
             setField(ServerChunkCache.class, cache, "chunkMap", chunkMap);
             setField(ServerLevel.class, level, "chunkSource", cache);
+            installWorkers(level, MachineAsyncCoordinator.forTesting(Runnable::run));
             setField(ServerLevel.class, level, "players", List.of());
             setField(ServerLevel.class, level, "capListenerHolder", new CapabilityListenerHolder());
             setField(Level.class, level, "dimension", Level.OVERWORLD);
@@ -469,6 +486,7 @@ public final class RuntimeTestFixtures {
         private static final RecipeManager RECIPE_MANAGER = new RecipeManager(RegistryAccess.EMPTY);
         private Map<BlockPos, BlockEntity> blockEntities;
         private Map<BlockPos, BlockState> blocks;
+        private List<BlockPos> blockReads;
         private Map<BlockCapability<?, ?>, Map<BlockPos, Object>> capabilities;
         private Map<BlockPos, Integer> directSignals = new HashMap<>();
         private Set<Long> loadedChunks;
@@ -480,6 +498,7 @@ public final class RuntimeTestFixtures {
         }
 
         @Override public BlockState getBlockState(BlockPos pos) {
+            if (blockReads != null) blockReads.add(pos.immutable());
             return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
         }
 

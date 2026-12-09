@@ -25,7 +25,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -40,6 +39,7 @@ class StructureVisitLifecycleTest {
     private final VisitController controller = new VisitController();
     private final ArrayDeque<Runnable> workers = new ArrayDeque<>();
     private ServerLevel level;
+    private int formationBatches;
 
     @BeforeAll static void bootstrap() throws Exception {
         TestBootstrap.bootstrapCapabilities();
@@ -114,6 +114,30 @@ class StructureVisitLifecycleTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void a_fault_binding_the_first_matched_structure_obeys_the_same_owner_policy(boolean remove) throws Exception {
+        var fault = new IllegalStateException("first formation");
+        var owner = new MachineControllerBlockEntity(controller.getBlockPos(), controller.getBlockState()) {
+            @Override public void refreshDirectSignal() {
+                if (currentStructureSnapshot().formed()) throw fault;
+                super.refreshDirectSignal();
+            }
+        };
+        level = RuntimeTestFixtures.attachStructureLevel(owner, machine(1), 1);
+        owner.onLoad();
+        try (var policy = ConfigTestSupport.removeErroringBlockEntities(remove)) {
+            if (remove) {
+                runLevelTick(level);
+                assertThat(level.getBlockEntity(owner.getBlockPos())).isNull();
+            } else {
+                var crash = catchThrowableOfType(() -> runLevelTick(level), ReportedException.class);
+                assertThat(crash).isNotNull();
+                assertThat(crash.getReport().getException()).isSameAs(fault);
+                assertThat(level.getBlockEntity(owner.getBlockPos())).isSameAs(owner);
+            }
+        }
+    }
+
     @Test void rotation_wakes_the_controller_before_its_next_safety_check() {
         RuntimeTestFixtures.formStructure(controller, machine(1));
         level = (ServerLevel) controller.getLevel();
@@ -162,7 +186,7 @@ class StructureVisitLifecycleTest {
             assertThat(controller.visits).isEqualTo(visits + 1);
         }
         assertThat(controller.structureScanCursorForTesting()).isEqualTo(-1);
-        assertThat(controller.scanBatchCountForTesting()).isOne();
+        assertThat(controller.scanBatchCountForTesting() - formationBatches).isOne();
         assertThat(controller.currentStructureSnapshot().formed()).isTrue();
     }
 
@@ -184,25 +208,23 @@ class StructureVisitLifecycleTest {
         endLevelTick(level);
         endLevelTick(level);
         assertThat(controller.visits).isEqualTo(visits + 1);
-        assertThat(controller.scanBatchCountForTesting()).isEqualTo(2);
+        assertThat(controller.scanBatchCountForTesting() - formationBatches).isEqualTo(2);
         assertThat(controller.structureScanCursorForTesting()).isEqualTo(-1);
         assertThat(controller.currentStructureSnapshot().formed()).isTrue();
     }
 
-    @SuppressWarnings("unchecked")
     private Runnable holdFirstBatch() throws ReflectiveOperationException {
         RuntimeTestFixtures.formStructure(controller, machine(80));
         level = (ServerLevel) controller.getLevel();
         controller.setStructureCheckIntervalForTesting(1);
         controller.setStructureScanBatchesForTesting(2);
-        var field = MachineAsyncCoordinator.class.getDeclaredField("COORDINATORS");
-        field.setAccessible(true);
-        ((Map<ServerLevel, MachineAsyncCoordinator>) field.get(null)).put(level, MachineAsyncCoordinator.forTesting(workers::addLast));
+        formationBatches = controller.scanBatchCountForTesting();
+        RuntimeTestFixtures.installWorkers(level, MachineAsyncCoordinator.forTesting(workers::addLast));
         long due = controller.structureWorkSnapshotForTesting().nextCheckTick();
         while (level.getGameTime() + 1 < due) RuntimeTestFixtures.advanceGameTime(level);
         beginLevelTick(level, true);
         StructureCheckSchedule.dispatchLevelTick(level);
-        assertThat(controller.scanBatchCountForTesting()).isOne();
+        assertThat(controller.scanBatchCountForTesting() - formationBatches).isOne();
         assertThat(workers).hasSize(1);
         var batch = workers.removeFirst(); // Isolate the structure worker before Post may also submit recipe discovery.
         endLevelTick(level);

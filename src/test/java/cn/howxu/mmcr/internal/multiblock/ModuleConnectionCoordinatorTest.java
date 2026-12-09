@@ -21,6 +21,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.resources.ResourceLocation;
+import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.world.level.ChunkPos;
@@ -210,8 +211,8 @@ class ModuleConnectionCoordinatorTest {
         fixture.level().blocks.put(unrelatedNormal, Blocks.STONE.defaultBlockState());
         fixture.level().blockEntities.put(unrelatedHostPos, unrelatedHost);
         StructureClaimRegistry.get(fixture.level()).claim(unrelatedHostPos, List.of());
-        for (int tick = 0; tick < 32 && !unrelatedHost.structureSnapshot().formed(); tick++)
-            unrelatedHost.tickStructure(fixture.level(), unrelatedHostPos);
+        unrelatedHost.tickStructure(fixture.level(), unrelatedHostPos);
+        MachineAsyncCoordinator.get(fixture.level()).pumpMainThreadSteps();
 
         ModuleConnectionCoordinator.refresh(fixture.level(), fixture.couplerPos());
 
@@ -412,6 +413,7 @@ class ModuleConnectionCoordinatorTest {
         blocks.put(hostInterface, ModBlocks.SMART_INTERFACE.get());
         blocks.put(moduleInterface, ModBlocks.SMART_INTERFACE.get());
         TestServerLevel level = serverLevel(blocks, List.of(host, module, coupler), true);
+        RuntimeTestFixtures.installWorkers(level, MachineAsyncCoordinator.forTesting(Runnable::run));
         RuntimeTestFixtures.attachLevel(host, level);
         RuntimeTestFixtures.attachLevel(module, level);
         coupler.setLevel(level);
@@ -421,13 +423,13 @@ class ModuleConnectionCoordinatorTest {
         if (hostFormed) StructureClaimRegistry.get(level).claim(hostPos, List.of());
         if (moduleFormed) StructureClaimRegistry.get(level).claim(modulePos, List.of());
         if (hostFormed) {
-            for (int tick = 0; tick < 32 && !host.structureSnapshot().formed(); tick++)
-                host.tickStructure(level, hostPos);
+            host.tickStructure(level, hostPos);
+            MachineAsyncCoordinator.get(level).pumpMainThreadSteps();
             assertThat(host.structureSnapshot().formed()).as("host " + host.structureSnapshot()).isTrue();
         }
         if (moduleFormed) {
-            for (int tick = 0; tick < 32 && !module.structureSnapshot().formed(); tick++)
-                module.tickStructure(level, modulePos);
+            module.tickStructure(level, modulePos);
+            MachineAsyncCoordinator.get(level).pumpMainThreadSteps();
             assertThat(module.structureSnapshot().formed()).as("module " + module.structureSnapshot()).isTrue();
         }
         // The unavailable-chunk case validates an already formed machine after unload.
@@ -462,10 +464,10 @@ class ModuleConnectionCoordinatorTest {
         MachineControllerRuntime runtime = (MachineControllerRuntime) runtimeField.get(controller);
         Method publishFormationState = MachineControllerRuntime.class.getDeclaredMethod("publishFormationState",
                 Machine.class, BlockArray.class, CompiledMachinePattern.class,
-                Direction.class, Direction.class, int.class);
+                Direction.class, Direction.class, int.class, Map.class);
         publishFormationState.setAccessible(true);
         publishFormationState.invoke(runtime, machine, machine.pattern(), MachinePatternCompiler.compile(machine),
-                Direction.SOUTH, Direction.NORTH, 1);
+                Direction.SOUTH, Direction.NORTH, 1, Map.of());
     }
 
     private static MachineControllerBlock controllerBlock(ResourceLocation machineId) throws Exception {

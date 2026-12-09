@@ -26,7 +26,7 @@ import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
+import cn.howxu.mmcr.StructureGameTestFixture;
 import cn.howxu.mmcr.registry.ModBlocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -264,7 +264,7 @@ public final class PneumaticRecipeGameTest {
         MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
         controller.setMachine(MachineRegistry.getMachine(MACHINE_ID));
         controller.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(controller);
         setAdmissionClosed(controllerRuntime(controller).craftingRuntime(), true);
         helper.assertTrue(controller.currentStructureSnapshot().formed()
                         && input.linkedControllerPositions().contains(controller.getBlockPos())

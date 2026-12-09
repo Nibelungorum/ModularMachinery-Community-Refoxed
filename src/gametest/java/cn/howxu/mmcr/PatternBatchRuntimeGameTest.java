@@ -50,7 +50,6 @@ import cn.howxu.mmcr.internal.runtime.PatternStartReservation;
 import cn.howxu.mmcr.internal.sync.RuntimeContentVersion;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -106,18 +105,21 @@ public final class PatternBatchRuntimeGameTest {
         combinedLevels.addAll(List.of(low, high));
         MachineLevelRegistry.installSnapshot(combinedTypes, combinedLevels);
         var fixture = new Fixture(helper, false, 1L, false, "eligibility", true);
-        helper.assertTrue(fixture.controller.currentStructureSnapshot().matchedStage() == 1
-                        && high.equals(fixture.controller.currentRuntimeSnapshot().foundLevels().get(typeId)),
-                "Real initial structure has sufficient coil level but only stage one; structure="
-                        + fixture.controller.currentStructureSnapshot() + ", levels="
-                        + fixture.controller.currentRuntimeSnapshot().foundLevels());
-        fixture.assertGateDenied();
-        helper.setBlock(new BlockPos(2, 1, 1), Blocks.DIAMOND_BLOCK.defaultBlockState());
-        helper.setBlock(new BlockPos(1, 1, 1), Blocks.COPPER_BLOCK.defaultBlockState());
-        // Direct GameTest block writes do not emit the player block-change notification.
-        MachineControllerBlockEntity.markStructureDirty(helper.getLevel(), helper.absolutePos(new BlockPos(1, 1, 1)));
-        fixture.checkStructure();
         var sequence = new RecipeGameTestSequence(helper, () -> { try { fixture.close(); } finally { MachineLevelRegistry.installSnapshot(types, levels); } });
+        sequence.until(fixture::assertBound);
+        sequence.after(0, () -> {
+            helper.assertTrue(fixture.controller.currentStructureSnapshot().matchedStage() == 1
+                            && high.equals(fixture.controller.currentRuntimeSnapshot().foundLevels().get(typeId)),
+                    "Real initial structure has sufficient coil level but only stage one; structure="
+                            + fixture.controller.currentStructureSnapshot() + ", levels="
+                            + fixture.controller.currentRuntimeSnapshot().foundLevels());
+            fixture.assertGateDenied();
+            helper.setBlock(new BlockPos(2, 1, 1), Blocks.DIAMOND_BLOCK.defaultBlockState());
+            helper.setBlock(new BlockPos(1, 1, 1), Blocks.COPPER_BLOCK.defaultBlockState());
+            // Direct GameTest block writes do not emit the player block-change notification.
+            MachineControllerBlockEntity.markStructureDirty(helper.getLevel(), helper.absolutePos(new BlockPos(1, 1, 1)));
+            fixture.checkStructure();
+        });
         sequence.after(4, () -> {
             helper.assertTrue(fixture.controller.currentStructureSnapshot().matchedStage() == 2
                             && low.equals(fixture.controller.currentRuntimeSnapshot().foundLevels().get(typeId)),
@@ -390,15 +392,19 @@ public final class PatternBatchRuntimeGameTest {
                 helper.assertTrue(mismatch.isEmpty(), "Real fixture layout matches the SOUTH-facing base stage: " + mismatch);
                 checkStructure();
                 controller.serverTick();
-                var structure = controller.currentStructureSnapshot();
-                helper.assertTrue(structure.formed() && controller.resourceDomain() != null,
-                        "The real structure and hardware must be bound before admission; pos="
-                                + controller.getBlockPos() + ", block=" + controller.getBlockState()
-                                + ", formed=" + structure.formed() + ", stage=" + structure.matchedStage()
-                                + ", loaded=" + structure.structureAreaLoaded() + ", mismatch=" + structure.structureMismatchDiagnostic()
-                                + ", formationFailure=" + structure.lastFormationFailure()
-                                + ", domain=" + controller.resourceDomain() + ", scanCursor=" + controller.structureScanCursorForTesting());
+                if (!gated) assertBound(); // The staged fixture awaits its lower candidate on the next Level turn.
             } catch (RuntimeException | Error failure) { close(); throw failure; }
+        }
+
+        void assertBound() {
+            var structure = controller.currentStructureSnapshot();
+            helper.assertTrue(structure.formed() && controller.resourceDomain() != null,
+                    "The real structure and hardware must be bound before admission; pos="
+                            + controller.getBlockPos() + ", block=" + controller.getBlockState()
+                            + ", formed=" + structure.formed() + ", stage=" + structure.matchedStage()
+                            + ", loaded=" + structure.structureAreaLoaded() + ", mismatch=" + structure.structureMismatchDiagnostic()
+                            + ", formationFailure=" + structure.lastFormationFailure()
+                            + ", domain=" + controller.resourceDomain() + ", scanCursor=" + controller.structureScanCursorForTesting());
         }
 
         Request request(long copies, boolean incomplete) {
@@ -499,7 +505,7 @@ public final class PatternBatchRuntimeGameTest {
 
         void checkStructure() {
             controller.requestImmediateStructureCheck();
-            StructureCheckSchedule.dispatchDue(helper.getLevel());
+            StructureGameTestFixture.dispatch(controller);
         }
 
         @Override public void close() {

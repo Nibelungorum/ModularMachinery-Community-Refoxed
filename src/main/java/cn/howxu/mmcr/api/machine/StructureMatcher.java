@@ -4,6 +4,7 @@ import cn.howxu.mmcr.api.recipe.modifier.SingleBlockModifierReplacement;
 import cn.howxu.mmcr.api.machine.level.LevelMismatch;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -273,6 +274,12 @@ public final class StructureMatcher {
         private @Nullable Mismatch previousMismatch;
         private @Nullable InvalidationReason invalidated;
         private @Nullable ScanBatch pendingBatch;
+        private @Nullable Object2LongOpenHashMap<Block> blockCounts;
+
+        /** Formation publishes the actual blocks it sampled. Safety-only scans need no histogram. */
+        public void collectBlockCounts() { blockCounts = new Object2LongOpenHashMap<>(); }
+
+        public Map<Block, Long> blockCounts() { return blockCounts == null ? Map.of() : Map.copyOf(blockCounts); }
 
         private ScanState(long structureVersion, Direction frontFacing, Direction rollFacing, int stageNumber,
                           Object patternIdentity, CompiledMachinePattern.ScanPlan scanPlan,
@@ -355,12 +362,13 @@ public final class StructureMatcher {
             }
             int sent = nextSentinelCursor == 0 ? 0 : scanPlan.firstSentinelAtOrAfter(nextScanIndex);
             int skip = sent < nextSentinelCursor ? scanPlan.sentinelAt(sent) : -1;
-            while (nextScanIndex < scanPlan.entryCount() && entries.size() < budget) {
+            while (nextScanIndex < scanPlan.entryCount()) {
                 if (nextScanIndex == skip) {
                     nextScanIndex++;
                     skip = ++sent < nextSentinelCursor ? scanPlan.sentinelAt(sent) : -1;
                     continue;
                 }
+                if (entries.size() >= budget) break;
                 int index = nextScanIndex++;
                 entryAt(index, level, ctrlPos, memo, entries);
             }
@@ -394,6 +402,8 @@ public final class StructureMatcher {
             BlockPos relativePos = entryIndex < 0 ? previousMismatch.relativePos() : lookup.position();
             BlockPredicate expected = entryIndex < 0 ? previousMismatch.expected() : lookup.value();
             BlockState actualState = level.getBlockState(worldPosition.setWithOffset(ctrlPos, relativePos));
+            // A previous mismatch is an extra probe; its ordinary scan entry is counted instead.
+            if (blockCounts != null && entryIndex >= 0 && actualState != null) blockCounts.addTo(actualState.getBlock(), 1L);
             List<SingleBlockModifierReplacement> entryReplacements = replacements.isEmpty() ? List.of()
                     : replacements.getOrDefault(relativePos, List.of());
             List<BlockPredicate> replacementPredicates = entryReplacements.isEmpty() ? List.of() : entryReplacements.stream()

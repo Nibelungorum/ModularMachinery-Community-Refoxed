@@ -434,6 +434,27 @@ class CraftingRuntimeAirTest {
         assertThat(output.applyCalls).isOne();
     }
 
+    @ParameterizedTest @ValueSource(floats = {0F, 0.5F, 1F})
+    void even_a_probabilistic_air_debit_validates_the_remaining_stock_at_its_fifo_turn(float chance) {
+        var input = new AirCapability(IOType.INPUT, 40);
+        var port = capabilityPort(BlockPos.ZERO.east(), input);
+        form(List.of(port));
+        var neighbor = RuntimeTestFixtures.formNeighbor(owner, POOL, BlockPos.ZERO.east(2), port);
+        var first = submit(owner, recipe("first_air", 2, AirRequirement.input(40, 0F)));
+        var second = submit(neighbor, recipe("contested_chance_air", 2, AirRequirement.input(40, 0F, chance, List.of())));
+        endLevelTick(level);
+        assertThat(first).containsExactly(true);
+        assertThat(second).containsExactly(true);
+        runLevelTick(level);
+        endLevelTick(level);
+        assertThat(input.air).isZero();
+        assertThat(input.applyCalls).isOne();
+        assertThat(lane.tickCount()).isOne();
+        var waiting = craftingRuntime(neighbor);
+        assertThat(waiting.tickCount()).isZero();
+        assertThat(waiting.failure().reason()).isEqualTo(AirFailureReasons.INSUFFICIENT_AIR);
+    }
+
     @Test void controllers_on_the_same_physical_air_port_cannot_spend_the_same_batch() {
         var input = new AirCapability(IOType.INPUT, 40);
         var port = capabilityPort(BlockPos.ZERO.east(), input);

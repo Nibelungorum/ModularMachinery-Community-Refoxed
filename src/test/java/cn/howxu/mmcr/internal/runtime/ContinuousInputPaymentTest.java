@@ -10,6 +10,7 @@ import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.capability.tick.CapabilityTickPhase;
 import cn.howxu.mmcr.api.capability.tick.CapabilityTickResult;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
+import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
@@ -26,6 +27,7 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
+import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
@@ -91,7 +93,9 @@ class ContinuousInputPaymentTest {
         } finally { thread.close(); }
     }
 
-    private void start(float chance) {
+    private void start(float chance) { start(chance, false); }
+
+    private MachineControllerBlockEntity start(float chance, boolean shared) {
         energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.south());
         iron = RuntimeTestFixtures.itemInput(BlockPos.ZERO.east());
         var entry = RuntimeTestFixtures.itemInput(BlockPos.ZERO.west());
@@ -102,6 +106,7 @@ class ContinuousInputPaymentTest {
         var owner = RuntimeTestFixtures.formedController(new DynamicMachine(pool, pool.getPath(),
                 RuntimeTestFixtures.portPattern(energy, iron, entry, observer)), energy, iron, entry, observer);
         level = (ServerLevel) owner.getLevel();
+        var neighbor = shared ? RuntimeTestFixtures.formNeighbor(owner, MMCR.id("iron_neighbor"), BlockPos.ZERO.east(2), iron) : null;
         lane = RuntimeTestFixtures.craftingRuntime(owner);
         iron.itemHandler().setContents(0, new ItemStack(Items.IRON_INGOT), 16);
         entry.itemHandler().setContents(0, new ItemStack(Items.COPPER_INGOT), 1);
@@ -131,11 +136,16 @@ class ContinuousInputPaymentTest {
         RecipeRegistry.replaceDynamic(Map.of(recipe.id(), recipe));
         var receipts = new ArrayList<Boolean>();
         lane.slot().submit(recipe, 1, null, receipts::add);
+        if (shared) {
+            assertThat(receipts).isEmpty();
+            endLevelTick(level);
+        }
         assertThat(receipts).containsExactly(true);
         assertThat(entry.itemHandler().amount(0)).isZero();
         assertThat(iron.itemHandler().amount(0)).isEqualTo(16);
         assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(1000);
         assertThat(plans).isZero();
+        return neighbor;
     }
     /** @author HowXu {@literal <dev@howxu.cn>} */
     private record Continuous(RequirementType<Continuous> type) implements MachineRequirement {
@@ -165,6 +175,31 @@ class ContinuousInputPaymentTest {
                     reserved.add(before - reservations.itemAmount(store, 0));
                     return failure;
                 }, real.preparedParallelism());
+    }
+
+    @ParameterizedTest @CsvSource({"0.25,1,false", "0.75,0,false", "0.25,1,true"})
+    void a_shared_addon_input_rolls_and_pays_only_at_its_turn(double draw, long debit, boolean failAfterWrite) {
+        var neighbor = start(0.5F, true);
+        sample = draw;
+        reject = failAfterWrite;
+        var receipts = new ArrayList<Long>();
+        neighbor.componentRuntime().recipeInputPorts().bind(neighbor, item(Items.IRON_INGOT), 0, 1, InputScope.legacy())
+                .submit(() -> true, () -> {}, paid -> {
+                    assertThat(paid.success()).isTrue();
+                    assertThat(draws).isZero();
+                    receipts.add(iron.itemHandler().amount(0));
+                });
+        runLevelTick(level);
+        endLevelTick(level);
+        assertThat(receipts).containsExactly(15L);
+        assertThat(committed).containsExactly(debit).isEqualTo(reserved).isEqualTo(materialized);
+        assertThat(draws).isOne();
+        assertThat(iron.itemHandler().amount(0)).isEqualTo(15 - debit);
+        assertThat(lane.tickCount()).isEqualTo(failAfterWrite ? 0 : 1);
+        if (failAfterWrite) {
+            assertThat(lane.failure().reason()).isEqualTo(BuiltinFailureReasons.COMMIT_LOST_INPUT);
+            assertThat(lane.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.ERROR_PAUSED);
+        }
     }
 
     @Test void two_paid_ticks_use_their_own_single_decision_and_duplicate_posts_never_draw_or_pay() {

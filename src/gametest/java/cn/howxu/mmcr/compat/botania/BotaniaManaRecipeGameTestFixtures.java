@@ -11,7 +11,7 @@ import cn.howxu.mmcr.internal.runtime.FactoryRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
 import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
+import cn.howxu.mmcr.StructureGameTestFixture;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.util.IOType;
 import net.minecraft.core.BlockPos;
@@ -64,7 +64,7 @@ public final class BotaniaManaRecipeGameTestFixtures {
     public static void form(GameTestHelper helper, MachineControllerBlockEntity controller,
                             List<ManaPortBlockEntity> ports) {
         controller.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(controller);
         helper.assertTrue(controller.currentStructureSnapshot().formed()
                         && ports.stream().allMatch(port -> port.linkedControllerPositions().contains(controller.getBlockPos()))
                         && controller.componentRuntime().capabilities().stream()

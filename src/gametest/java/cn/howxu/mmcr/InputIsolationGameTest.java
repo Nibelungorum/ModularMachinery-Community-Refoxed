@@ -52,7 +52,6 @@ import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.google.gson.JsonPrimitive;
 import mekanism.api.chemical.ChemicalStack;
@@ -192,7 +191,7 @@ public final class InputIsolationGameTest {
             IOPortBlockEntity replacement = helper.getBlockEntity(replacementPos);
             fixture.controller.invalidateFormedStructure();
             fixture.controller.requestImmediateStructureCheck();
-            StructureCheckSchedule.dispatchDue(helper.getLevel());
+            StructureGameTestFixture.dispatch(fixture.controller);
             helper.assertTrue(fixture.controller.currentStructureSnapshot().formed() && replacement != ordinary
                     && !replacement.isInputIsolated()
                     && fixture.context().inputRouting().inputPorts().stream().allMatch(port -> port.isolated()),
@@ -624,7 +623,7 @@ public final class InputIsolationGameTest {
                 MachineRegistry.register(machine);
                 controller.setMachine(machine);
                 controller.requestImmediateStructureCheck();
-                StructureCheckSchedule.dispatchDue(helper.getLevel());
+                StructureGameTestFixture.dispatch(controller);
                 helper.assertTrue(controller.currentStructureSnapshot().formed() && controller.currentStructureSnapshot().structureAreaLoaded()
                         && controller.resourceDomain() != null, "The level dispatch forms the fixture and binds its real ports");
                 return fixture;

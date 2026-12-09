@@ -131,6 +131,23 @@ class ControllerExecutionBoundaryTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void rotating_a_formed_controller_cannot_charge_the_previous_topology_while_waiting_for_a_worker(boolean late) throws Exception {
+        var input = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        var owner = firstController(input);
+        var receipts = new ArrayList<Boolean>();
+        owner.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(owner, energyRecipe(owner)), receipts::add);
+        assertThat(receipts).containsExactly(true);
+        installAsync(level, MachineAsyncCoordinator.forTesting(new ArrayDeque<Runnable>()::addLast));
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        if (late) StructureCheckSchedule.dispatchLevelTick(level);
+        var state = owner.getBlockState();
+        owner.setBlockState(state.setValue(MachineControllerBlock.FACING, state.getValue(MachineControllerBlock.FACING).getOpposite()));
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
+        assertThat(owner.currentStructureSnapshot().formed()).isFalse();
+    }
+
     @Test void a_paid_start_in_post_does_not_charge_the_first_fe_tick_until_the_next_game_time() {
         var input = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
         var first = firstController(input);

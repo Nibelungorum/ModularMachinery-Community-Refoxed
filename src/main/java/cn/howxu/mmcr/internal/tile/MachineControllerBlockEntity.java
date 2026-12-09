@@ -108,6 +108,7 @@ import cn.howxu.mmcr.internal.runtime.StructureSnapshot;
 import cn.howxu.mmcr.internal.tile.StructureRuntime.StructureWorkSnapshot;
 import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -171,7 +172,6 @@ public class MachineControllerBlockEntity extends BlockEntity {
     private static final Logger LOG = LoggerFactory.getLogger(MachineControllerBlockEntity.class);
     private static final AtomicInteger INSTANCE_COUNTER = new AtomicInteger();
     private static final Map<ServerLevel, Map<ChunkPos, Set<MachineControllerBlockEntity>>> FORMED_CONTROLLER_INDEX = new ConcurrentHashMap<>();
-    private static final Set<MachineControllerBlockEntity> ACTIVE_STRUCTURE_SCANS = ConcurrentHashMap.newKeySet();
     private static final Map<ServerLevel, Set<MachineControllerBlockEntity>> ASYNC_RUNTIME_STATE_SYNC_QUEUE = new ConcurrentHashMap<>();
     private static final Set<ServerLevel> ASYNC_RUNTIME_STATE_BATCH_LEVELS = ConcurrentHashMap.newKeySet();
     private static final String STRUCTURE_SCAN_LANE = "structure-scan";
@@ -213,6 +213,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
     private long lastLocalTick = Long.MIN_VALUE;
     private boolean runtimePersistenceChanged;
     private @Nullable MachineAsyncCoordinator.TaskKey pendingStructureScanTask;
+    private @Nullable FormationCandidates formationCandidates;
     private long lifecycleEpoch;
     private @Nullable FactoryRecipeScheduler factoryScheduler;
     private @Nullable ResourceLocation cachedCandidatesMachineId;
@@ -864,7 +865,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         try {
             flushPendingStructureChanges();
             if (!shouldCheckStructure()) return;
-            if (runtime.currentStructureSnapshot().configuredMachine() == null) bindDefaultMachine();
+            if (formationCandidates == null && runtime.currentStructureSnapshot().configuredMachine() == null) bindDefaultMachine();
             checkStructure();
         } finally {
             runtime.endUpdateBatch();
@@ -1115,7 +1116,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
             releaseStressContributions();
             stopFactoryController();
         }
-        if (pendingStructureScanTask != null) runtime.requestStructureCheck();
+        if (pendingStructureScanTask != null || formationCandidates != null) runtime.requestStructureCheck();
         invalidateStructureScan(StructureMatcher.InvalidationReason.PATTERN);
         clearFoundModifiers();
         runtime.setAllowedModifierIds(allowedModifierIds(m));
@@ -1374,13 +1375,16 @@ public class MachineControllerBlockEntity extends BlockEntity {
                             || contains(boundingBox(scanPattern), changedPos.subtract(getBlockPos()))));
             if (!relevant) return;
         }
+        if (!structure.formed() && formationCandidates != null && indexedCandidatePatterns != null
+                && changedPositions.stream().map(pos -> pos.subtract(worldPosition)).noneMatch(relative ->
+                indexedCandidatePatterns.stream().anyMatch(candidate -> candidate.pattern().get(relative) != null))) return;
         if (work.scan() != null) {
             cancelPendingStructureScan();
             runtime.invalidateStructureScan(StructureMatcher.InvalidationReason.VERSION);
             publishStructureWork(state -> state.withPendingInvalidation(true));
         }
         if (!structure.formed()) {
-            if (structure.configuredMachine() != null) requestImmediateStructureCheck();
+            if (structure.configuredMachine() != null || formationCandidates != null) requestImmediateStructureCheck();
             return;
         }
         if (structure.pattern() == null || structure.facing() == null) {
@@ -1434,21 +1438,13 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     private static void markStructureChunkDirty(LevelAccessor level, ChunkPos chunkPos, boolean unloading) {
         if (level == null || level.isClientSide()) return;
-        ACTIVE_STRUCTURE_SCANS.removeIf(controller -> controller.isRemoved() || controller.level == null);
         if (!(level instanceof ServerLevel serverLevel)) return;
         Map<ChunkPos, Set<MachineControllerBlockEntity>> byChunk = FORMED_CONTROLLER_INDEX.get(serverLevel);
         Set<MachineControllerBlockEntity> controllers = byChunk == null ? null : byChunk.get(chunkPos);
         if (controllers != null) {
             controllers.removeIf(controller -> controller.isRemoved() || controller.level != serverLevel);
             for (MachineControllerBlockEntity controller : controllers) {
-                if (!controller.currentStructureSnapshot().criticalChunks().contains(chunkPos)) continue;
-                if (unloading) controller.onStructureChunkUnloaded(serverLevel, chunkPos);
-                else controller.onStructureChunkChanged(serverLevel);
-            }
-        }
-        for (MachineControllerBlockEntity controller : ACTIVE_STRUCTURE_SCANS) {
-            if (controller.indexedFormedLevel != serverLevel && controller.level == level
-                    && controller.isChunkRelevantToActiveStructureScan(chunkPos)) {
+                if (controller.formationCandidates == null && !controller.currentStructureSnapshot().criticalChunks().contains(chunkPos)) continue;
                 if (unloading) controller.onStructureChunkUnloaded(serverLevel, chunkPos);
                 else controller.onStructureChunkChanged(serverLevel);
             }
@@ -1487,6 +1483,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
         if (chunks.isEmpty()) {
             chunks = Set.of(new ChunkPos(getBlockPos().getX() >> 4, getBlockPos().getZ() >> 4));
         }
+        indexControllerChunks(serverLevel, chunks);
+        indexedCandidatePatterns = patterns;
+        indexedCriticalChunks = structure.criticalChunks();
+    }
+
+    private void indexControllerChunks(ServerLevel serverLevel, Set<ChunkPos> chunks) {
         if (indexedFormedLevel != serverLevel || !indexedFormedChunks.equals(chunks)) {
             unregisterFormedController();
             Map<ChunkPos, Set<MachineControllerBlockEntity>> byChunk = FORMED_CONTROLLER_INDEX
@@ -1497,8 +1499,6 @@ public class MachineControllerBlockEntity extends BlockEntity {
             indexedFormedLevel = serverLevel;
             indexedFormedChunks = Set.copyOf(chunks);
         }
-        indexedCandidatePatterns = patterns;
-        indexedCriticalChunks = structure.criticalChunks();
     }
 
     private void unregisterFormedController() {
@@ -1554,19 +1554,6 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 chunks.add(new ChunkPos(chunkX, chunkZ));
             }
         }
-    }
-
-    private boolean isChunkRelevantToActiveStructureScan(ChunkPos chunkPos) {
-        StructureWorkSnapshot work = structureWorkSnapshot();
-        if (work.scan() == null) return false;
-        if (!(work.scan().pattern() instanceof BlockArray pattern)) return true;
-        BoundingBox box = boundingBox(pattern);
-        int minChunkX = (getBlockPos().getX() + box.minX()) >> 4;
-        int maxChunkX = (getBlockPos().getX() + box.maxX()) >> 4;
-        int minChunkZ = (getBlockPos().getZ() + box.minZ()) >> 4;
-        int maxChunkZ = (getBlockPos().getZ() + box.maxZ()) >> 4;
-        return chunkPos.x >= minChunkX && chunkPos.x <= maxChunkX
-                && chunkPos.z >= minChunkZ && chunkPos.z <= maxChunkZ;
     }
 
     public void setLastFailure(@Nullable ExecutionStatus failure) {
@@ -2150,6 +2137,11 @@ public class MachineControllerBlockEntity extends BlockEntity {
             clearStructureScan();
             publishStructureWork(state -> state.withPendingInvalidation(false));
         }
+        if (formationCandidates != null && !work.dirty()) {
+            startNextFormationCandidate();
+            return;
+        }
+        if (formationCandidates != null) clearStructureScan();
         if (work.checkReason() == StructureRuntime.CheckReason.SAFETY_CHECK && structure.formed()) {
             runtime.scheduleNextStructureCheck(nextStructureSafetyCheckTick(level.getGameTime()), false);
             runStructureSafetyCheck(structure);
@@ -2172,41 +2164,28 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return;
         }
         Machine matchedMachine = structure.machine();
-        if (matchedMachine != null && structure.pattern() != null && structure.facing() == facing) {
-            boolean areaLoaded = hasCompiledFacing(structure.compiledPattern(), facing)
-                    ? StructureMatcher.isAreaLoaded(structure.compiledPattern(), facing, level, getBlockPos())
-                    : isPatternAreaLoaded(structure.pattern());
-            if (!areaLoaded) {
+        if (structure.formed() && matchedMachine != null && structure.pattern() != null) {
+            if (structure.facing() == facing && !isPatternAreaLoaded(structure.pattern())) {
                 resetMachine(true, true, false);
                 return;
             }
-            for (CandidatePattern candidatePattern : candidatePatterns(matchedMachine, facing)) {
-                if (tryFormMachine(matchedMachine, facing, candidatePattern)) return;
-                if (structureWorkSnapshot().scan() != null) return;
-            }
-            if (structure.formed()) {
-                Machine retryMachine = matchedMachine != null ? matchedMachine : configuredMachine;
+            // Dirty formed bindings must be decided before this turn can debit or deliver.
+            if (!tryFormMachine(matchedMachine, facing)) {
                 resetMachine(true, true, false);
-                if (retryMachine != null) tryFormMachine(retryMachine, facing);
+                runtime.requestStructureCheck();
             }
             return;
         }
 
-        if (configuredMachine != null) {
-            if (tryFormMachine(configuredMachine, facing)) {
-                return;
-            }
-            if (structureWorkSnapshot().scan() != null) return;
-            ResourceLocation stateMachineId = machineIdFromState(getBlockState());
-            if (configuredMachine.registryName().equals(stateMachineId) || configuredMachine.controller().id().equals(stateMachineId)) {
-                resetMachine(structureForCheck().lastFormationFailure() == null);
-                return;
-            }
+        ResourceLocation blockId = machineIdFromState(getBlockState());
+        var catalog = MachineRegistry.effectiveSnapshot();
+        Stream<Machine> machines = Stream.ofNullable(configuredMachine);
+        if (configuredMachine == null || !(configuredMachine.registryName().equals(blockId) || configuredMachine.controller().id().equals(blockId))) {
+            machines = Stream.concat(machines, catalog.values().stream().filter(machine -> machine != configuredMachine));
         }
-        checkAllPatterns(facing);
-        if (structureWorkSnapshot().scan() != null) return;
-        StructureSnapshot finalStructure = structureForCheck();
-        if (!finalStructure.formed()) resetMachine(finalStructure.lastFormationFailure() == null);
+        formationCandidates = new FormationCandidates(catalog, machines.filter(machine -> allowsFacing(machine, facing))
+                .flatMap(machine -> candidatePatterns(machine, facing).stream().map(pattern -> new FormationCandidate(machine, pattern))).iterator());
+        startNextFormationCandidate();
     }
 
     private boolean shouldCheckStructure() {
@@ -2235,9 +2214,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         Machine machine = structure.machine() == null ? structure.configuredMachine() : structure.machine();
         if (machine == null) return;
         CompiledMachinePattern compiled = structure.compiledPattern();
-        CompiledMachinePattern.ScanPlan plan = hasCompiledFacing(compiled, structure.facing())
-                ? compiled.scanPlan(structure.facing(), structureSentinelCount())
-                : CompiledMachinePattern.ScanPlan.forPattern(structure.pattern(), structureSentinelCount());
+        var plan = CompiledMachinePattern.ScanPlan.forPattern(structure.pattern(), structureSentinelCount());
         Map<BlockPos, List<SingleBlockModifierReplacement>> replacements = replacementsFor(
                 machine, compiled, structure.facing(), structure.pattern(), structure.rollFacing());
         Optional<StructureMatcher.Mismatch> mismatch = StructureMatcher.firstSentinelMismatch(
@@ -2251,13 +2228,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
         CandidatePattern candidatePattern = new CandidatePattern(compiled, structure.pattern(), structure.rollFacing());
         int batches = structure.pattern().pattern().size() < 80 ? 1 : structureSafetyScanBatches();
         StructureMatcher.ScanOptions options = StructureMatcher.ScanOptions.of(batches, false, 0);
-        CompiledMachinePattern.ScanPlan scanPlan = hasCompiledFacing(compiled, structure.facing())
-                ? compiled.scanPlan(structure.facing(), 0) : null;
-        StructureMatcher.ScanState scan = StructureMatcher.beginScan(structure.version(), structure.facing(), structure.rollFacing(),
-                structure.matchedStage(), structure.pattern(), structure.pattern(), replacements,
-                compiled != null && compiled.stateSensitive(), options, null, scanPlan, runtime.structureChunkStateEpoch());
+        StructureMatcher.ScanState scan = StructureMatcher.beginScan(structure.version(), structure.facing(), scanRoll(structure.facing()),
+                structure.matchedStage(), structure.pattern(), structure.pattern(), replacements, compiled != null && compiled.stateSensitive(),
+                options, structureWorkSnapshot().previousMismatch(), null, runtime.structureChunkStateEpoch());
         runtime.startStructureScan(scan, machine, candidatePattern, level.getGameTime(), level.getGameTime());
-        ACTIVE_STRUCTURE_SCANS.add(this);
         advanceStructureScan();
     }
 
@@ -2269,6 +2243,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 != state.getValue(MachineControllerBlock.FACING) || previous.getValue(MachineControllerBlock.ROLL_FACING)
                 != state.getValue(MachineControllerBlock.ROLL_FACING))) {
             invalidateStructureScan(StructureMatcher.InvalidationReason.ORIENTATION);
+            pendingStructureChanges.add(worldPosition); // Rotation can also follow this turn's structure dispatch.
             runtime.requestStructureCheck();
         }
     }
@@ -2282,19 +2257,12 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
     }
 
-    private void checkAllPatterns(Direction facing) {
-        Machine configuredMachine = currentRuntimeSnapshot().structure().configuredMachine();
-        for (Machine candidate : MachineRegistry.effectiveSnapshot().values()) {
-            if (candidate == configuredMachine) continue;
-            if (tryFormMachine(candidate, facing)) {
-                return;
-            }
-        }
+    private static boolean allowsFacing(Machine machine, Direction facing) {
+        return facing.getAxis().isVertical() ? machine.controller().allowVerticalFacing() : !machine.controller().requireVerticalFacing();
     }
 
     private boolean tryFormMachine(Machine candidate, Direction facing) {
-        if (!facing.getAxis().isVertical() && candidate.controller().requireVerticalFacing()) return false;
-        if (facing.getAxis().isVertical() && !candidate.controller().allowVerticalFacing()) return false;
+        if (!allowsFacing(candidate, facing)) return false;
 
         for (CandidatePattern candidatePattern : candidatePatterns(candidate, facing)) {
             if (tryFormMachine(candidate, facing, candidatePattern)) return true;
@@ -2690,32 +2658,93 @@ public class MachineControllerBlockEntity extends BlockEntity {
         return patterns;
     }
 
-    private boolean tryFormMachine(Machine candidate, Direction facing, CandidatePattern candidatePattern) {
-        BlockArray rotatedPattern = candidatePattern.pattern();
-        if (!isPatternAreaLoaded(rotatedPattern)) return false;
-        CompiledMachinePattern stageCompiled = candidatePattern.compiled();
-        Machine validationMachine = stageCompiled == null ? candidate : stageCompiled.machine();
-        var replacements = replacementsFor(validationMachine, stageCompiled, facing, rotatedPattern, candidatePattern.rollFacing());
-        boolean stateSensitive = stageCompiled != null && stageCompiled.stateSensitive();
+    /** @author HowXu {@literal <dev@howxu.cn>} */
+    private record FormationCandidate(Machine machine, CandidatePattern pattern) {}
+
+    /** @author HowXu {@literal <dev@howxu.cn>} */
+    private record FormationCandidates(Map<ResourceLocation, Machine> catalog, Iterator<FormationCandidate> remaining) {
+        boolean current() { return catalog == MachineRegistry.effectiveSnapshot(); }
+    }
+
+    private Direction scanRoll(Direction facing) {
+        return BlockRotator.normalizedRoll(facing, getBlockState().getValue(MachineControllerBlock.ROLL_FACING));
+    }
+
+    private @Nullable StructureMatcher.ScanState formationScan(Machine machine, Direction facing, CandidatePattern candidate) {
+        var pattern = candidate.pattern();
+        if (!isPatternAreaLoaded(pattern)) return null;
         matcherInvocationCountForTesting++;
-        boolean compiledFacing = hasCompiledFacing(stageCompiled, facing);
-        BlockArray matchPattern = compiledFacing ? stageCompiled.rotatedPattern(facing) : rotatedPattern;
-        var matchReplacements = compiledFacing && replacements.isEmpty()
-                ? stageCompiled.modifierReplacements(facing, candidatePattern.rollFacing()) : replacements;
-        StructureMatcher.Mismatch firstMismatch = StructureMatcher.firstMismatch(matchPattern, level, getBlockPos(),
-                matchReplacements, stateSensitive).orElse(null);
-        if (matchPattern.isEmpty() || firstMismatch != null) {
-            // A rolled candidate may use a different diagnostic pattern than the compiled matcher.
-            if (matchPattern != rotatedPattern) {
-                firstMismatch = StructureMatcher.firstMismatch(rotatedPattern, level, getBlockPos(),
-                        replacements, stateSensitive).orElse(null);
+        var compiled = candidate.compiled();
+        var replacements = replacementsFor(compiled == null ? machine : compiled.machine(), compiled, facing, pattern, candidate.rollFacing());
+        boolean sensitive = compiled != null && compiled.stateSensitive();
+        if (pattern.isEmpty()) {
+            recordStructureMismatch(machine, facing, pattern, replacements, sensitive);
+            sendRequestedStructureDiagnostic(null);
+            return null;
+        }
+        int batches = pattern.pattern().size() < 80 ? 1 : structureScanBatches();
+        var options = StructureMatcher.ScanOptions.of(batches, structureSentinelEnabled(), structureSentinelCount());
+        var work = structureWorkSnapshot();
+        var previous = work.previousMismatchPattern() == pattern ? work.previousMismatch() : null;
+        var scan = StructureMatcher.beginScan(currentStructureVersion(), facing, scanRoll(facing), candidate.stageNumber(),
+                pattern, pattern, replacements, sensitive, options, previous, null, runtime.structureChunkStateEpoch());
+        scan.collectBlockCounts();
+        return scan;
+    }
+
+    private void startNextFormationCandidate() {
+        Direction facing = getBlockState().getValue(MachineControllerBlock.FACING);
+        if (!formationCandidates.current()) {
+            clearStructureScan();
+            runtime.requestStructureCheck();
+            return;
+        }
+        while (formationCandidates.remaining().hasNext()) {
+            var next = formationCandidates.remaining().next();
+            var scan = formationScan(next.machine(), facing, next.pattern());
+            if (scan == null) continue;
+            // A higher stage can be repaired while a lower stage or another roll is being sampled.
+            var patterns = candidatePatterns(next.machine(), facing);
+            if (indexedCandidatePatterns != patterns) {
+                indexControllerChunks(serverLevel(), indexChunks(currentStructureSnapshot(), patterns));
+                indexedCandidatePatterns = patterns;
             }
-            recordStructureMismatch(candidate, facing, rotatedPattern, replacements, stateSensitive, firstMismatch);
-            sendRequestedStructureDiagnostic(firstMismatch);
+            runtime.startStructureScan(scan, next.machine(), next.pattern(), level.getGameTime(), level.getGameTime());
+            advanceStructureScan();
+            return;
+        }
+        finishFailedFormation();
+    }
+
+    private void continueFormation() {
+        if (formationCandidates.remaining().hasNext()) {
+            runtime.scheduleStructureScanContinuation(level.getGameTime() + 1L, StructureRuntime.CheckReason.SCAN_CONTINUATION);
+        } else finishFailedFormation();
+    }
+
+    private void finishFailedFormation() {
+        var work = structureWorkSnapshot();
+        resetMachine(work.formationFailure() == null);
+        publishStructureWork(state -> state.withPreviousMismatch(work.previousMismatch(), work.previousMismatchPattern())
+                .withNextCheckTick(level.getGameTime() + structureCheckIntervalTicks()));
+    }
+
+    private boolean tryFormMachine(Machine machine, Direction facing, CandidatePattern candidate) {
+        var scan = formationScan(machine, facing, candidate);
+        if (scan == null) return false;
+        StructureMatcher.ScanResult result;
+        do result = scan.step(level, getBlockPos()); while (result.inProgress());
+        if (result.status() != StructureMatcher.ScanStatus.VALID) {
+            if (result.mismatchValue() != null) recordCandidateMismatch(machine, candidate, result.mismatchValue());
             return false;
         }
-        return validateAndFormMachine(candidate, facing, candidatePattern, validationMachine, rotatedPattern,
-                stageCompiled, replacements);
+        return validateAndFormMachine(machine, facing, candidate, scan.blockCounts());
+    }
+
+    private void recordCandidateMismatch(Machine machine, CandidatePattern candidate, StructureMatcher.Mismatch mismatch) {
+        publishStructureWork(state -> state.withPreviousMismatch(mismatch, candidate.pattern()));
+        recordStructureMismatch(machine, mismatch.frontFacing(), candidate.pattern(), Map.of(), false, mismatch);
+        sendRequestedStructureDiagnostic(mismatch);
     }
 
     private void advanceStructureScan() {
@@ -2734,8 +2763,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
         if (work.scan() == null) return;
         if (work.scan().pattern() instanceof BlockArray pattern && !isPatternAreaLoaded(pattern)) {
+            boolean forming = formationCandidates != null;
             clearStructureScan();
-            resetMachine(true, true, false);
+            if (forming) runtime.requestStructureCheck(); // Recheck saved-stage chunks before touching pending paid work.
+            else resetMachine(true, true, false);
             return;
         }
         StructureMatcher.ScanBatch batch = runtime.captureStructureScan(serverLevel(), getBlockPos());
@@ -2753,18 +2784,26 @@ public class MachineControllerBlockEntity extends BlockEntity {
         MachineAsyncCoordinator.TaskKey taskKey = new MachineAsyncCoordinator.TaskKey(getBlockPos(), level.getGameTime(),
                 STRUCTURE_SCAN_LANE, lifecycleEpoch);
         Object candidateIdentity = work.scanCandidate();
+        ServerLevel server = serverLevel();
         pendingStructureScanTask = taskKey;
-        MachineAsyncCoordinator.SubmissionResult submission = MachineAsyncCoordinator.get(serverLevel()).submitDetailed(taskKey,
+        MachineAsyncCoordinator.SubmissionResult submission = MachineAsyncCoordinator.get(server).submitDetailed(taskKey,
                 ignored -> AsyncContinuation.Yield.mainThread(new MainThreadStep.StructureScan(
                         batch.identity(), candidateIdentity, batch.match()), result -> context -> AsyncContinuation.Yield.complete()),
-                this::executeStructureScanStep,
-                new MachineAsyncCoordinator.TaskHooks(
+                (key, step) -> {
+                    try { return executeStructureScanStep(key, step); }
+                    catch (Throwable error) {
+                        StructureCheckSchedule.scanFailed(server, this, error);
+                        return MainThreadStep.Result.success();
+                    }
+                }, new MachineAsyncCoordinator.TaskHooks(
                         () -> Objects.equals(pendingStructureScanTask, taskKey),
                         (ignored, outcome) -> {
                             if (outcome instanceof MachineAsyncCoordinator.TaskOutcome.Succeeded
                                     || !Objects.equals(pendingStructureScanTask, taskKey)) return;
                             pendingStructureScanTask = null;
-                            runtime.requestStructureCheck();
+                            if (outcome instanceof MachineAsyncCoordinator.TaskOutcome.Failed(Throwable error)) {
+                                StructureCheckSchedule.scanFailed(server, this, error);
+                            } else runtime.requestStructureCheck();
                         }));
         if (submission != MachineAsyncCoordinator.SubmissionResult.ACCEPTED) {
             pendingStructureScanTask = null;
@@ -2816,7 +2855,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         boolean initialMatch = getBlockPos().equals(taskKey.controllerPos())
                 && !work.pendingInvalidation()
                 && matchesStructureScanIdentity(work.scan(), scan.identity());
-        if (!initialMatch) return false;
+        if (!initialMatch || formationCandidates != null && !formationCandidates.current()) return false;
         CandidatePattern candidate = work.scanCandidate() instanceof CandidatePattern value ? value : null;
         Direction facing = getBlockState().getValue(MachineControllerBlock.FACING);
         Direction rollFacing = BlockRotator.normalizedRoll(facing,
@@ -2862,18 +2901,14 @@ public class MachineControllerBlockEntity extends BlockEntity {
             runtime.requestStructureCheck();
             return;
         }
+        var remaining = formationCandidates;
         if (scanResult.status() == StructureMatcher.ScanStatus.MISMATCH) {
-            clearStructureScan();
-            publishStructureWork(state -> state.withPreviousMismatch(scanResult.mismatch().orElse(null), candidatePattern.pattern()));
-            var validationMachine = candidatePattern.compiled() == null ? candidate : candidatePattern.compiled().machine();
-            var replacements = replacementsFor(validationMachine, candidatePattern.compiled(),
-                    getBlockState().getValue(MachineControllerBlock.FACING), candidatePattern.pattern(), candidatePattern.rollFacing());
-            if (scanResult.mismatch().isPresent()) {
-                sendRequestedStructureDiagnostic(scanResult.mismatch().get());
+            runtime.clearStructureScan(); // No outstanding worker; keep candidate chunks indexed across fallback.
+            recordCandidateMismatch(candidate, candidatePattern, scanResult.mismatchValue());
+            if (remaining != null) {
+                if (formationCandidates == remaining) continueFormation();
+                return;
             }
-            recordStructureMismatch(candidate, getBlockState().getValue(MachineControllerBlock.FACING),
-                    candidatePattern.pattern(), replacements, candidatePattern.compiled() != null && candidatePattern.compiled().stateSensitive(),
-                    scanResult.mismatch().orElse(null));
             if (currentStructureSnapshot().formed()
                     && candidatePattern.stageNumber() == currentStructureSnapshot().matchedStage()) {
                 resetMachine(true, true, false);
@@ -2896,16 +2931,16 @@ public class MachineControllerBlockEntity extends BlockEntity {
             return;
         }
         publishStructureWork(state -> state.withPreviousMismatch(null, null).withPendingInvalidation(false));
-        clearStructureScan();
-        if (work.checkReason() == StructureRuntime.CheckReason.SAFETY_CHECK) {
+        if (remaining == null) {
+            clearStructureScan();
             publishStructureWork(state -> state.withNextCheckTick(nextStructureSafetyCheckTick(level.getGameTime())));
             return;
         }
+        var counts = runtime.scannedBlockCounts();
+        runtime.clearStructureScan();
         Direction facing = getBlockState().getValue(MachineControllerBlock.FACING);
-        CompiledMachinePattern compiled = candidatePattern.compiled();
-        Machine validationMachine = compiled == null ? candidate : compiled.machine();
-        var replacements = replacementsFor(validationMachine, compiled, facing, candidatePattern.pattern(), candidatePattern.rollFacing());
-        validateAndFormMachine(candidate, facing, candidatePattern, validationMachine, candidatePattern.pattern(), compiled, replacements);
+        if (validateAndFormMachine(candidate, facing, candidatePattern, counts)) formationCandidates = null;
+        else if (formationCandidates == remaining) continueFormation();
     }
 
     private ServerLevel serverLevel() {
@@ -2914,9 +2949,11 @@ public class MachineControllerBlockEntity extends BlockEntity {
     }
 
     private boolean validateAndFormMachine(Machine candidate, Direction facing, CandidatePattern candidatePattern,
-                                           Machine validationMachine, BlockArray rotatedPattern,
-                                           CompiledMachinePattern stageCompiled,
-                                           Map<BlockPos, List<SingleBlockModifierReplacement>> replacements) {
+                                           Map<Block, Long> blockCounts) {
+        var rotatedPattern = candidatePattern.pattern();
+        var stageCompiled = candidatePattern.compiled();
+        Machine validationMachine = stageCompiled == null ? candidate : stageCompiled.machine();
+        var replacements = replacementsFor(validationMachine, stageCompiled, facing, rotatedPattern, candidatePattern.rollFacing());
 
         var levels = resolveLevels(validationMachine, facing, candidatePattern.rollFacing());
         if (levels.mismatch() != null) {
@@ -2974,13 +3011,14 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
 
         publishStructureWork(state -> state.withFormationFailure(null).withMismatchDiagnostic(null));
-        onStructureFormed(candidate, rotatedPattern, stageCompiled, facing, candidatePattern.rollFacing(), replacements, levels.foundLevels());
+        onStructureFormed(candidate, rotatedPattern, stageCompiled, facing, candidatePattern.rollFacing(), replacements, levels.foundLevels(), blockCounts);
         return true;
     }
 
     private void clearStructureScan() {
         cancelPendingStructureScan();
-        ACTIVE_STRUCTURE_SCANS.remove(this);
+        if (formationCandidates != null) unregisterFormedController();
+        formationCandidates = null;
         runtime.clearStructureScan();
     }
 
@@ -3244,7 +3282,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     private void onStructureFormed(Machine matchedMachine, BlockArray rotatedPattern, CompiledMachinePattern compiledPattern,
                                    Direction facing, Direction rollFacing, Map<BlockPos, List<SingleBlockModifierReplacement>> replacements,
-        Map<ResourceLocation, MachineLevel> levels) {
+                                   Map<ResourceLocation, MachineLevel> levels, Map<Block, Long> blockCounts) {
         boolean topologyPreviouslyReady = runtimeTopologyReady;
         runtimeTopologyReady = false;
         runtime.beginUpdateBatch();
@@ -3259,7 +3297,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
                     && previousStructure.configuredMachine() != null
                     && previousStructure.configuredMachine().registryName().equals(matchedMachine.registryName());
             boolean structureChanged = runtime.publishFormationState(matchedMachine, rotatedPattern, compiledPattern,
-                    facing, rollFacing, compiledPattern == null ? 1 : compiledPattern.stageNumber());
+                    facing, rollFacing, compiledPattern == null ? 1 : compiledPattern.stageNumber(), blockCounts);
 
             if (level instanceof ServerLevel serverLevel) {
                 StatusBlockCoordinator.get(serverLevel).formed(worldPosition, rotatedPattern,
@@ -3947,7 +3985,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         StructureSnapshot structure = runtime.currentStructureSnapshot();
         StructureWorkSnapshot work = structureWorkSnapshot();
         invalidateStructureScan(StructureMatcher.InvalidationReason.VERSION);
-        ACTIVE_STRUCTURE_SCANS.remove(this);
+        formationCandidates = null;
         unregisterFormedController();
         Machine configuredMachine = structure.configuredMachine();
         PortRequirementSpec.Failure previousFormationFailure = structure.lastFormationFailure();
@@ -4366,7 +4404,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         stateReceivers.clear();
         clientStateBaseline = false;
         invalidateStructureScan(StructureMatcher.InvalidationReason.REMOVED);
-        ACTIVE_STRUCTURE_SCANS.remove(this);
+        formationCandidates = null;
         unregisterFormedController();
         if (level != null && !level.isClientSide()) cancelBuildTask();
         structureCheckIntervalOverrideForTesting = null;
@@ -4398,7 +4436,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
         if (level != null && level.isClientSide()) clientRemovedListener.accept(this);
         chunkUnloaded = true;
         pendingStructureChanges.clear();
-        if (structureWorkSnapshot().scan() != null) {
+        if (structureWorkSnapshot().scan() != null || formationCandidates != null) {
             invalidateStructureScan(StructureMatcher.InvalidationReason.UNLOADED);
             clearStructureScan();
         }

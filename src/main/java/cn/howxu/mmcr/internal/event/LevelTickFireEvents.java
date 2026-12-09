@@ -54,6 +54,7 @@ public final class LevelTickFireEvents {
             async.completeTick(() -> sharedIo.settle(level));
             sharedIo.settle(level);
             async.completeTick(() -> sharedIo.settle(level));
+            StructureCheckSchedule.rethrowScanFailure(level);
             sharedIo.settle(level);
         }));
         IOPortBlockEntity.flushStorageChanges(level);

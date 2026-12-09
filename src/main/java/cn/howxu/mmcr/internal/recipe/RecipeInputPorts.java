@@ -20,6 +20,7 @@ import cn.howxu.mmcr.api.recipe.InputScopeFamilies;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
+import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
 import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
@@ -63,6 +64,24 @@ public final class RecipeInputPorts {
     public void submitStart(MachineControllerBlockEntity controller, List<MachineRequirement> inputs,
                             List<Integer> indexes, PlanningContext context, PlanningResult quote, BooleanSupplier valid,
                             Consumer<PlanningResult> settle) {
+        submitInputs(controller, inputs, indexes, context, quote, valid, settle);
+    }
+
+    /** A handler without a fixed-debit fast path still waits for the same physical inputs. */
+    public boolean queueSharedTick(MachineControllerBlockEntity controller, MachineRequirement input, int index,
+                                   long batches, int duration, @Nullable InputScope scope, Object owner,
+                                   BooleanSupplier valid, Consumer<PlanningResult> settle) {
+        if (!(controller.getLevel() instanceof ServerLevel level)
+                || StructureClaimRegistry.get(level).sharedPortsOf(controller.getBlockPos()).isEmpty()
+                || input.batchAmount(duration) == 0) return false; // A read-only condition does not spend stock.
+        var context = new PlanningContext(batches, index, false, new PlanningReservations(), Map.of(),
+                controller.componentRuntime().inputRouting(), scope, new Sampling(), owner);
+        return submitInputs(controller, List.of(input), List.of(index), context, null, valid, settle);
+    }
+
+    private boolean submitInputs(MachineControllerBlockEntity controller, List<MachineRequirement> inputs,
+                                 List<Integer> indexes, PlanningContext context, @Nullable PlanningResult quote,
+                                 BooleanSupplier valid, Consumer<PlanningResult> settle) {
         ServerLevel level = controller.getLevel() instanceof ServerLevel server ? server : null;
         var claims = level == null ? null : StructureClaimRegistry.get(level);
         var shared = claims == null ? Set.<BlockPos>of() : claims.sharedPortsOf(controller.getBlockPos());
@@ -72,33 +91,39 @@ public final class RecipeInputPorts {
                 : topology.routing(routing).allowed(scope);
         BooleanSupplier current = () -> valid.getAsBoolean() && controller.componentRuntime().recipeInputPorts() == this
                 && (claims == null || !claims.isDiscarded()) && routing.equals(controller.componentRuntime().inputRouting());
-        var rejected = new PlanningResult(null, invalidStart());
-        if (!current.getAsBoolean()) { settle.accept(rejected); return; }
+        boolean start = quote != null;
+        var phase = start ? FailurePhase.RECIPE_START : FailurePhase.PER_TICK;
+        var reason = start ? BuiltinFailureReasons.RECIPE_START : BuiltinFailureReasons.PER_TICK;
+        var source = start ? reason.id() : inputs.getFirst().type().id();
+        var rejected = new PlanningResult(null, ExecutionStatus.blocked(source, source, FailureOccurrence.at(
+                BuiltinFailureReasons.VERSION_INVALIDATED, source, phase, null, start ? null : indexes.getFirst(), Map.of())));
+        if (!current.getAsBoolean()) { settle.accept(rejected); return true; }
         boolean[] contested = {false};
         if (!shared.isEmpty()) for (var input : inputs) {
             topology.visitMatching(input, allowed, i -> contested[0] |= shared.contains(positions.get(i)));
             if (contested[0]) break;
         }
         if (!contested[0]) {
+            if (!start) return false;
             settle.accept(current.getAsBoolean() ? quote : rejected);
-            return;
+            return true;
         }
-        SharedIoCoordinator.get(level).enqueueStartDebit(() -> {
+        SharedIoCoordinator.get(level).enqueueDebit(() -> {
             if (!current.getAsBoolean()) { settle.accept(rejected); return; }
             PlanningResult result;
             try {
-                result = planStart(inputs, indexes, context, allowed, claims.sharedPortsOf(controller.getBlockPos()));
+                result = planInputs(inputs, indexes, context, allowed, claims.sharedPortsOf(controller.getBlockPos()));
             } catch (RuntimeException exception) {
                 MMCR.LOG.warn("Queued recipe pricing failed at {}", controller.getBlockPos(), exception);
-                result = new PlanningResult(null, ExecutionStatus.blocked(BuiltinFailureReasons.RECIPE_START.id(),
-                        BuiltinFailureReasons.RECIPE_START.id(), FailureOccurrence.at(BuiltinFailureReasons.RECIPE_START,
-                                BuiltinFailureReasons.RECIPE_START.id(), FailurePhase.RECIPE_START, null, null, Map.of())));
+                result = new PlanningResult(null, ExecutionStatus.blocked(source, source, FailureOccurrence.at(
+                        reason, source, phase, null, start ? null : indexes.getFirst(), Map.of())));
             }
             settle.accept(current.getAsBoolean() ? result : rejected);
         });
+        return true;
     }
 
-    private PlanningResult planStart(List<MachineRequirement> inputs, List<Integer> indexes, PlanningContext context,
+    private PlanningResult planInputs(List<MachineRequirement> inputs, List<Integer> indexes, PlanningContext context,
                                      IntPredicate allowed, Set<BlockPos> shared) {
         try (var ignored = PlanningReadScope.open()) {
             return new RequirementPlanner().planBoundInputs(inputs, topology, context, indexes, requirement -> {
@@ -114,12 +139,6 @@ public final class RecipeInputPorts {
                 return List.copyOf(owned);
             });
         }
-    }
-
-    private static ExecutionStatus invalidStart() {
-        var id = BuiltinFailureReasons.RECIPE_START.id();
-        return ExecutionStatus.blocked(id, id, FailureOccurrence.at(BuiltinFailureReasons.VERSION_INVALIDATED,
-                id, FailurePhase.RECIPE_START, null, null, Map.of()));
     }
 
     /** Ordered occurrences only. Aliases keep their original capability and physical handler. */

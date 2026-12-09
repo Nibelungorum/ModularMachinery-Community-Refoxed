@@ -55,7 +55,6 @@ import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
@@ -136,7 +135,7 @@ public final class RunningRecipeGameTest {
         MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
         controller.setMachine(MachineRegistry.getMachine(id));
         controller.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(controller);
         helper.assertTrue(controller.structureSnapshot().formed(), "The registered script fixture binds its own storage and buses");
         afterLoad(helper, controller, () -> checkScriptFinish(helper, id, controller, input, output));
     }
@@ -558,10 +557,10 @@ public final class RunningRecipeGameTest {
         MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
         controller.setMachine(MachineRegistry.getMachine(machineId));
         controller.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(controller);
         helper.assertTrue(controller.currentStructureSnapshot().formed()
                         && controller.currentStructureSnapshot().structureAreaLoaded() && controller.resourceDomain() != null,
-                "Registered compressor forms and binds actual ports synchronously");
+                "Registered compressor forms and binds actual ports before admission");
         return controller;
     }
 
@@ -851,7 +850,7 @@ public final class RunningRecipeGameTest {
         controller.setMachine(new cn.howxu.mmcr.api.machine.DynamicMachine(MMCR.id("fluid_probability_fixture"), "fluid_probability_fixture",
                 new cn.howxu.mmcr.api.machine.BlockArray(pattern)));
         controller.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(controller);
         helper.assertTrue(controller.structureSnapshot().formed(), "Fluid probability controller binds its real hatches");
         return controller;
     }

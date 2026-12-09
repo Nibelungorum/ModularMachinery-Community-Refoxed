@@ -22,7 +22,6 @@ import cn.howxu.mmcr.internal.network.ui.PktControllerUiResponsePayload;
 import cn.howxu.mmcr.internal.network.ui.PktControllerUiCustomStatePayload;
 import cn.howxu.mmcr.internal.network.ui.PktControllerUiProgressPayload;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
-import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.internal.tile.DataStorageBlockEntity;
 import cn.howxu.mmcr.internal.menu.MachineControllerMenu;
 import cn.howxu.mmcr.internal.menu.FactoryControllerMenu;
@@ -248,6 +247,7 @@ public final class ControllerUiGameTest {
                     var other = (MachineControllerBlockEntity) level.getBlockEntity(otherPos);
                     other.setMachine(MachineRegistry.getMachine(MACHINE_ID));
                     other.tickStructure(level, otherPos);
+                    StructureGameTestFixture.awaitBatch(other);
                     Object otherWork = manualStructureCheckWork(other);
                     helper.assertTrue(!(boolean) snapshotField(otherWork, "dirty")
                                     && (long) snapshotField(otherWork, "nextCheckTick") > level.getGameTime(),
@@ -320,6 +320,7 @@ public final class ControllerUiGameTest {
                         owner.requestImmediateStructureCheck();
                         matches = owner.matcherInvocationCountForTesting();
                         owner.tickStructure(level, pos);
+                        StructureGameTestFixture.awaitBatch(owner);
                         failedWork = manualStructureCheckWork(owner);
                         long gameTime = level.getGameTime();
                         helper.assertTrue(owner.matcherInvocationCountForTesting() > matches
@@ -344,6 +345,7 @@ public final class ControllerUiGameTest {
                                             && level.dimension().equals(snapshotField(requestedWork, "diagnosticDimension")),
                                     "C binds failure feedback to the requesting player and dimension");
                             owner.tickStructure(level, pos);
+                            StructureGameTestFixture.awaitBatch(owner);
                             helper.assertTrue(owner.matcherInvocationCountForTesting() > matches
                                             && !owner.structureSnapshot().formed() && diagnostics[0] == 1
                                             && !owner.isStructureDiagnosticRequestedForTesting(),
@@ -360,6 +362,7 @@ public final class ControllerUiGameTest {
                                 "Restoring the missing component does not run normal matching before the failed-check interval");
                         helper.assertTrue(requestStructureCheck(player, request), "The reopened normal menu authorizes C recovery");
                         owner.tickStructure(level, pos);
+                        StructureGameTestFixture.awaitBatch(owner);
                         helper.assertTrue(level.getGameTime() == gameTime
                                         && owner.matcherInvocationCountForTesting() > matches && owner.structureSnapshot().formed(),
                                 "C triggers actual matching and reforms the repaired fixture at the same not-yet-due game time");
@@ -409,7 +412,7 @@ public final class ControllerUiGameTest {
             helper.getLevel().setBlockEntity(owner);
             owner.setMachine(MachineRegistry.getMachine(MACHINE_ID));
             owner.requestImmediateStructureCheck();
-            StructureCheckSchedule.dispatchDue(helper.getLevel());
+            StructureGameTestFixture.dispatch(owner);
             helper.assertTrue(owner.structureSnapshot().formed() && owner.runtimeSnapshot().factoryControllerPresent()
                             && owner.behaviorContext().dataStorage() != null,
                     "Counting owner uses the real formed storage/factory binding");
@@ -616,7 +619,7 @@ public final class ControllerUiGameTest {
                     helper.assertTrue(fixture.owner.behaviorContext().dataStorage() == null,
                             "Output callback really detaches the former storage binding: " + stage);
                     fixture.owner.requestImmediateStructureCheck();
-                    StructureCheckSchedule.dispatchDue(helper.getLevel());
+                    StructureGameTestFixture.dispatch(fixture.owner);
                     helper.assertTrue(fixture.owner.structureSnapshot().formed()
                                     && fixture.owner.behaviorContext().dataStorage() != null
                                     && fixture.owner.structureSnapshot().configuredMachine().registryName().equals(MACHINE_ID),
@@ -1074,7 +1077,7 @@ public final class ControllerUiGameTest {
                         && fixture.mode() == 2,
                 "Revision callback genuinely unbinds storage without mutating the former store");
         fixture.owner.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(fixture.owner);
         helper.assertTrue(fixture.owner.structureSnapshot().formed() && fixture.owner.behaviorContext().dataStorage() != null,
                 "Real structure check reacquires storage before the owner-removal case");
         var removing = fixture.open(63);
@@ -1115,7 +1118,7 @@ public final class ControllerUiGameTest {
             helper.assertTrue(!unformed.formed() && unformed.kind() == Kind.NORMAL && opening.kind() == Kind.NORMAL,
                     "A legitimate ordinary menu opens before factory formation");
             fixture.owner.requestImmediateStructureCheck();
-            StructureCheckSchedule.dispatchDue(helper.getLevel());
+            StructureGameTestFixture.dispatch(fixture.owner);
             unformedMenu.broadcastChanges();
             var formed = packets(player, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
             helper.assertTrue(player.containerMenu == unformedMenu && ui(player).uiServerSession().validate()
@@ -1351,8 +1354,8 @@ public final class ControllerUiGameTest {
         MachineControllerBlockEntity owner = helper.getBlockEntity(relative);
         owner.setMachine(MachineRegistry.getMachine(MMCR.id("test_cube")));
         owner.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
-        helper.assertTrue(owner.structureSnapshot().formed(), "Progress observation fixture forms synchronously");
+        StructureGameTestFixture.dispatch(owner);
+        helper.assertTrue(owner.structureSnapshot().formed(), "Progress observation fixture has received its formation result");
         var player = player(helper);
         BlockPos pos = owner.getBlockPos();
         player.setPos(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
@@ -1434,7 +1437,7 @@ public final class ControllerUiGameTest {
         MachineControllerBlockEntity owner = helper.getBlockEntity(relative);
         owner.setMachine(MachineRegistry.getMachine(MMCR.id("test_cube")));
         owner.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(owner);
         helper.assertTrue(owner.structureSnapshot().formed(), "Ownership fixture forms the real test cube");
         var player = player(helper);
         BlockPos pos = owner.getBlockPos();
@@ -1623,12 +1626,10 @@ public final class ControllerUiGameTest {
                         helper.getLevel(), owner.getBlockPos()),
                 "SCF descriptor matches storage west, controller center and factory east at SOUTH orientation");
         owner.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
-        owner.requestImmediateStructureCheck();
-        StructureCheckSchedule.dispatchDue(helper.getLevel());
+        StructureGameTestFixture.dispatch(owner);
         helper.assertTrue(owner.structureSnapshot().formed() && owner.behaviorContext().dataStorage() != null
                         && owner.runtimeSnapshot().factoryControllerPresent(),
-                "Correct descriptor forms and binds real storage and factory components synchronously");
+                "Correct descriptor forms and binds real storage and factory components");
         var fixture = new Fixture(helper, owner, storage);
         try {
             test.accept(fixture);

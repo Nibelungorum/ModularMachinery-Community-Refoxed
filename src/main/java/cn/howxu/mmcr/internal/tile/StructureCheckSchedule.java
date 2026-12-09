@@ -23,6 +23,7 @@ import java.util.WeakHashMap;
 public final class StructureCheckSchedule {
     private static final Map<ServerLevel, StructureCheckSchedule> LEVELS = new WeakHashMap<>();
     private boolean roundPending;
+    private @Nullable ReportedException pendingCrash;
     private long dispatchingTick = Long.MIN_VALUE;
     private final Map<BlockPos, Long> deadlines = new HashMap<>();
     private final TreeMap<Long, LinkedHashSet<BlockPos>> due = new TreeMap<>();
@@ -75,14 +76,42 @@ public final class StructureCheckSchedule {
         try {
             controller.tickStructure(level, pos);
         } catch (Throwable error) {
-            var report = CrashReport.forThrowable(error, "Ticking block entity");
-            controller.fillCrashReportCategory(report.addCategory("Block entity being ticked"));
-            if (!NeoForgeConfig.SERVER.removeErroringBlockEntities.get()) throw new ReportedException(report);
-            MMCR.LOG.error("{}", report.getFriendlyReport(ReportType.CRASH));
-            if (chunk.getBlockEntity(pos) == controller) {
-                controller.setRemoved();
-                chunk.removeBlockEntity(pos);
-            }
+            var crash = handleFault(chunk, controller, error);
+            if (crash != null) throw crash;
+        }
+    }
+
+    static void scanFailed(ServerLevel level, MachineControllerBlockEntity owner, Throwable error) {
+        BlockPos pos = owner.getBlockPos();
+        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null || chunk.getBlockEntity(pos) != owner || owner.isRemoved()) return;
+        var crash = handleFault(chunk, owner, error);
+        if (crash != null) {
+            // The worker coordinator isolates callback exceptions. Raise the fatal report at the Level fence instead.
+            var schedule = LEVELS.computeIfAbsent(level, ignored -> new StructureCheckSchedule());
+            if (schedule.pendingCrash == null) schedule.pendingCrash = crash;
+        }
+    }
+
+    private static @Nullable ReportedException handleFault(LevelChunk chunk, MachineControllerBlockEntity owner, Throwable error) {
+        var report = CrashReport.forThrowable(error, "Ticking block entity");
+        owner.fillCrashReportCategory(report.addCategory("Block entity being ticked"));
+        if (!NeoForgeConfig.SERVER.removeErroringBlockEntities.get()) return new ReportedException(report);
+        MMCR.LOG.error("{}", report.getFriendlyReport(ReportType.CRASH));
+        BlockPos pos = owner.getBlockPos();
+        if (chunk.getBlockEntity(pos) == owner) {
+            owner.setRemoved();
+            chunk.removeBlockEntity(pos);
+        }
+        return null;
+    }
+
+    public static void rethrowScanFailure(ServerLevel level) {
+        var schedule = LEVELS.get(level);
+        if (schedule != null && schedule.pendingCrash != null) {
+            var crash = schedule.pendingCrash;
+            schedule.pendingCrash = null;
+            throw crash;
         }
     }
 

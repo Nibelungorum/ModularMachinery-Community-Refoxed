@@ -323,29 +323,45 @@ public final class CraftingRuntime {
                 });
                 return;
             }
+            if (requirement.io().isInput()) {
+                int next = index;
+                if (components.recipeInputPorts().queueSharedTick(controller, requirement, original, parallelism(),
+                        totalTick(), activeInputScope, laneReservations, () -> attemptCurrent(attempt), result -> {
+                            try {
+                                if (commitTickRequirement(attempt, admission, result)) {
+                                    payTickRequirements(preparation, next, completed);
+                                    return;
+                                }
+                            } catch (RuntimeException ex) { paymentException(attempt, ex); }
+                            finishAttempt(attempt, completed);
+                        })) return;
+            }
             var policies = isPerTickOutput(requirement) && recipe().allowPartialOutputs()
                     ? Map.of(original, OutputPolicy.ALLOW_PARTIAL) : Map.<Integer, OutputPolicy>of();
             var result = context(preparation.runtime()).planFixedRequirements(List.of(requirement), parallelism(), policies, List.of(original));
-            if (!attemptCurrent(attempt)) { finishAttempt(attempt, completed); return; }
-            if (!result.successful() || !result.plan().commitRuntime(ledger::beginNativeExecution, () -> attemptCurrent(attempt))) {
-                var rejected = result.successful() ? result.plan().failure() : result.failure();
-                if (ledger.state().phase() == RecipeCommitLedger.Phase.UNCERTAIN && (!result.successful()
-                        || !settleStressOnlyFailure(result.plan(), effectiveRequirements, ledger, admission, laneReservations))) {
-                    ledger.pauseAfterCommitFailure();
-                }
-                if (attemptIdentityCurrent(attempt)) waiting(rejected, !errorPaused());
-                finishAttempt(attempt, completed);
-                return;
-            }
-            // A native extension may have spent a non-refundable input. Keep that prefix in flight
-            // until the complete business tick is paid; only owner-scoped holds are reversible.
-            if (!hasOrdinaryNativeEffects(result.plan(), laneReservations)) ledger.completePrefetchDebit(admission);
+            if (!commitTickRequirement(attempt, admission, result)) { finishAttempt(attempt, completed); return; }
         }
         if (attemptCurrent(attempt) && commitAfterPaymentOutputs()) {
             ledger.markResourcePaid(activeRecipe.getTick(), activeRecipe.needsFinishCommit());
             completePaidTick(preparation, activeRecipe, ledger, attempt);
         }
         finishAttempt(attempt, completed);
+    }
+
+    private boolean commitTickRequirement(TickAttempt attempt, RecipeCommitLedger.State admission, PlanningResult result) {
+        if (!attemptCurrent(attempt)) return false;
+        if (!result.successful() || !result.plan().commitRuntime(ledger::beginNativeExecution, () -> attemptCurrent(attempt))) {
+            var rejected = result.successful() ? result.plan().failure() : result.failure();
+            if (ledger.state().phase() == RecipeCommitLedger.Phase.UNCERTAIN && (!result.successful()
+                    || !settleStressOnlyFailure(result.plan(), effectiveRequirements, ledger, admission, laneReservations))) {
+                ledger.pauseAfterCommitFailure();
+            }
+            if (attemptIdentityCurrent(attempt)) waiting(rejected, !errorPaused());
+            return false;
+        }
+        // Native extension writes may be irreversible; only owner-scoped holds can be released.
+        if (!hasOrdinaryNativeEffects(result.plan(), laneReservations)) ledger.completePrefetchDebit(admission);
+        return true;
     }
 
     private void finishAttempt(TickAttempt attempt, Runnable completed) {
@@ -474,7 +490,7 @@ public final class CraftingRuntime {
         return preparePatternStart(recipe, requestedParallelism, requestCapabilities, null);
     }
 
-    /** Probe live, source-scoped inputs and output space without invoking hooks, reserving a lane or paying. */
+    /** Probe live, source-scoped inputs without invoking hooks, reserving a lane or paying. */
     public long probeHostedPattern(EffectiveRecipe recipe, List<MachineCapability> inputs, BlockPos source) {
         return probeHostedPattern(recipe, inputs, source, false);
     }
@@ -489,10 +505,7 @@ public final class CraftingRuntime {
         var context = new CraftingContext(components.capabilitySnapshot(), contextModifiers(runtime))
                 .withReservationOwner(laneReservations).forPatternStart(inputs, source);
         var facets = prefetchFacets(inputs);
-        var requirements = facets.isEmpty() ? recipe.requirements() : recipe.requirements().stream()
-                .filter(req -> !RecipeEnergyRate.isInput(req)).toList();
-        var planned = context.planStartRequirements(requirements,
-                recipe.parallelismLimit(), false);
+        var planned = planStartInputs(context, recipe.requirements(), facets, recipe.parallelismLimit());
         if (!planned.successful() || planned.plan() == null) return 0;
         long limit = planned.plan().parallelism();
         if (facets.isEmpty() || prefetchedEnergyFits(recipe, limit, facets, preview)) return limit;
@@ -514,13 +527,7 @@ public final class CraftingRuntime {
     public @Nullable PreparedStart prepareHostedPatternStart(MachineRecipe recipe, long parallelism,
                                                              List<MachineCapability> inputs, BlockPos source) {
         PreparedStart prepared = preparePatternStart(recipe, parallelism, inputs, source);
-        if (prepared != null) {
-            if (!exactPatternOutputsFit(prepared, prepared.plan().parallelism())) {
-                releasePatternStart(prepared);
-                return null;
-            }
-            pendingExactPatternStart = true;
-        }
+        if (prepared != null) pendingExactPatternStart = true;
         return prepared;
     }
 
@@ -533,26 +540,12 @@ public final class CraftingRuntime {
         if (prepared.plan().parallelism() != recipeParallelism
                 || !strictPatternAmounts(prepared.effective(), recipeParallelism)
                 || !samePromisedOutputs(prepared.recipe().outputs(), prepared.effective().outputs(), recipeParallelism)
-                || !exactPatternOutputsFit(prepared, recipeParallelism)
                 || pendingPatternStart != prepared || !preparedStartCurrent(prepared)) {
             releasePatternStart(prepared);
             return null;
         }
         pendingExactPatternStart = true;
         return prepared;
-    }
-
-    private boolean exactPatternOutputsFit(PreparedStart prepared, long parallelism) {
-        try {
-            PlanningResult output = new CraftingContext(components.capabilitySnapshot(), contextModifiers(prepared.runtime()))
-                    .withReservationOwner(laneReservations)
-                    .planOutputs(prepared.recipe().source(), prepared.effective().outputs().stream()
-                            .map(value -> value.withChance(1F)).toList(), parallelism);
-            return output.successful() && output.plan() != null && output.plan().parallelism() == parallelism
-                    && output.plan().outputSimulations().stream().allMatch(result -> result.accepted() == result.requested());
-        } catch (RuntimeException exception) {
-            return false;
-        }
     }
 
     public boolean requiresPatternRequest() { return requiresPatternRequest; }
@@ -856,14 +849,7 @@ public final class CraftingRuntime {
 
     boolean commitPatternPlan(PreparedStart prepared, BooleanSupplier admissionCurrent) {
         if (!patternStartReserved || active() || prepared == null || prepared != pendingPatternStart) return false;
-        if (!preparedStartCurrent(prepared) || pendingExactPatternStart
-                && !exactPatternOutputsFit(prepared, prepared.plan().parallelism())) {
-            discardPatternStart(prepared);
-            return false;
-        }
-        // Simulation can invoke native handlers: recheck identity and lane/core admission afterwards.
-        if (!patternStartReserved || active() || pendingPatternStart != prepared || !preparedStartCurrent(prepared)
-                || !admissionCurrent.getAsBoolean()) {
+        if (!preparedStartCurrent(prepared) || !admissionCurrent.getAsBoolean()) {
             discardPatternStart(prepared);
             return false;
         }
