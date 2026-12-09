@@ -1,5 +1,16 @@
 package cn.howxu.mmcr.internal.tile;
 
+import cn.howxu.mmcr.api.machine.DynamicMachine;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
+import cn.howxu.mmcr.test.RecipeTestMachine;
+import cn.howxu.mmcr.test.ServerThreadTestScope;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.Item;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import java.util.ArrayList;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.MMCR;
@@ -10,13 +21,11 @@ import cn.howxu.mmcr.api.recipe.MachineOutputAmount;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.OutputType;
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.internal.network.PktMachineStatePayload;
 import cn.howxu.mmcr.internal.runtime.ControllerRecipePresentation;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
 import cn.howxu.mmcr.internal.runtime.FactoryRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.internal.runtime.FactorySnapshot;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedHeatOutput;
@@ -47,8 +56,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class MachineControllerRecipeOutputsTest {
 
-    @BeforeAll
-    static void bootstrap() throws Exception { TestBootstrap.bootstrap(); }
+    @BeforeAll static void bootstrap() throws Exception {
+        TestBootstrap.bootstrapCapabilities();
+        ConfigTestSupport.ensureServerConfigLoaded();
+    }
 
     @Test
     void emptyControllerReturnsEmptyOutputs() {
@@ -58,10 +69,9 @@ class MachineControllerRecipeOutputsTest {
 
     @Test
     void factoryAggregationMergesIdenticalItems() {
-        MachineControllerBlockEntity controller = TestBootstrap.newController();
-        TestBootstrap.bindFactoryWithOutputs(controller, List.of(
-                new MachineOutput.ItemOutput(new ItemStack(Items.STONE, 4), 1F),
-                new MachineOutput.ItemOutput(new ItemStack(Items.STONE, 6), 1F)));
+        var controller = form(true);
+        startOutputs(controller, "_stone", 1, new MachineOutput.ItemOutput(new ItemStack(Items.STONE, 4), 1F),
+                new MachineOutput.ItemOutput(new ItemStack(Items.STONE, 6), 1F));
         List<MachineOutputAmount> merged = controller.recipeOutputs();
         assertThat(merged).hasSize(1);
         assertThat(merged.get(0).amount()).isEqualTo(10L);
@@ -86,31 +96,31 @@ class MachineControllerRecipeOutputsTest {
     void factoryAggregationReusesOneOwnedCopyPerInput() {
         try (var scope = OutputRegistry.openTestScope()) {
             OutputRegistry.register(CountingOutput.TYPE);
-            MachineControllerBlockEntity controller = TestBootstrap.newController();
-            TestBootstrap.bindFactoryWithOutputs(controller, List.of(
-                    new CountingOutput(4L, 0.8F), new CountingOutput(6L, 0.5F)), 2L);
-            TestBootstrap.bindFactoryWithOutputs(controller, List.of(new CountingOutput(3L, 0.7F)), 3L);
+            var controller = form(true);
+            startOutputs(controller, "_two", 2, new CountingOutput(4L, 0.8F), new CountingOutput(6L, 0.5F));
+            startOutputs(controller, "_three", 3, new CountingOutput(3L, 0.7F));
             CountingOutput.COPIES.set(0);
 
             List<MachineOutputAmount> merged = controller.recipeOutputs();
 
-            // Three amount owners, three consumer reads, one materialized owner. No key/chance rereads.
-            assertThat(CountingOutput.COPIES).hasValue(7);
+            int copiesDuringAggregation = CountingOutput.COPIES.get();
             assertThat(merged).singleElement().satisfies(output -> {
                 assertThat(output.amount()).isEqualTo(29L);
                 CountingOutput owned = (CountingOutput) output.output();
                 assertThat(owned.amount()).isEqualTo(4L);
                 assertThat(owned.chance()).isEqualTo(0.5F);
             });
+            // Three amount owners, three consumer reads, one materialized owner. No key/chance rereads.
+            assertThat(copiesDuringAggregation).isEqualTo(7);
         }
     }
 
     @Test
     void factoryAggregationRetainsChanceAndOwnedItemStacks() {
-        MachineControllerBlockEntity controller = TestBootstrap.newController();
+        var controller = form(true);
         MachineOutput.ItemOutput first = new MachineOutput.ItemOutput(new ItemStack(Items.STONE, 4), 0.8F);
         MachineOutput.ItemOutput second = new MachineOutput.ItemOutput(new ItemStack(Items.STONE, 6), 0.5F);
-        TestBootstrap.bindFactoryWithOutputs(controller, List.of(first, second));
+        startOutputs(controller, "_chance", 1, first, second);
         MachineOutputAmount merged = controller.recipeOutputs().getFirst();
         MachineOutput.ItemOutput owned = (MachineOutput.ItemOutput) merged.output();
         assertThat(merged.amount()).isEqualTo(10L);
@@ -144,10 +154,10 @@ class MachineControllerRecipeOutputsTest {
 
     @Test
     void factoryThreadsAggregateLongOutputAmounts() {
-        MachineControllerBlockEntity controller = TestBootstrap.newController();
-        MachineOutput output = new MachineOutput.ItemOutput(new ItemStack(Items.STONE, Integer.MAX_VALUE), 1F);
-        TestBootstrap.bindFactoryWithOutputs(controller, List.of(output), 2L);
-        TestBootstrap.bindFactoryWithOutputs(controller, List.of(output), 2L);
+        var controller = form(true);
+        var output = new MachineOutput.ItemOutput(new ItemStack(Items.STONE, Integer.MAX_VALUE), 1F);
+        startOutputs(controller, "_first", 2, output);
+        startOutputs(controller, "_second", 2, output);
 
         assertThat(controller.recipeOutputs()).singleElement()
                 .satisfies(value -> assertThat(value.amount()).isEqualTo((long) Integer.MAX_VALUE * 4L));
@@ -170,8 +180,7 @@ class MachineControllerRecipeOutputsTest {
         TestBootstrap.configureCraftingWithPresentation(runtime,
                 List.of(new MachineOutput.ItemOutput(new ItemStack(Items.DIAMOND, 3), 1F),
                         new LoadedHeatOutput(2.5D)),
-                List.of(new EnergyRequirement(RecipeModifier.IOType.INPUT, 100L),
-                        new EnergyRequirement(RecipeModifier.IOType.OUTPUT, 50L)), 4L);
+                List.of(new EnergyRequirement(IOType.INPUT, 100L), new EnergyRequirement(IOType.OUTPUT, 50L)), 4L);
 
         ControllerRecipePresentation presentation = runtime.recipePresentation();
 
@@ -341,17 +350,12 @@ class MachineControllerRecipeOutputsTest {
 
     @Test
     void controllerSnapshotsReusePresentationWhileProgressChanges() {
-        MachineControllerRuntime controllerRuntime = new MachineControllerRuntime(TestBootstrap.newController());
-        CraftingRuntime runtime = controllerRuntime.craftingRuntime();
-        MachineRecipe recipe = MachineRecipe.fromCanonical(MMCR.id("presentation_snapshot"), MMCR.id("test_cube"),
-                20, List.of(), List.of(new MachineOutput.ItemOutput(new ItemStack(Items.DIAMOND, 3), 1F)),
-                List.of(), 0, 1, false, false, false, Set.of());
-        assertThat(runtime.start(recipe, 1L).isCrafting()).isTrue();
-        controllerRuntime.publishCraftingState(recipe.id(), runtime.snapshot().status(), null, 0, 20, 1L, 1L);
-        var first = controllerRuntime.currentSnapshot();
-        runtime.activeRecipe().setTick(1);
-        controllerRuntime.publishCraftingState(recipe.id(), runtime.snapshot().status(), null, 1, 20, 1L, 1L);
-        var next = controllerRuntime.currentSnapshot();
+        var controller = form(false);
+        startOutput(controller, Items.DIAMOND, 3);
+        var runtime = RuntimeTestFixtures.craftingRuntime(controller);
+        var first = controller.currentRuntimeSnapshot();
+        RuntimeTestFixtures.runLevelTick(level);
+        var next = controller.currentRuntimeSnapshot();
 
         assertThat(next).isNotSameAs(first);
         assertThat(next.recipePresentation()).isSameAs(first.recipePresentation()).isSameAs(runtime.recipePresentation());
@@ -360,13 +364,10 @@ class MachineControllerRecipeOutputsTest {
 
     @Test
     void controllerSnapshotsPublishExecutionChangesWithoutProgressChanges() {
-        MachineControllerRuntime controllerRuntime = new MachineControllerRuntime(TestBootstrap.newController());
-        CraftingRuntime runtime = controllerRuntime.craftingRuntime();
-        MachineRecipe recipe = MachineRecipe.fromCanonical(MMCR.id("presentation_execution_snapshot"), MMCR.id("test_cube"),
-                20, List.of(), List.of(new MachineOutput.ItemOutput(new ItemStack(Items.DIAMOND, 3), 1F)),
-                List.of(), 0, 1, false, false, false, Set.of());
-        assertThat(runtime.start(recipe, 1L).isCrafting()).isTrue();
-        controllerRuntime.publishCraftingState(recipe.id(), runtime.snapshot().status(), null, 0, 20, 1L, 1L);
+        var controller = form(false);
+        startOutput(controller, Items.DIAMOND, 3);
+        var controllerRuntime = RuntimeTestFixtures.controllerRuntime(controller);
+        var runtime = controllerRuntime.craftingRuntime();
         ActiveMachineRecipe active = runtime.activeRecipe();
         var first = controllerRuntime.snapshot();
         var firstPayload = PktMachineStatePayload.from(BlockPos.ZERO, first);
@@ -374,7 +375,6 @@ class MachineControllerRecipeOutputsTest {
 
         active.setEffectiveExecutionSnapshot(new RecipeStartContext.ExecutionSnapshot(20, List.of(),
                 List.of(new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_INGOT, 5), 1F))));
-        controllerRuntime.publishCraftingState(recipe.id(), runtime.snapshot().status(), null, 0, 20, 1L, 1L);
         var outputs = controllerRuntime.snapshot();
         var outputsPayload = PktMachineStatePayload.from(BlockPos.ZERO, outputs);
 
@@ -391,7 +391,6 @@ class MachineControllerRecipeOutputsTest {
         active.setEffectiveExecutionSnapshot(new RecipeStartContext.ExecutionSnapshot(20,
                 List.of(new EnergyRequirement(IOType.INPUT, 7L), new EnergyRequirement(IOType.OUTPUT, 11L)),
                 active.effectiveOutputs()));
-        controllerRuntime.publishCraftingState(recipe.id(), runtime.snapshot().status(), null, 0, 20, 1L, 1L);
         var requirements = controllerRuntime.snapshot();
         var requirementsPayload = PktMachineStatePayload.from(BlockPos.ZERO, requirements);
 
@@ -432,28 +431,16 @@ class MachineControllerRecipeOutputsTest {
     }
 
     @Test
-    void factoryThreadSnapshotRefreshesForSameIdRecipeReplacementWithoutScalarChanges() throws Exception {
-        TestBootstrap.bootstrapCapabilities();
-        MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"),
-                RuntimeTestFixtures.itemOutput(new BlockPos(1, 0, 0)));
-        FactoryRuntime factory = new FactoryRuntime();
-        factory.ensureBaseLane(controller);
-        MachineRecipe recipe = MachineRecipe.fromCanonical(MMCR.id("factory_same_id_presentation"), MMCR.id("test_cube"),
-                20, List.of(), List.of(new MachineOutput.ItemOutput(new ItemStack(Items.DIAMOND, 3), 1F)),
-                List.of(), 0, 1, false, false, false, Set.of());
-        try (var mode = ConfigTestSupport.openMachineWorkMode(MachineWorkMode.SYNC)) {
-            factory.tick(List.of(recipe), 1, 0L);
-        }
-        assertThat(factory.activeRuntimes()).as("Factory lane search result: %s", factory.threadSnapshots()).hasSize(1);
-        CraftingRuntime lane = factory.activeRuntimes().getFirst();
-        FactorySnapshot before = factory.snapshot();
-        MachineRecipe replacement = MachineRecipe.fromCanonical(recipe.id(), recipe.recipePoolId(),
-                20, List.of(), List.of(new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_INGOT, 5), 1F)),
-                List.of(), 0, 1, false, false, false, Set.of());
-
-        lane.invalidate();
-        assertThat(lane.start(replacement, 1L).isCrafting()).isTrue();
-        factory.markLaneRuntimeChanged(lane);
+    void factoryThreadSnapshotRefreshesForSameIdRecipeReplacementWithoutScalarChanges() {
+        var controller = form(true);
+        var factory = RuntimeTestFixtures.controllerRuntime(controller).factoryRuntime();
+        var recipe = startOutput(controller, Items.DIAMOND, 3);
+        var lane = factory.activeRuntimes().getFirst();
+        var before = factory.snapshot();
+        for (int i = 0; i <= 20; i++) RuntimeTestFixtures.runLevelTick(level);
+        assertThat(factory.activeRuntimes()).isEmpty();
+        var replacement = startOutput(controller, Items.GOLD_INGOT, 5);
+        assertThat(factory.activeRuntimes()).containsExactly(lane);
         FactorySnapshot after = factory.snapshot();
 
         assertThat(lane.recipe()).isSameAs(replacement).isNotSameAs(recipe);
@@ -476,21 +463,19 @@ class MachineControllerRecipeOutputsTest {
 
     @Test
     void factoryThreadPresentationContainsOnlyItsOwnOutputs() {
-        ControllerRecipePresentation first = new ControllerRecipePresentation(List.of(
-                new MachineOutputAmount(new MachineOutput.ItemOutput(new ItemStack(Items.IRON_INGOT, 1), 1F), 3L)),
-                0L, 0L, 0D);
-        ControllerRecipePresentation second = new ControllerRecipePresentation(List.of(
-                new MachineOutputAmount(new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_INGOT, 1), 1F), 5L)),
-                0L, 0L, 0D);
-
-        FactoryRuntime.ThreadSnapshot firstThread = new FactoryRuntime.ThreadSnapshot(0, "factory-0", true, false,
-                true, "mmcr:first", 1, 20, 3L, null, first);
-        FactoryRuntime.ThreadSnapshot secondThread = new FactoryRuntime.ThreadSnapshot(1, "factory-1", false, false,
-                true, "mmcr:second", 1, 20, 5L, null, second);
-
-        assertThat(firstThread.presentation().outputs()).containsExactly(first.outputs().getFirst());
-        assertThat(firstThread.presentation().outputs()).doesNotContainAnyElementsOf(second.outputs());
-        assertThat(secondThread.presentation().outputs()).containsExactly(second.outputs().getFirst());
+        var controller = form(true);
+        var first = startOutputs(controller, "_iron", 3, new MachineOutput.ItemOutput(new ItemStack(Items.IRON_INGOT), 1F));
+        var second = startOutputs(controller, "_gold", 1, new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_INGOT, 5), 1F));
+        var threads = controller.factoryThreadSnapshots();
+        assertThat(threads).extracting(FactoryRuntime.ThreadSnapshot::recipeId).containsExactly(first.id().toString(), second.id().toString());
+        assertThat(threads.getFirst().presentation().outputs()).singleElement().satisfies(row -> {
+            assertThat(((MachineOutput.ItemOutput) row.output()).stack().getItem()).isEqualTo(Items.IRON_INGOT);
+            assertThat(row.amount()).isEqualTo(3);
+        });
+        assertThat(threads.getLast().presentation().outputs()).singleElement().satisfies(row -> {
+            assertThat(((MachineOutput.ItemOutput) row.output()).stack().getItem()).isEqualTo(Items.GOLD_INGOT);
+            assertThat(row.amount()).isEqualTo(5);
+        });
     }
     /** @author howxu <dev@howxu.cn> */
     private record CountingOutput(long amount, float chance) implements MachineOutput {
@@ -508,11 +493,53 @@ class MachineControllerRecipeOutputsTest {
                     return new CountingOutput(output.amount(), output.chance());
                 }, OutputType.Presentation.defaults(ID), ID.toString(),
                 (output, tags) -> new EnergyRequirement(IOType.OUTPUT, output.amount(), tags),
-                requirement -> false);
+                requirement -> requirement instanceof EnergyRequirement energy && energy.io() == IOType.OUTPUT);
 
         @Override
         public OutputType<CountingOutput> outputType() {
             return TYPE;
         }
+    }
+
+    private ServerLevel level;
+
+    private ItemInputBusBlockEntity input;
+
+    private ServerThreadTestScope thread;
+
+    @BeforeEach void setup() throws Exception { thread = ServerThreadTestScope.open(); }
+
+    @AfterEach void cleanup() throws Exception {
+        try { if (level != null) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level)); }
+        finally { thread.close(); }
+    }
+
+    private MachineControllerBlockEntity form(boolean factory) {
+        var pool = MMCR.id("output_presentation_" + (factory ? "factory" : "ordinary"));
+        input = RuntimeTestFixtures.itemInput(BlockPos.ZERO.west());
+        var output = RuntimeTestFixtures.itemOutput(BlockPos.ZERO.east());
+        var controller = factory ? RuntimeTestFixtures.formedFactory(pool, 2, 3, input, output) : RuntimeTestFixtures.formedController(
+                new DynamicMachine(pool, pool.getPath(), RuntimeTestFixtures.portPattern(input, output)), input, output);
+        level = (ServerLevel) controller.getLevel();
+        return controller;
+    }
+
+    private MachineRecipe startOutput(MachineControllerBlockEntity controller, Item item, int count) {
+        return startOutputs(controller, "_recipe", 1, new MachineOutput.ItemOutput(new ItemStack(item, count), 1F));
+    }
+
+    private MachineRecipe startOutputs(MachineControllerBlockEntity controller, String suffix, int batches, MachineOutput... outputs) {
+        var pool = controller.currentRecipePoolId();
+        RuntimeTestFixtures.setItem(input.itemStorage(), 0, new ItemStack(Items.IRON_INGOT), batches);
+        var requirements = new ArrayList<MachineRequirement>();
+        requirements.add(RecipeTestMachine.item(Items.IRON_INGOT));
+        for (var output : outputs) requirements.add(OutputRegistry.toRequirement(output, List.of()));
+        var recipe = MachineRecipe.fromCanonical(pool.withSuffix(suffix), pool, 20, requirements, List.of(outputs),
+                List.of(), 0, 1, false, batches > 1, false, Set.of());
+        var receipts = new ArrayList<Boolean>();
+        controller.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(controller, recipe), receipts::add);
+        assertThat(receipts).containsExactly(true);
+        assertThat(input.itemStorage().amount(0)).isZero();
+        return recipe;
     }
 }

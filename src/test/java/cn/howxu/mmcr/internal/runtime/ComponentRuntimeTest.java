@@ -75,6 +75,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -1386,6 +1388,37 @@ class ComponentRuntimeTest {
         assertThat(items.resourceReads).isZero();
         assertThat(items.amountReads).isZero();
         assertThat(items.capacityReads).isZero();
+    }
+
+    @Test
+    void addon_storage_views_publish_without_reading_contents_during_binding() {
+        var amount = new AtomicLong(9);
+        var reads = new AtomicInteger();
+        CapabilityStorage.Quantity quantity = new CapabilityStorage.Quantity() {
+            public long amount() { reads.incrementAndGet(); return amount.get(); }
+            public long capacity() { return 20; }
+            public Object contentFingerprint() { return amount.get(); }
+        };
+        CapabilityStorage.View named = new CapabilityStorage.View() {
+            public ControllerRuntimeSnapshot.CapabilityPresentation describe(Identifier type, IOType direction) {
+                var slot = new ControllerRuntimeSnapshot.StorageSlot("addon:charge", quantity.amount(), quantity.capacity());
+                return new ControllerRuntimeSnapshot.CapabilityPresentation(type, direction, slot.amount(), slot.capacity(), List.of(slot));
+            }
+            public Object contentFingerprint() { return amount.get(); }
+        };
+        var runtime = new ComponentRuntime();
+        var pos = new BlockPos(16, 20, 30);
+        runtime.replaceComponents(List.of(component(new TestCapabilityHost(pos, List.of(
+                new TestCapability("scalar", quantity), new TestCapability("named", named))), "charge")));
+        assertThat(reads).hasValue(0);
+        var before = runtime.capabilityPresentations();
+        assertThat(before.getFirst().slots()).isEmpty();
+        assertThat(before.getLast().slots()).containsExactly(new ControllerRuntimeSnapshot.StorageSlot("addon:charge", 9, 20));
+        amount.set(12);
+        runtime.markCapabilityPresentationChanged(pos);
+        var after = runtime.capabilityPresentations();
+        assertThat(after).extracting(ControllerRuntimeSnapshot.CapabilityPresentation::amount).containsExactly(12L, 12L);
+        assertThat(before).extracting(ControllerRuntimeSnapshot.CapabilityPresentation::amount).containsExactly(9L, 9L);
     }
 
     @Test

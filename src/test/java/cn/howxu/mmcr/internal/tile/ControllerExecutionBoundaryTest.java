@@ -1,25 +1,24 @@
 package cn.howxu.mmcr.internal.tile;
 
-import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.internal.storage.LongResourceStorage;
 import cn.howxu.mmcr.api.capability.storage.ResourceStorage;
+import net.neoforged.neoforge.transfer.item.ItemResource;
+import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.BlockPredicate;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.machine.MachineControllerSpec;
 import cn.howxu.mmcr.api.recipe.MachineComponent;
-import cn.howxu.mmcr.api.recipe.RecipeRegistry;
+import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.config.ServerConfig;
 import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
-import cn.howxu.mmcr.internal.multiblock.ComponentClaimPolicy;
+import cn.howxu.mmcr.internal.event.StructureDirtyEvents;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
-import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
-import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
-import cn.howxu.mmcr.internal.storage.LongResourceStorage;
+
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.RecipeTestSupport;
@@ -30,15 +29,17 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.neoforged.neoforge.event.level.block.BreakBlockEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
-import net.neoforged.neoforge.event.tick.LevelTickEvent;
-import net.neoforged.neoforge.transfer.item.ItemResource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
@@ -46,201 +47,222 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.craftingRuntime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/**
- * Real shared-controller ticker boundaries and configuration mutations with a faulty presentation source.
- *
+/** Level settlement boundaries, late structure events and faulty presentation sources.
  * @author howxu <dev@howxu.cn>
  */
 class ControllerExecutionBoundaryTest {
     private static final long TICK_ENERGY = 7L;
-    private final List<ServerLevel> levels = new ArrayList<>();
+    private ServerLevel level;
     private ServerThreadTestScope serverThreadScope;
-    private MachineWorkMode previousMode;
     private int previousBudget;
 
-    @BeforeAll
-    static void bootstrap() throws Exception {
+    @BeforeAll static void bootstrap() throws Exception {
         TestBootstrap.bootstrap();
-    }
-
-    @BeforeEach
-    void setup() throws Exception {
         TestBootstrap.bootstrapCapabilities();
+    }
+
+    @BeforeEach void setup() throws Exception {
         serverThreadScope = ServerThreadTestScope.open();
-        previousMode = ServerConfig.machineWorkMode();
+        ConfigTestSupport.ensureServerConfigLoaded();
         previousBudget = ServerConfig.asyncSharedIoRequestsPerLevelTick();
-        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.SYNC);
-        RecipeRegistry.clearForTesting();
+        setBudget(16);
     }
 
-    @AfterEach
-    void cleanup() throws Exception {
+    @AfterEach void cleanup() throws Exception {
         try {
-            for (ServerLevel level : levels) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
-            RecipeRegistry.clearForTesting();
-            ConfigTestSupport.setMachineWorkMode(previousMode);
+            if (level != null) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
             setBudget(previousBudget);
-        } finally {
-            if (serverThreadScope != null) serverThreadScope.close();
-        }
+        } finally { serverThreadScope.close(); }
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void shared_sync_consumes_at_each_real_be_boundary_and_never_replays_in_post(int budget) throws Exception {
-        List<MachineControllerBlockEntity> controllers = sharedControllers(budget, 1, true);
-        MachineControllerBlockEntity first = controllers.get(0);
-        MachineControllerBlockEntity second = controllers.get(1);
-        ServerLevel level = (ServerLevel) first.getLevel();
-        EnergyInputHatchBlockEntity input = inputOf(first);
-        long afterStarts = input.getEnergyStorage().amount();
+    @ParameterizedTest @ValueSource(ints = {1, 2})
+    void fixed_be_order_never_pays_and_repeated_post_cannot_spend_the_shared_budget_again(int budget) {
+        var input = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        var first = firstController(input);
+        var second = RuntimeTestFixtures.formNeighbor(first, MMCR.id("boundary_second"), BlockPos.ZERO.east(2), input);
         assertThat(first.resourceDomain()).isEqualTo(second.resourceDomain());
-        assertThat(first.resourceDomain().controllers()).hasSize(2);
-
+        var receipts = new ArrayList<Boolean>();
+        for (var owner : List.of(first, second)) owner.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(owner, energyRecipe(owner)), receipts::add);
+        SharedIoCoordinator.get(level).settle(level);
+        assertThat(receipts).containsExactly(true, true);
+        setBudget(budget);
         for (int tick = 1; tick <= 6; tick++) {
-            pre(level);
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - (tick - 1L) * budget * TICK_ENERGY);
-            first.serverTick();
-            int firstTicks = budget == 2 ? tick : (tick + 1) / 2;
-            int secondBefore = budget == 2 ? tick - 1 : (tick - 1) / 2;
-            assertThat(runtime(first).tickCount()).isEqualTo(firstTicks);
-            assertThat(runtime(second).tickCount()).isEqualTo(secondBefore);
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - TICK_ENERGY * (firstTicks + secondBefore));
-            assertThat(pendingTickRequests(level)).isZero();
-
-            second.serverTick();
-            int secondTicks = budget == 2 ? tick : tick / 2;
-            assertThat(runtime(second).tickCount()).isEqualTo(secondTicks);
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - tick * budget * TICK_ENERGY);
-            assertThat(runtime(first).installedProgram()).isNotNull();
-            assertThat(runtime(second).installedProgram()).isNotNull();
-            assertThat(pendingTickRequests(level)).isZero();
-
-            // Duplicate real tickers and Post events cannot spend the same world tick twice.
-            first.serverTick();
-            second.serverTick();
-            post(level);
-            post(level);
-            assertThat(runtime(first).tickCount()).isEqualTo(firstTicks);
-            assertThat(runtime(second).tickCount()).isEqualTo(secondTicks);
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - tick * budget * TICK_ENERGY);
-            assertThat(pendingTickRequests(level)).isZero();
+            RuntimeTestFixtures.beginLevelTick(level, true);
+            StructureCheckSchedule.dispatchLevelTick(level);
+            long before = input.energyStorage().getAmountAsLong();
+            for (int repeat = 0; repeat < 2; repeat++) { first.serverTick(); second.serverTick(); }
+            assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(before);
+            RuntimeTestFixtures.endLevelTick(level);
+            RuntimeTestFixtures.endLevelTick(level);
+            assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(1_000L - (long) tick * budget * TICK_ENERGY);
+            assertThat(craftingRuntime(first).tickCount()).isEqualTo(budget == 2 ? tick : (tick + 1) / 2);
+            assertThat(craftingRuntime(second).tickCount()).isEqualTo(budget == 2 ? tick : tick / 2);
         }
     }
 
-    @Test
-    void one_budget_rotates_two_shared_domains_despite_fixed_real_ticker_order() throws Exception {
-        List<MachineControllerBlockEntity> controllers = sharedControllers(1, 2, true);
-        ServerLevel level = (ServerLevel) controllers.getFirst().getLevel();
-        EnergyInputHatchBlockEntity firstInput = inputOf(controllers.get(0));
-        EnergyInputHatchBlockEntity secondInput = inputOf(controllers.get(2));
-        long firstStart = firstInput.getEnergyStorage().amount();
-        long secondStart = secondInput.getEnergyStorage().amount();
-        assertThat(controllers.get(0).resourceDomain()).isEqualTo(controllers.get(1).resourceDomain());
-        assertThat(controllers.get(2).resourceDomain()).isEqualTo(controllers.get(3).resourceDomain());
-        assertThat(controllers.get(0).resourceDomain()).isNotEqualTo(controllers.get(2).resourceDomain());
-
-        for (int tick = 1; tick <= 8; tick++) {
-            pre(level);
-            for (MachineControllerBlockEntity controller : controllers) {
-                controller.serverTick();
-                assertThat(firstInput.getEnergyStorage().amount()).isEqualTo(firstStart - TICK_ENERGY * domainTicks(controllers, 0));
-                assertThat(secondInput.getEnergyStorage().amount()).isEqualTo(secondStart - TICK_ENERGY * domainTicks(controllers, 2));
-                assertThat(pendingTickRequests(level)).isZero();
+    @Test void one_budget_preserves_actual_fifo_across_independent_physical_groups() {
+        var a = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        var b = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east(11));
+        var first = firstController(a);
+        var next = RuntimeTestFixtures.formNeighbor(first, MMCR.id("boundary_a2"), BlockPos.ZERO.east(2), a);
+        var third = RuntimeTestFixtures.formNeighbor(first, MMCR.id("boundary_b1"), BlockPos.ZERO.east(10), b);
+        var last = RuntimeTestFixtures.formNeighbor(first, MMCR.id("boundary_b2"), BlockPos.ZERO.east(12), b);
+        assertThat(first.resourceDomain()).isNotEqualTo(third.resourceDomain());
+        b.energyStorage().setAmount(1_000L);
+        var order = List.of(third, first, last, next);
+        var receipts = new ArrayList<Boolean>();
+        for (var owner : order) owner.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(owner, energyRecipe(owner)), receipts::add);
+        SharedIoCoordinator.get(level).settle(level);
+        assertThat(receipts).containsExactly(true, true, true, true);
+        setBudget(1);
+        for (int n = 0; n < 8; n++) {
+            RuntimeTestFixtures.beginLevelTick(level, true);
+            for (var owner : order.reversed()) owner.serverTick();
+            RuntimeTestFixtures.endLevelTick(level);
+            RuntimeTestFixtures.endLevelTick(level);
+            for (int i = 0; i < order.size(); i++) {
+                assertThat(craftingRuntime(order.get(i)).tickCount()).isEqualTo((n + 4 - i) / 4);
             }
-            int firstTicks = domainTicks(controllers, 0);
-            int secondTicks = domainTicks(controllers, 2);
-            assertThat(firstTicks + secondTicks).isEqualTo(tick);
-            assertThat(Math.abs(firstTicks - secondTicks)).isLessThanOrEqualTo(1);
-            post(level);
-            post(level);
-            assertThat(domainTicks(controllers, 0)).isEqualTo(firstTicks);
-            assertThat(domainTicks(controllers, 2)).isEqualTo(secondTicks);
-            assertThat(firstInput.getEnergyStorage().amount()).isEqualTo(firstStart - TICK_ENERGY * firstTicks);
-            assertThat(secondInput.getEnergyStorage().amount()).isEqualTo(secondStart - TICK_ENERGY * secondTicks);
+            assertThat(a.energyStorage().getAmountAsLong()).isEqualTo(1_000L - ((n + 1) / 2) * TICK_ENERGY);
+            assertThat(b.energyStorage().getAmountAsLong()).isEqualTo(1_000L - ((n + 2) / 2) * TICK_ENERGY);
         }
-        assertThat(controllers).allSatisfy(controller -> assertThat(runtime(controller).tickCount()).isEqualTo(2));
     }
 
-    @Test
-    void shared_sync_start_does_not_pay_energy_in_post_and_only_ticks_at_the_next_be_boundary() throws Exception {
-        List<MachineControllerBlockEntity> controllers = sharedControllers(2, 1, false);
-        ServerLevel level = (ServerLevel) controllers.getFirst().getLevel();
-        EnergyInputHatchBlockEntity input = inputOf(controllers.getFirst());
-        long beforeStart = input.getEnergyStorage().amount();
-        RecipeRegistry.registerStatic(RecipeTestSupport.create(MMCR.id("shared_boundary_start"), MMCR.id("test_cube"),
-                40, List.of(new EnergyRequirement(TICK_ENERGY)), List.of()));
-
-        pre(level);
-        for (MachineControllerBlockEntity controller : controllers) {
-            controller.serverTick();
-            assertThat(runtime(controller).active()).isFalse();
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(beforeStart);
-            assertThat(pendingTickRequests(level)).isZero();
-        }
-        post(level);
-        post(level);
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(beforeStart);
-        assertThat(controllers).allSatisfy(controller -> {
-            assertThat(runtime(controller).active()).isTrue();
-            assertThat(runtime(controller).tickCount()).isZero();
-            assertThat(runtime(controller).installedProgram()).isNotNull();
-        });
-        pre(level);
-        controllers.get(0).serverTick();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(beforeStart - TICK_ENERGY);
-        controllers.get(1).serverTick();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(beforeStart - 2L * TICK_ENERGY);
-        post(level);
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(beforeStart - 2L * TICK_ENERGY);
-        assertThat(controllers).allSatisfy(controller -> assertThat(runtime(controller).tickCount()).isEqualTo(1));
-        assertThat(pendingTickRequests(level)).isZero();
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void rotating_a_formed_controller_cannot_charge_the_previous_topology_while_waiting_for_a_worker(boolean late) throws Exception {
+        var input = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        var owner = firstController(input);
+        var receipts = new ArrayList<Boolean>();
+        owner.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(owner, energyRecipe(owner)), receipts::add);
+        assertThat(receipts).containsExactly(true);
+        installAsync(level, MachineAsyncCoordinator.forTesting(new ArrayDeque<Runnable>()::addLast));
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        if (late) StructureCheckSchedule.dispatchLevelTick(level);
+        var state = owner.getBlockState();
+        owner.setBlockState(state.setValue(MachineControllerBlock.FACING, state.getValue(MachineControllerBlock.FACING).getOpposite()));
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
+        assertThat(owner.currentStructureSnapshot().formed()).isFalse();
     }
 
-    @Test
-    void uninstalled_legacy_requests_remain_single_until_post_then_handoff_to_real_sync_tickers() throws Exception {
-        List<MachineControllerBlockEntity> controllers = sharedControllers(2, 1, true);
-        ServerLevel level = (ServerLevel) controllers.getFirst().getLevel();
-        EnergyInputHatchBlockEntity input = inputOf(controllers.getFirst());
-        long afterStarts = input.getEnergyStorage().amount();
-        // No Pre round yet: retain the compatibility boundary and its pending-request guard.
-        for (int repeat = 0; repeat < 2; repeat++) {
-            for (MachineControllerBlockEntity controller : controllers) {
-                controller.serverTick();
-                assertThat(runtime(controller).installedProgram()).isNull();
-                assertThat(runtime(controller).tickCount()).isZero();
-            }
-            assertThat(pendingTickRequests(level)).isEqualTo(2);
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts);
-        }
-        pre(level);
-        for (MachineControllerBlockEntity controller : controllers) controller.serverTick();
-        assertThat(pendingTickRequests(level)).isEqualTo(2);
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts);
-        post(level);
-        post(level);
-        assertThat(controllers).allSatisfy(controller -> assertThat(runtime(controller).tickCount()).isEqualTo(1));
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - 2L * TICK_ENERGY);
-        assertThat(pendingTickRequests(level)).isZero();
+    @Test void a_paid_start_in_post_does_not_charge_the_first_fe_tick_until_the_next_game_time() {
+        var input = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        var first = firstController(input);
+        var second = RuntimeTestFixtures.formNeighbor(first, MMCR.id("boundary_start"), BlockPos.ZERO.east(2), input);
+        var receipts = new ArrayList<Boolean>();
+        for (var owner : List.of(first, second)) owner.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(owner, energyRecipe(owner)), receipts::add);
+        assertThat(receipts).isEmpty();
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        first.serverTick();
+        second.serverTick();
+        assertThat(receipts).isEmpty();
+        RuntimeTestFixtures.endLevelTick(level);
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(receipts).containsExactly(true, true);
+        assertThat(craftingRuntime(first).tickCount()).isZero();
+        assertThat(craftingRuntime(second).tickCount()).isZero();
+        assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(craftingRuntime(first).tickCount()).isOne();
+        assertThat(craftingRuntime(second).tickCount()).isOne();
+        assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(986L);
+    }
 
-        pre(level);
-        controllers.get(0).serverTick();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - 3L * TICK_ENERGY);
-        controllers.get(1).serverTick();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - 4L * TICK_ENERGY);
-        assertThat(pendingTickRequests(level)).isZero();
-        post(level);
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(afterStarts - 4L * TICK_ENERGY);
-        assertThat(controllers).allSatisfy(controller -> {
-            assertThat(runtime(controller).tickCount()).isEqualTo(2);
-            assertThat(runtime(controller).installedProgram()).isNotNull();
-        });
+    @Test void an_unsettled_start_survives_frozen_posts_without_a_fallback_driver() {
+        var input = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        var first = firstController(input);
+        RuntimeTestFixtures.formNeighbor(first, MMCR.id("boundary_frozen"), BlockPos.ZERO.east(2), input);
+        var receipts = new ArrayList<Boolean>();
+        first.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(first, energyRecipe(first)), receipts::add);
+        RuntimeTestFixtures.beginLevelTick(level, false);
+        long frozen = level.getGameTime();
+        for (int i = 0; i < 3; i++) { first.serverTick(); RuntimeTestFixtures.endLevelTick(level); }
+        assertThat(receipts).isEmpty();
+        assertThat(level.getGameTime()).isEqualTo(frozen);
+        assertThat(craftingRuntime(first).active()).isFalse();
+        assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(receipts).containsExactly(true);
+        assertThat(craftingRuntime(first).tickCount()).isZero();
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(craftingRuntime(first).tickCount()).isOne();
+        assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(993L);
+    }
+
+    @ParameterizedTest @CsvSource({"unrelated,false,false", "destroyed,false,false", "unrelated,true,false", "cancelled,true,false",
+            "still-matches,true,false", "destroyed,true,false", "unrelated,true,true", "cancelled,true,true", "still-matches,true,true", "destroyed,true,true"})
+    void a_block_event_and_its_actual_write_may_follow_structure_dispatch(String change, boolean late, boolean atDelivery) throws Exception {
+        var id = MMCR.id("shell_before_output");
+        var input = RuntimeTestFixtures.energyInput(BlockPos.ZERO.east());
+        var output = RuntimeTestFixtures.itemOutput(BlockPos.ZERO.west());
+        var shell = BlockPos.ZERO.above();
+        var machine = new DynamicMachine(id, "shell before output", new BlockArray(Map.of(input.getBlockPos(),
+                new BlockPredicate.OfBlock(input.getBlockState().getBlock()), output.getBlockPos(), new BlockPredicate.OfBlock(output.getBlockState().getBlock()),
+                shell, new BlockPredicate.AnyOf(List.of(new BlockPredicate.OfBlock(Blocks.SAND), new BlockPredicate.OfBlock(Blocks.RED_SAND))))));
+        var controller = RuntimeTestFixtures.formedController(machine, input, output);
+        level = (ServerLevel) controller.getLevel();
+        var unrelated = shell.above(10);
+        level.setBlock(unrelated, Blocks.STONE.defaultBlockState(), 3);
+        var workers = new ArrayDeque<Runnable>();
+        installAsync(level, MachineAsyncCoordinator.forTesting(workers::addLast));
+        long due = controller.structureWorkSnapshotForTesting().nextCheckTick();
+        // No process exists yet. Align admission with the tick just before the periodic safety sample.
+        while (level.getGameTime() + 1 < due) RuntimeTestFixtures.advanceGameTime(level);
+        input.energyStorage().setAmount(100L);
+        var recipe = RecipeTestSupport.create(MMCR.id("last_tick_output"), id, 2,
+                List.of(new EnergyRequirement(TICK_ENERGY)), List.of(new ItemStack(Items.GOLD_INGOT)));
+        var receipts = new ArrayList<Boolean>();
+        controller.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(controller, recipe), receipts::add);
+        assertThat(receipts).containsExactly(true);
+        var lane = craftingRuntime(controller);
+        var paid = lane.activeRecipe();
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        StructureCheckSchedule.dispatchLevelTick(level);
+        assertThat(controller.structureScanCursorForTesting()).isZero();
+        assertThat(workers).as("periodic structure sample has not returned").isNotEmpty();
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(lane.tickCount()).isOne();
+        assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(93);
+        if (atDelivery) {
+            RuntimeTestFixtures.beginLevelTick(level, true);
+            RuntimeTestFixtures.endLevelTick(level);
+            assertThat(lane.finishPending()).isTrue();
+            assertThat(input.energyStorage().getAmountAsLong()).isEqualTo(86);
+        }
+        assertThat(output.itemStorage().amount(0)).isZero();
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        if (late) StructureCheckSchedule.dispatchLevelTick(level);
+        var target = change.equals("unrelated") ? unrelated : shell;
+        var old = level.getBlockState(target);
+        var event = new BreakBlockEvent(level, target, old, null);
+        StructureDirtyEvents.onBlockBroken(event); // Miner publishes before changing the world; another listener may cancel.
+        if (change.equals("cancelled")) event.setCanceled(true);
+        if (!event.isCanceled()) level.setBlock(target, change.equals("still-matches")
+                ? (old.is(Blocks.SAND) ? Blocks.RED_SAND : Blocks.SAND).defaultBlockState() : Blocks.AIR.defaultBlockState(), 3);
+        if (!late) StructureCheckSchedule.dispatchLevelTick(level);
+        controller.serverTick();
+        RuntimeTestFixtures.endLevelTick(level);
+        RuntimeTestFixtures.endLevelTick(level);
+        boolean destroyed = change.equals("destroyed");
+        assertThat(input.energyStorage().getAmountAsLong()).as("balance after event and actual write").isEqualTo(destroyed && !atDelivery ? 93 : 86);
+        assertThat(output.itemStorage().amount(0)).as("delivery after event and actual write").isEqualTo(!destroyed && atDelivery ? 1 : 0);
+        if (!destroyed && !atDelivery) assertThat(lane.activeRecipe()).isSameAs(paid);
+        // Publish the previously held sample too: it must neither revive a broken shell nor drop an intact batch.
+        while (!workers.isEmpty()) workers.removeFirst().run();
+        RuntimeTestFixtures.beginLevelTick(level, true);
+        RuntimeTestFixtures.endLevelTick(level);
+        assertThat(output.itemStorage().amount(0)).isEqualTo(destroyed ? 0 : 1);
+        assertThat(controller.currentStructureSnapshot().formed()).isEqualTo(!destroyed);
+        assertThat(lane.active()).isFalse();
     }
 
     @ParameterizedTest
@@ -256,9 +278,9 @@ class ControllerExecutionBoundaryTest {
                 new BlockArray(Map.of(input.getBlockPos(), new BlockPredicate.OfBlock(input.getBlockState().getBlock()))),
                 MachineControllerSpec.defaultsFor(machineId));
         RuntimeTestFixtures.formStructureWithComponents(controller, machine, input);
-        levels.add((ServerLevel) controller.getLevel());
-        // Explicit membership also verifies the fixture cannot pass with an empty presentation.
-        controller.componentRuntime().replaceComponents(List.of(component(input)));
+        level = (ServerLevel) controller.getLevel();
+        controller.componentRuntime().replaceComponents(List.of(new ProcessingComponent(new MachineComponent(input.kind(), input.ioType()), input,
+                input.getBlockPos(), input.getBlockPos(), (String) null)));
         controller.componentRuntime().replaceModifiers(Map.of("old-modifier", List.of()));
         RuntimeTestFixtures.republish(controller);
         var before = controller.runtimeSnapshot();
@@ -305,7 +327,6 @@ class ControllerExecutionBoundaryTest {
         }
         assertThat(controller.currentRecipePoolId()).isEqualTo(machineId);
         assertThat(input.failedReads).isEqualTo(reads);
-        // The setters preserve the source; an explicit content query must still report its fault.
         assertThatThrownBy(controller::runtimeSnapshot).isInstanceOf(IllegalStateException.class);
         input.broken = false;
         var recovered = controller.runtimeSnapshot();
@@ -315,86 +336,22 @@ class ControllerExecutionBoundaryTest {
         assertThat(before.structure().configuredMachine()).isSameAs(machine);
     }
 
-    private List<MachineControllerBlockEntity> sharedControllers(int budget, int domainCount, boolean start) throws Exception {
-        setBudget(budget);
-        List<MachineControllerBlockEntity> controllers = new ArrayList<>();
-        ServerLevel level = null;
-        for (int domain = 0; domain < domainCount; domain++) {
-            EnergyInputHatchBlockEntity input = RuntimeTestFixtures.energyInput(new BlockPos(domain * 20 + 1, 0, 0));
-            for (int index = 0; index < 2; index++) {
-                MachineControllerBlockEntity controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"),
-                        new BlockPos(domain * 20 + index * 10, 0, 0));
-                RuntimeTestFixtures.formStructure(controller, new DynamicMachine(MMCR.id("test_cube"),
-                        "shared boundary", new BlockArray(Map.of())));
-                levels.add((ServerLevel) controller.getLevel());
-                if (level == null) level = (ServerLevel) controller.getLevel();
-                else RuntimeTestFixtures.attachLevel(controller, level);
-                RuntimeTestFixtures.replaceBlockEntity(controller, controller);
-                level.setBlock(controller.getBlockPos(), controller.getBlockState(), 3);
-                RuntimeTestFixtures.replaceBlockEntity(controller, input);
-                level.setBlock(input.getBlockPos(), input.getBlockState(), 3);
-                controller.componentRuntime().replaceComponents(List.of(component(input)));
-                RuntimeTestFixtures.republish(controller);
-                controllers.add(controller);
-            }
-            var claim = new StructureClaimRegistry.Claim(input.getBlockPos(), ComponentClaimPolicy.SHARED_SERIALIZED);
-            for (MachineControllerBlockEntity controller : controllers.subList(domain * 2, domain * 2 + 2)) {
-                assertThat(StructureClaimRegistry.get(level).claim(controller.getBlockPos(), List.of(claim)).accepted()).isTrue();
-            }
-            input.getEnergyStorage().setAmount(1_000L);
-        }
-        // Receipt workers are deliberately stopped; SYNC must not depend on them.
-        ArrayDeque<Runnable> workers = new ArrayDeque<>();
-        installAsync(level, MachineAsyncCoordinator.forTesting(workers::addLast));
-        if (start) {
-            var recipe = RecipeTestSupport.create(MMCR.id("shared_boundary_recipe"), MMCR.id("test_cube"), 40,
-                    List.of(new EnergyRequirement(TICK_ENERGY)), List.of());
-            for (MachineControllerBlockEntity controller : controllers) {
-                assertThat(runtime(controller).start(recipe, 1L).isCrafting()).isTrue();
-                assertThat(runtime(controller).installedProgram()).isNull();
-            }
-        }
-        return controllers;
+    private MachineControllerBlockEntity firstController(EnergyInputHatchBlockEntity input) {
+        var first = RuntimeTestFixtures.formedController(new DynamicMachine(MMCR.id("boundary_first"), "boundary",
+                RuntimeTestFixtures.portPattern(input)), input);
+        level = (ServerLevel) first.getLevel();
+        input.energyStorage().setAmount(1_000L);
+        return first;
     }
 
-    private static ProcessingComponent component(IOPortBlockEntity port) {
-        return new ProcessingComponent(new MachineComponent(port.kind(), port.ioType()), port,
-                port.getBlockPos(), port.getBlockPos(), (String) null);
-    }
-
-    private static CraftingRuntime runtime(MachineControllerBlockEntity controller) {
-        return RuntimeTestFixtures.craftingRuntime(controller);
-    }
-
-    private static EnergyInputHatchBlockEntity inputOf(MachineControllerBlockEntity controller) {
-        return (EnergyInputHatchBlockEntity) controller.componentRuntime().components().getFirst().getContainer();
-    }
-
-    private static int domainTicks(List<MachineControllerBlockEntity> controllers, int offset) {
-        return runtime(controllers.get(offset)).tickCount() + runtime(controllers.get(offset + 1)).tickCount();
-    }
-
-    private static void pre(ServerLevel level) {
-        RuntimeTestFixtures.advanceGameTime(level);
-        level.tickRateManager().tick();
-        LevelTickFireEvents.onLevelPreTick(new LevelTickEvent.Pre(() -> true, level));
-    }
-
-    private static void post(ServerLevel level) {
-        LevelTickFireEvents.onLevelTick(new LevelTickEvent.Post(() -> true, level));
+    private MachineRecipe energyRecipe(MachineControllerBlockEntity owner) {
+        return RecipeTestSupport.create(owner.currentRecipePoolId().withSuffix("_fe"), owner.currentRecipePoolId(), 40,
+                List.of(new EnergyRequirement(TICK_ENERGY)), List.of());
     }
 
     private static void setBudget(int budget) {
         ServerConfig.ASYNC_SHARED_IO_REQUESTS_PER_LEVEL_TICK.clearCache();
         ServerConfig.ASYNC_SHARED_IO_REQUESTS_PER_LEVEL_TICK.set(budget);
-    }
-
-    private static long pendingTickRequests(ServerLevel level) throws ReflectiveOperationException {
-        Field field = SharedIoCoordinator.class.getDeclaredField("requestsByController");
-        field.setAccessible(true);
-        Map<?, ?> requests = (Map<?, ?>) field.get(SharedIoCoordinator.get(level));
-        return requests.values().stream().flatMap(value -> ((Set<?>) value).stream())
-                .filter(SharedIoCoordinator.TickRequest.class::isInstance).count();
     }
 
     @SuppressWarnings("unchecked")
@@ -408,10 +365,8 @@ class ControllerExecutionBoundaryTest {
     private static final class FaultyStorageInputBus extends ItemInputBusBlockEntity {
         private boolean broken;
         private int failedReads;
-        private final LongResourceStorage<ItemResource> storage = new LongResourceStorage<>(ItemResource.class,
-                1, 64L, ItemResource::isEmpty, null) {
-            @Override
-            public ItemResource resource(int slot) {
+        private final ResourceStorage<ItemResource> storage = new LongResourceStorage<>(ItemResource.class, 1, 64L, ItemResource::isEmpty, null) {
+            @Override public ItemResource resource(int slot) {
                 if (broken) {
                     failedReads++;
                     throw new IllegalStateException("broken setter storage");
@@ -422,10 +377,9 @@ class ControllerExecutionBoundaryTest {
 
         private FaultyStorageInputBus(BlockPos pos) {
             super(pos, ModBlocks.BLOCKS.get("item_input_bus").get().defaultBlockState());
-            storage.setContents(0, ItemResource.of(Items.IRON_INGOT), 1L);
+            RuntimeTestFixtures.setItem(storage, 0, new ItemStack(Items.IRON_INGOT), 1L);
         }
 
-        @Override
-        public ResourceStorage<ItemResource> itemStorage() { return storage; }
+        @Override public ResourceStorage<ItemResource> itemStorage() { return storage; }
     }
 }

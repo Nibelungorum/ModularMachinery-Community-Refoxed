@@ -1,5 +1,9 @@
 package cn.howxu.mmcr;
 
+import cn.howxu.mmcr.internal.runtime.ui.ControllerUiSnapshotData;
+import cn.howxu.mmcr.internal.runtime.ui.ControllerUiServerSession;
+import static cn.howxu.mmcr.RecipeGameTestSteps.*;
+
 import cn.howxu.mmcr.api.controller.ui.ControllerUiSnapshot.Kind;
 import cn.howxu.mmcr.api.controller.ControllerScreenTextScope;
 import cn.howxu.mmcr.api.machine.MachineRegistry;
@@ -18,7 +22,6 @@ import cn.howxu.mmcr.internal.network.ui.PktControllerUiResponsePayload;
 import cn.howxu.mmcr.internal.network.ui.PktControllerUiCustomStatePayload;
 import cn.howxu.mmcr.internal.network.ui.PktControllerUiProgressPayload;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.internal.tile.DataStorageBlockEntity;
 import cn.howxu.mmcr.internal.menu.MachineControllerMenu;
 import cn.howxu.mmcr.internal.menu.FactoryControllerMenu;
@@ -104,14 +107,11 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
-import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
-import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Receipt;
 import net.neoforged.neoforge.event.entity.player.PlayerContainerEvent;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 /** Real controller menus, dispatcher, providers and runtime ownership checks.
  * @author howxu <dev@howxu.cn>
@@ -247,6 +247,7 @@ public final class ControllerUiGameTest {
                     var other = (MachineControllerBlockEntity) level.getBlockEntity(otherPos);
                     other.setMachine(MachineRegistry.getMachine(MACHINE_ID));
                     other.tickStructure(level, otherPos);
+                    StructureGameTestFixture.awaitBatch(other);
                     Object otherWork = manualStructureCheckWork(other);
                     helper.assertTrue(!(boolean) snapshotField(otherWork, "dirty")
                                     && (long) snapshotField(otherWork, "nextCheckTick") > level.getGameTime(),
@@ -295,6 +296,7 @@ public final class ControllerUiGameTest {
                         owner.requestImmediateStructureCheck();
                         matches = owner.matcherInvocationCountForTesting();
                         owner.tickStructure(level, pos);
+                        StructureGameTestFixture.awaitBatch(owner);
                         failedWork = manualStructureCheckWork(owner);
                         long gameTime = level.getGameTime();
                         helper.assertTrue(owner.matcherInvocationCountForTesting() > matches
@@ -319,6 +321,7 @@ public final class ControllerUiGameTest {
                                             && level.dimension().equals(snapshotField(requestedWork, "diagnosticDimension")),
                                     "C binds failure feedback to the requesting player and dimension");
                             owner.tickStructure(level, pos);
+                            StructureGameTestFixture.awaitBatch(owner);
                             helper.assertTrue(owner.matcherInvocationCountForTesting() > matches
                                             && !owner.structureSnapshot().formed() && diagnostics[0] == 1
                                             && !owner.isStructureDiagnosticRequestedForTesting(),
@@ -335,6 +338,7 @@ public final class ControllerUiGameTest {
                                 "Restoring the missing component does not run normal matching before the failed-check interval");
                         helper.assertTrue(requestStructureCheck(player, request), "The reopened normal menu authorizes C recovery");
                         owner.tickStructure(level, pos);
+                        StructureGameTestFixture.awaitBatch(owner);
                         helper.assertTrue(level.getGameTime() == gameTime
                                         && owner.matcherInvocationCountForTesting() > matches && owner.structureSnapshot().formed(),
                                 "C triggers actual matching and reforms the repaired fixture at the same not-yet-due game time");
@@ -383,7 +387,8 @@ public final class ControllerUiGameTest {
             helper.getLevel().removeBlockEntity(owner.getBlockPos());
             helper.getLevel().setBlockEntity(owner);
             owner.setMachine(MachineRegistry.getMachine(MACHINE_ID));
-            owner.serverTick();
+            owner.requestImmediateStructureCheck();
+            StructureGameTestFixture.dispatch(owner);
             helper.assertTrue(owner.structureSnapshot().formed() && owner.runtimeSnapshot().factoryControllerPresent()
                             && owner.behaviorContext().dataStorage() != null,
                     "Counting owner uses the real formed storage/factory binding");
@@ -562,10 +567,8 @@ public final class ControllerUiGameTest {
                 failureContext = " / reserved=" + (reservation != null)
                         + " / failureStatus=" + (reservation == null ? snapshot.failure() : reservation.runtime().failure())
                         + " / lanes=" + snapshot.presentationLanes()
-                        + " / receipts=" + terminalCodecReceipts(fixture)
-                        + " / round=" + shared.executionRoundId() + " / gameTime=" + helper.getLevel().getGameTime()
-                        + " / permitEligible=" + shared.controllerPermit(fixture.owner.getBlockPos()).eligible(
-                        shared.executionRoundId(), helper.getLevel().getGameTime(), helper.getLevel().tickRateManager().runsNormally());
+                        + " / gameTime=" + helper.getLevel().getGameTime()
+                        + " / eligible=" + fixture.owner.recipeExecutionEligible(helper.getLevel());
             }
             helper.assertTrue(committed, "A real factory execution supplies the custom output to built-in UI capture: "
                     + stage + failureContext);
@@ -592,7 +595,7 @@ public final class ControllerUiGameTest {
                     helper.assertTrue(fixture.owner.behaviorContext().dataStorage() == null,
                             "Output callback really detaches the former storage binding: " + stage);
                     fixture.owner.requestImmediateStructureCheck();
-                    fixture.owner.serverTick();
+                    StructureGameTestFixture.dispatch(fixture.owner);
                     helper.assertTrue(fixture.owner.structureSnapshot().formed()
                                     && fixture.owner.behaviorContext().dataStorage() != null
                                     && fixture.owner.structureSnapshot().configuredMachine().registryName().equals(MACHINE_ID),
@@ -686,21 +689,9 @@ public final class ControllerUiGameTest {
         assertNoObservers(helper, fixture.owner, player, stage);
         // Each case owns its execution. Retired delivery slots remain occupied until real receipt ACKs arrive.
         factoryRuntime.clear();
-        var pending = terminalCodecReceipts(fixture);
-        helper.assertTrue(pending.stream().allMatch(Receipt::terminal),
-                "Codec case teardown publishes terminal cancellation facts: " + stage + " / receipts=" + pending);
-        var async = MachineAsyncCoordinator.get(helper.getLevel());
-        var shared = SharedIoCoordinator.get(helper.getLevel());
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!pending.isEmpty() && System.nanoTime() < deadline) {
-            async.pumpReceiptDrains();
-            shared.drainReceiptAcknowledgements(helper.getLevel());
-            pending = terminalCodecReceipts(fixture);
-            if (!pending.isEmpty()) Thread.yield();
-        }
-        helper.assertTrue(pending.isEmpty() && factoryRuntime.activeLaneCount() == 0,
-                "Codec case teardown drains real terminal ACKs before same-position lane reuse: " + stage
-                        + " / receipts=" + pending);
+        post(helper);
+        helper.assertTrue(factoryRuntime.activeLaneCount() == 0 && fixture.owner.recipeRuntime().freeSlots() == factoryRuntime.laneLimit(),
+                "Codec case cancellation releases the old execution before same-position lane reuse: " + stage);
     }
 
     private static Object snapshotField(Object target, String name) {
@@ -711,20 +702,6 @@ public final class ControllerUiGameTest {
         } catch (ReflectiveOperationException exception) {
             throw new AssertionError("Cannot inspect actual UI snapshot state", exception);
         }
-    }
-
-    private static List<Receipt> terminalCodecReceipts(Fixture fixture) {
-        var shared = SharedIoCoordinator.get(fixture.helper.getLevel());
-        var records = (Set<?>) ((Map<?, ?>) snapshotField(shared, "executionsByController")).get(fixture.owner.getBlockPos().asLong());
-        if (records == null) return List.of();
-        List<Receipt> receipts = new ArrayList<>();
-        for (var record : records) {
-            for (var slot : (Object[]) snapshotField(record, "slots")) {
-                var receipt = (Receipt) snapshotField(slot, "receipt");
-                if (receipt != null) receipts.add(receipt);
-            }
-        }
-        return List.copyOf(receipts);
     }
 
     private static AbstractContainerMenu lifecycleMenu(Fixture fixture, ServerPlayer player, boolean factory) {
@@ -1081,7 +1058,7 @@ public final class ControllerUiGameTest {
                         && fixture.mode() == 2,
                 "Revision callback genuinely unbinds storage without mutating the former store");
         fixture.owner.requestImmediateStructureCheck();
-        fixture.owner.serverTick();
+        StructureGameTestFixture.dispatch(fixture.owner);
         helper.assertTrue(fixture.owner.structureSnapshot().formed() && fixture.owner.behaviorContext().dataStorage() != null,
                 "Real structure check reacquires storage before the owner-removal case");
         var removing = fixture.open(63);
@@ -1122,7 +1099,7 @@ public final class ControllerUiGameTest {
             helper.assertTrue(!unformed.formed() && unformed.kind() == Kind.NORMAL && opening.kind() == Kind.NORMAL,
                     "A legitimate ordinary menu opens before factory formation");
             fixture.owner.requestImmediateStructureCheck();
-            fixture.owner.serverTick();
+            StructureGameTestFixture.dispatch(fixture.owner);
             unformedMenu.broadcastChanges();
             var formed = packets(player, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
             helper.assertTrue(player.containerMenu == unformedMenu && ui(player).uiServerSession().validate()
@@ -1134,7 +1111,11 @@ public final class ControllerUiGameTest {
             var recipe = MachineRecipe.fromCanonical(MMCR.id("ui_lane_reservation"), MACHINE_ID, 20,
                     List.of(), List.of(), List.of(), 0, 2, false, false, false, Set.of());
             var first = factory.reservePatternStart(recipe, 1, List.of());
-            var second = factory.reservePatternStart(recipe, 1, List.of());
+            helper.assertTrue(factory.reservePatternStart(recipe, 1, List.of()) == null,
+                    "An in-flight recipe ID cannot reserve a second lane");
+            var other = MachineRecipe.fromCanonical(MMCR.id("ui_lane_reservation_other"), MACHINE_ID, 20,
+                    List.of(), List.of(), List.of(), 0, 2, false, false, false, Set.of());
+            var second = factory.reservePatternStart(other, 1, List.of());
             helper.assertTrue(first != null && second != null && !first.laneId().equals(second.laneId()),
                     "Real pattern planning reserves separate base and factory execution lanes");
             String lane = second.laneId();
@@ -1165,8 +1146,6 @@ public final class ControllerUiGameTest {
                             && packets(player, PktControllerUiResponsePayload.class).getLast().status() == Status.SUCCESS,
                     "An untargeted request still writes the actual bound storage after lane removal");
             activeLaneLimitLowering(helper, fixture, player);
-            fixture.close();
-            helper.succeed();
         });
     }
 
@@ -1190,110 +1169,101 @@ public final class ControllerUiGameTest {
         var menu = player.containerMenu;
         var session = ui(player).uiServerSession();
         menu.broadcastChanges();
-        int fullCount = packets(player, PktControllerUiSnapshotPayload.class).size();
+        int firstCount = packets(player, PktControllerUiSnapshotPayload.class).size();
         var before = packets(player, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
         helper.assertTrue(before.activeThreadCount() == 2 && before.laneData().size() == 2
                         && !laneIds.getFirst().equals(laneIds.getLast()),
                 "The real factory runs two recipes in separate execution lanes before lowering capacity");
-        // Drive recipe work directly within this server turn, without timing-dependent world-tick assertions.
-        for (var active : factory.activeRuntimes()) active.tick();
-        fixture.owner.factoryScheduler().setThreadLimit(1);
-        fixture.owner.onPatternStartCommitted();
-        Probe probe = PROBES.get(player);
-        int captures = probe.captures;
-        long providerRevision = fixture.revision() + 1;
-        fixture.storage.storage().set("mode_revision", DataValue.of(providerRevision));
-        menu.broadcastChanges();
-        var full = packets(player, PktControllerUiSnapshotPayload.class).getLast();
-        var wire = ControllerUiPayloadCodec.encodeBounded(PktControllerUiSnapshotPayload.STREAM_CODEC, full,
-                helper.getLevel().registryAccess(), ControllerUiPayloadCodec.SNAPSHOT_LIMIT);
-        var lowered = ControllerUiPayloadCodec.decodeExact(PktControllerUiSnapshotPayload.STREAM_CODEC, wire,
-                helper.getLevel().registryAccess(), ControllerUiPayloadCodec.SNAPSHOT_LIMIT).snapshotData();
-        helper.assertTrue(player.containerMenu == menu && session.validate()
-                        && lowered.sessionId().equals(before.sessionId()) && !lowered.sameShape(before)
-                        && packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount + 1
-                        && lowered.threadLimit() == factory.laneLimit() && lowered.threadLimit() == 1
-                        && lowered.activeThreadCount() == factory.activeLaneCount() && lowered.activeThreadCount() == 2
-                        && lowered.laneData().stream().map(value -> value.id()).toList().equals(laneIds)
-                        && probe.captures == captures + 1 && lastState(player).revision() == providerRevision,
-                "Lowered capacity sends a faithful new full and advances the provider on the same valid menu session");
-        for (int index = 0; index < recipes.size(); index++) {
-            var lane = lowered.laneData().get(index);
-            var actual = fixture.owner.runtimeSnapshot().factory().presentationLanes().get(index);
-            helper.assertTrue(lane.active() && lane.recipeId().orElseThrow().equals(recipes.get(index).id())
-                            && lane.tick() == actual.tick() && lane.tick() == 1
-                            && lane.totalTick() == actual.totalTick() && lane.recipe().durationTicks() == 2
-                            && lane.parallelism() == actual.parallelism(),
-                    "Full wire retains each actual active lane's recipe, work progress and presentation");
+            class State {
+            Probe probe;
+            ControllerUiSnapshotData lowered;
+            ServerPlayer viewer;
+            FactoryControllerMenu factoryMenu;
+            PktControllerUiRequestPayload late;
         }
-        // Initial Open must also capture this legal over-limit state, including the dedicated factory menu.
-        var viewer = fixture.newPlayer();
-        BlockPos pos = fixture.owner.getBlockPos();
-        viewer.setPos(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
-        var factoryMenu = new FactoryControllerMenu(32, viewer.getInventory(), fixture.owner);
-        viewer.containerMenu = factoryMenu;
-        ControllerUiEvents.opened(new PlayerContainerEvent.Open(viewer, factoryMenu));
-        var reopened = packets(viewer, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
-        helper.assertTrue(factoryMenu.uiServerSession().validate() && reopened.threadLimit() == 1
-                        && reopened.activeThreadCount() == 2 && reopened.laneData().equals(lowered.laneData())
-                        && lastState(viewer).revision() == providerRevision,
-                "A dedicated factory menu opened during over-limit work sends its full and initial provider state");
-        String excessLane = laneIds.getLast();
-        int handles = probe.handles;
-        int decodes = probe.decodes;
-        dispatch(player, request(player, 4, SET_MODE.id(), 1, Optional.of(excessLane), new byte[]{1}));
-        helper.assertTrue(probe.handles == handles + 1 && probe.decodes == decodes + 1 && fixture.mode() == 1
-                        && packets(player, PktControllerUiResponsePayload.class).getLast().status() == Status.SUCCESS
-                        && session.laneExists(Optional.of(excessLane)),
-                "Still-active excess lane remains an authorized real request target after lowering capacity");
-        var late = request(player, 5, SET_MODE.id(), 1, Optional.of(excessLane), new byte[]{2});
-        int[] finishes = {0};
-        try {
-            var workMode = MachineControllerBlockEntity.class.getDeclaredField("activeWorkMode");
-            workMode.setAccessible(true);
-            var previousMode = workMode.get(fixture.owner);
-            try {
-                // Drive the real thread completion callbacks synchronously, without changing the global work mode.
-                workMode.set(fixture.owner, MachineWorkMode.SYNC);
-                int remainingWork = lowered.laneData().stream()
-                        .mapToInt(value -> value.totalTick() - value.tick()).max().orElseThrow() + 1;
-                for (int step = 1; factory.activeLaneCount() > 0 && step <= remainingWork; step++) {
-                    factory.tick(List.of(), 1, () -> finishes[0]++, helper.getLevel().getGameTime() + step);
-                }
-            } finally {
-                workMode.set(fixture.owner, previousMode);
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper, fixture::close);
+        sequence.after(1, () -> {
+            fixture.owner.factoryScheduler().setThreadLimit(1);
+            fixture.owner.onPatternStartCommitted();
+            state.probe = PROBES.get(player);
+            int captures = state.probe.captures;
+            long providerRevision = fixture.revision() + 1;
+            fixture.storage.storage().set("mode_revision", DataValue.of(providerRevision));
+            menu.broadcastChanges();
+            var full = packets(player, PktControllerUiSnapshotPayload.class).getLast();
+            var wire = ControllerUiPayloadCodec.encodeBounded(PktControllerUiSnapshotPayload.STREAM_CODEC, full,
+                    helper.getLevel().registryAccess(), ControllerUiPayloadCodec.SNAPSHOT_LIMIT);
+            state.lowered = ControllerUiPayloadCodec.decodeExact(PktControllerUiSnapshotPayload.STREAM_CODEC, wire,
+                    helper.getLevel().registryAccess(), ControllerUiPayloadCodec.SNAPSHOT_LIMIT).snapshotData();
+            helper.assertTrue(player.containerMenu == menu && session.validate()
+                            && state.lowered.sessionId().equals(before.sessionId()) && !state.lowered.sameShape(before)
+                            && packets(player, PktControllerUiSnapshotPayload.class).size() == firstCount + 1
+                            && state.lowered.threadLimit() == factory.laneLimit() && state.lowered.threadLimit() == 1
+                            && state.lowered.activeThreadCount() == factory.activeLaneCount() && state.lowered.activeThreadCount() == 1
+                            && state.lowered.laneData().stream().map(value -> value.id()).toList().equals(List.of(laneIds.getFirst()))
+                            && state.probe.captures == captures + 1 && lastState(player).revision() == providerRevision,
+                    "Lowered capacity sends a faithful new full and advances the provider on the same valid menu session");
+            for (int index = 0; index < state.lowered.laneData().size(); index++) {
+                var lane = state.lowered.laneData().get(index);
+                var actual = fixture.owner.runtimeSnapshot().factory().presentationLanes().get(index);
+                helper.assertTrue(lane.active() && lane.recipeId().orElseThrow().equals(recipes.get(index).id())
+                                && lane.tick() == actual.tick() && lane.tick() == 1
+                                && lane.totalTick() == actual.totalTick() && lane.recipe().durationTicks() == 2
+                                && lane.parallelism() == actual.parallelism(),
+                        "Full wire retains each actual active lane's recipe, work progress and presentation");
             }
-        } catch (ReflectiveOperationException exception) {
-            throw new IllegalStateException("Could not configure the fixture's synchronous completion", exception);
-        }
-        helper.assertTrue(finishes[0] == recipes.size() && factory.activeLaneCount() == 0,
-                "The real factory scheduler completes both recipes and runs their finish callbacks");
-        fixture.owner.onPatternStartCommitted();
-        fullCount = packets(player, PktControllerUiSnapshotPayload.class).size();
-        menu.broadcastChanges();
-        factoryMenu.broadcastChanges();
-        var completed = packets(player, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
-        helper.assertTrue(factory.laneCount() == 1 && factory.activeLaneCount() == 0
-                        && !completed.sameShape(lowered) && completed.activeThreadCount() == 0
-                        && completed.laneData().size() == 1 && completed.laneData().getFirst().id().equals(laneIds.getFirst())
-                        && packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount + 1
-                        && packets(viewer, PktControllerUiSnapshotPayload.class).getLast().snapshotData().laneData()
-                        .equals(completed.laneData()) && session.validate() && factoryMenu.uiServerSession().validate(),
-                "Completion trims the actual excess lane and sends the new lane shape to both valid menus"
-                        + " (runtime lanes=" + factory.laneCount() + ", active=" + factory.activeLaneCount()
-                        + ", ordinary lanes=" + completed.laneData().stream().map(value -> value.id()).toList()
-                        + ", ordinary full packets=" + packets(player, PktControllerUiSnapshotPayload.class).size()
-                        + ", previous full packets=" + fullCount + ", factory lanes="
-                        + packets(viewer, PktControllerUiSnapshotPayload.class).getLast().snapshotData().laneData()
-                        .stream().map(value -> value.id()).toList() + ")");
-        handles = probe.handles;
-        decodes = probe.decodes;
-        long revision = fixture.revision();
-        dispatch(player, late);
-        helper.assertTrue(probe.handles == handles && probe.decodes == decodes && fixture.revision() == revision
-                        && packets(player, PktControllerUiResponsePayload.class).getLast().requestId() == late.requestId()
-                        && packets(player, PktControllerUiResponsePayload.class).getLast().status() == Status.INVALID_REQUEST,
-                "The formerly active trimmed lane rejects stale C2S before the author decoder without ending the session");
+            // Initial Open must also capture this legal over-limit state, including the dedicated factory menu.
+            state.viewer = fixture.newPlayer();
+            BlockPos pos = fixture.owner.getBlockPos();
+            state.viewer.setPos(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+            state.factoryMenu = new FactoryControllerMenu(32, state.viewer.getInventory(), fixture.owner);
+            state.viewer.containerMenu = state.factoryMenu;
+            ControllerUiEvents.opened(new PlayerContainerEvent.Open(state.viewer, state.factoryMenu));
+            var reopened = packets(state.viewer, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
+            helper.assertTrue(state.factoryMenu.uiServerSession().validate() && reopened.threadLimit() == 1
+                            && reopened.activeThreadCount() == 1 && reopened.laneData().equals(state.lowered.laneData())
+                            && lastState(state.viewer).revision() == providerRevision,
+                    "A dedicated factory menu opened during over-limit work sends its full and initial provider state");
+            String excessLane = laneIds.getLast();
+            int handles = state.probe.handles;
+            int decodes = state.probe.decodes;
+            dispatch(player, request(player, 4, SET_MODE.id(), 1, Optional.of(excessLane), new byte[]{1}));
+            helper.assertTrue(state.probe.handles == handles && state.probe.decodes == decodes && !session.laneExists(Optional.of(excessLane))
+                            && packets(player, PktControllerUiResponsePayload.class).getLast().status() == Status.INVALID_REQUEST,
+                    "The released tail slot is no longer an authorized real request target");
+            state.late = request(player, 5, SET_MODE.id(), 1, Optional.of(excessLane), new byte[]{2});
+        });
+        sequence.after(2, () -> {
+            helper.assertTrue(factory.activeLaneCount() == 0, "The remaining paid base lane completes on its Level deadline");
+            fixture.owner.onPatternStartCommitted();
+            int fullCount = packets(player, PktControllerUiSnapshotPayload.class).size();
+            menu.broadcastChanges();
+            state.factoryMenu.broadcastChanges();
+            var completed = packets(player, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
+            helper.assertTrue(factory.laneCount() == 1 && factory.activeLaneCount() == 0
+                            && !completed.sameShape(state.lowered) && completed.activeThreadCount() == 0
+                            && completed.laneData().size() == 1 && completed.laneData().getFirst().id().equals(laneIds.getFirst())
+                            && packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount + 1
+                            && packets(state.viewer, PktControllerUiSnapshotPayload.class).getLast().snapshotData().laneData()
+                            .equals(completed.laneData()) && session.validate() && state.factoryMenu.uiServerSession().validate(),
+                    "Completion trims the actual excess lane and sends the new lane shape to both valid menus"
+                            + " (runtime lanes=" + factory.laneCount() + ", active=" + factory.activeLaneCount()
+                            + ", ordinary lanes=" + completed.laneData().stream().map(value -> value.id()).toList()
+                            + ", ordinary full packets=" + packets(player, PktControllerUiSnapshotPayload.class).size()
+                            + ", previous full packets=" + fullCount + ", factory lanes="
+                            + packets(state.viewer, PktControllerUiSnapshotPayload.class).getLast().snapshotData().laneData()
+                            .stream().map(value -> value.id()).toList() + ")");
+            int handles = state.probe.handles;
+            int decodes = state.probe.decodes;
+            long revision = fixture.revision();
+            dispatch(player, state.late);
+            helper.assertTrue(state.probe.handles == handles && state.probe.decodes == decodes && fixture.revision() == revision
+                            && packets(player, PktControllerUiResponsePayload.class).getLast().requestId() == state.late.requestId()
+                            && packets(player, PktControllerUiResponsePayload.class).getLast().status() == Status.INVALID_REQUEST,
+                    "The formerly active trimmed lane rejects stale C2S before the author decoder without ending the session");
+            sequence.succeed();
+        });
     }
 
     public static void slotVisibility(GameTestHelper helper) {
@@ -1364,36 +1334,45 @@ public final class ControllerUiGameTest {
         helper.setBlock(relative, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState());
         var owner = helper.getBlockEntity(relative, MachineControllerBlockEntity.class);
         owner.setMachine(MachineRegistry.getMachine(MMCR.id("test_cube")));
-        owner.serverTick();
-        helper.assertTrue(owner.structureSnapshot().formed(), "Progress observation fixture forms synchronously");
+        owner.requestImmediateStructureCheck();
+        StructureGameTestFixture.dispatch(owner);
+        helper.assertTrue(owner.structureSnapshot().formed(), "Progress observation fixture has received its formation result");
         var player = player(helper);
         BlockPos pos = owner.getBlockPos();
         player.setPos(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
         var crafting = runtime(owner).craftingRuntime();
         var recipe = MachineRecipe.fromCanonical(MMCR.id("ui_committed_progress_baseline"), MMCR.id("test_cube"), 20,
                 List.of(), List.of(), List.of(), 0, 1, false, false, false, Set.of());
-        helper.assertTrue(crafting.start(recipe, 1).isCrafting(), "Observation fixture starts a real recipe");
-        crafting.tick();
-        crafting.tick();
-        owner.onPatternStartCommitted();
-        var accessor = (BlockAccessor) Proxy.newProxyInstance(BlockAccessor.class.getClassLoader(),
-                new Class<?>[]{BlockAccessor.class}, (proxy, method, arguments) -> {
-                    if (method.getName().equals("getTarget")) return owner;
-                    throw new UnsupportedOperationException(method.getName());
-                });
-        var jade = new CompoundTag();
-        MachineControllerDataProvider.INSTANCE.appendServerData(jade, accessor);
-        helper.assertTrue(jade.getIntOr("tick", -1) == crafting.tickCount()
-                        && jade.getIntOr("totalTick", -1) == crafting.totalTick() && jade.getBooleanOr("active", false),
-                "Actual Jade request reports the current committed recipe progress");
-        try {
+        expectCandidate(helper, crafting, recipe, 1, true);
+        class State {
+            BlockAccessor accessor;
+            CompoundTag jade;
+            ControllerUiServerSession closed;
+            PktControllerUiSnapshotPayload firstFull;
+            int fullCount;
+            long stateCount;
+            int progressCount;
+        }
+        var state = new State();
+        var sequence = new RecipeGameTestSequence(helper, () -> { player.closeContainer(); ((RecordingConnection) player.connection).getConnection().channel().close(); });
+        sequence.after(2, () -> {
+            state.accessor = (BlockAccessor) Proxy.newProxyInstance(BlockAccessor.class.getClassLoader(),
+                    new Class<?>[]{BlockAccessor.class}, (proxy, method, arguments) -> {
+                        if (method.getName().equals("getTarget")) return owner;
+                        throw new UnsupportedOperationException(method.getName());
+                    });
+            state.jade = new CompoundTag();
+            MachineControllerDataProvider.INSTANCE.appendServerData(state.jade, state.accessor);
+            helper.assertTrue(state.jade.getIntOr("tick", -1) == crafting.tickCount()
+                            && state.jade.getIntOr("totalTick", -1) == crafting.totalTick() && state.jade.getBooleanOr("active", false),
+                    "Actual Jade request reports the current committed recipe progress");
             var first = new MachineControllerMenu(61, player.getInventory(), owner);
             player.containerMenu = first;
             ControllerUiEvents.opened(new PlayerContainerEvent.Open(player, first));
-            var firstFull = packets(player, PktControllerUiSnapshotPayload.class).getLast();
-            helper.assertTrue(firstFull.snapshotData().laneData().getFirst().tick() == 2,
+            state.firstFull = packets(player, PktControllerUiSnapshotPayload.class).getLast();
+            helper.assertTrue(state.firstFull.snapshotData().laneData().getFirst().tick() == 2,
                     "New session baseline starts at already committed progress");
-            var closed = first.uiServerSession();
+            state.closed = first.uiServerSession();
             player.closeContainer();
             var chunkPos = ChunkPos.containing(pos);
             var chunk = helper.getLevel().getChunkSource().getChunkNow(chunkPos.x(), chunkPos.z());
@@ -1401,33 +1380,31 @@ public final class ControllerUiGameTest {
             ControllerSyncEvents.onChunkSent(new ChunkWatchEvent.Sent(player, chunk, helper.getLevel()));
             helper.assertTrue(!packets(player, PktMachineStatePayload.class).isEmpty(),
                     "Nearby observer has a real chunk-watch full-state baseline before no-UI progress");
-            int fullCount = packets(player, PktControllerUiSnapshotPayload.class).size();
-            int progressCount = packets(player, PktControllerUiProgressPayload.class).size();
-            int stateCount = packets(player, PktMachineStatePayload.class).size();
-            crafting.tick();
-            owner.onPatternStartCommitted();
+            state.fullCount = packets(player, PktControllerUiSnapshotPayload.class).size();
+            state.progressCount = packets(player, PktControllerUiProgressPayload.class).size();
+            state.stateCount = packets(player, PktMachineStatePayload.class).stream().filter(packet -> packet.pos().equals(pos)).count();
+        });
+        sequence.after(1, () -> {
             var updatedJade = new CompoundTag();
-            MachineControllerDataProvider.INSTANCE.appendServerData(updatedJade, accessor);
-            helper.assertTrue(updatedJade.getIntOr("tick", -1) == 3 && jade.getIntOr("tick", -1) == 2,
+            MachineControllerDataProvider.INSTANCE.appendServerData(updatedJade, state.accessor);
+            helper.assertTrue(updatedJade.getIntOr("tick", -1) == 3 && state.jade.getIntOr("tick", -1) == 2,
                     "A later Jade request gets current committed progress without mutating the previous response");
-            closed.broadcastChanges();
-            helper.assertTrue(packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount
-                            && packets(player, PktControllerUiProgressPayload.class).size() == progressCount
-                            && packets(player, PktMachineStatePayload.class).size() == stateCount,
+            state.closed.broadcastChanges();
+            helper.assertTrue(packets(player, PktControllerUiSnapshotPayload.class).size() == state.fullCount
+                            && packets(player, PktControllerUiProgressPayload.class).size() == state.progressCount
+                            && packets(player, PktMachineStatePayload.class).stream().filter(packet -> packet.pos().equals(pos)).count() == state.stateCount,
                     "Closed session and nearby player without a UI receive no recipe-progress full state");
             var second = new MachineControllerMenu(62, player.getInventory(), owner);
             player.containerMenu = second;
             ControllerUiEvents.opened(new PlayerContainerEvent.Open(player, second));
             var reopened = packets(player, PktControllerUiSnapshotPayload.class).getLast();
-            helper.assertTrue(!reopened.sessionId().equals(firstFull.sessionId())
+            helper.assertTrue(!reopened.sessionId().equals(state.firstFull.sessionId())
                             && reopened.snapshotData().laneData().getFirst().tick() == 3
-                            && packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount + 1,
+                            && packets(player, PktControllerUiSnapshotPayload.class).size() == state.fullCount + 1,
                     "Reopen sends a fresh session baseline with the latest committed progress");
-        } finally {
-            player.closeContainer();
-            ((RecordingConnection) player.connection).getConnection().channel().close();
-        }
-        helper.succeed();
+
+            sequence.succeed();
+        });
     }
 
     private static void verifySnapshotOwnership(GameTestHelper helper) {
@@ -1438,7 +1415,8 @@ public final class ControllerUiGameTest {
         helper.setBlock(relative, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState());
         var owner = helper.getBlockEntity(relative, MachineControllerBlockEntity.class);
         owner.setMachine(MachineRegistry.getMachine(MMCR.id("test_cube")));
-        owner.serverTick();
+        owner.requestImmediateStructureCheck();
+        StructureGameTestFixture.dispatch(owner);
         helper.assertTrue(owner.structureSnapshot().formed(), "Ownership fixture forms the real test cube");
         var player = player(helper);
         BlockPos pos = owner.getBlockPos();
@@ -1456,7 +1434,7 @@ public final class ControllerUiGameTest {
                 List.of(), List.of(new MachineOutput.ItemOutput(stack, 1F), new MachineOutput.FluidOutput(fluid, 1F)), List.of(),
                 0, 1, false, false, false, Set.of());
         var runtime = runtime(owner);
-        runtime.craftingRuntime().start(recipe, 1);
+        expectCandidate(helper, runtime.craftingRuntime(), recipe, 1, true);
         owner.onPatternStartCommitted();
         helper.assertTrue(recipe.id().equals(owner.runtimeSnapshot().crafting().recipeId()),
                 "A real recipe start supplies component-bearing runtime output presentation");
@@ -1559,33 +1537,35 @@ public final class ControllerUiGameTest {
         menu.broadcastChanges();
         var full = packets(player, PktControllerUiSnapshotPayload.class).getLast();
         int fullCount = packets(player, PktControllerUiSnapshotPayload.class).size();
-        runtime.craftingRuntime().tick();
-        owner.onPatternStartCommitted();
-        menu.broadcastChanges();
-        var progress = packets(player, PktControllerUiProgressPayload.class).getLast();
-        helper.assertTrue(progress.fullBaselineRevision() == full.revision()
-                        && progress.progress().getFirst().tick() == 1
-                        && packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount,
-                "Actual unchanged-shape tick change sends a delta tied to the sent full baseline");
-        var merged = UiSnapshotAdapters.wrap(decoded.withProgress(progress.revision(), progress.progress()));
-        var mergedItem = (ItemOutputView) merged.lanes().getFirst().recipe().outputs().getFirst().resource();
-        var mergedFluid = (FluidOutputView) merged.lanes().getFirst().recipe().outputs().get(1).resource();
-        mutateNestedName(mergedItem.stack().get(DataComponents.CUSTOM_NAME), "progress-merged item view stack getter");
-        mutateNestedName(mergedFluid.stack().get(DataComponents.CUSTOM_NAME), "progress-merged fluid view stack getter");
-        helper.assertTrue(merged.lanes().getFirst().tick() == 1
-                        && mergedItem.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName)
-                        && mergedFluid.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName)
-                        && first.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName)
-                        && firstFluid.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName),
-                "Progress reuses stable owned recipe data without sharing mutable item/fluid names with readers");
-        owner.recipeScreenText("base").append(ControllerScreenTextScope.OPERATION,
-                MMCR.id("ui_shape"), Component.translatable("gui.mmcr.ui.applied"));
-        menu.broadcastChanges();
-        helper.assertTrue(packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount + 1,
-                "A lane presentation shape change sends a new full baseline");
-        player.closeContainer();
-        ((RecordingConnection) player.connection).getConnection().channel().close();
-        helper.succeed();
+        var sequence = new RecipeGameTestSequence(helper);
+        sequence.after(1, () -> {
+            owner.onPatternStartCommitted();
+            menu.broadcastChanges();
+            var progress = packets(player, PktControllerUiProgressPayload.class).getLast();
+            helper.assertTrue(progress.fullBaselineRevision() == full.revision()
+                            && progress.progress().getFirst().tick() == 1
+                            && packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount,
+                    "Actual unchanged-shape tick change sends a delta tied to the sent full baseline");
+            var merged = UiSnapshotAdapters.wrap(decoded.withProgress(progress.revision(), progress.progress()));
+            var mergedItem = (ItemOutputView) merged.lanes().getFirst().recipe().outputs().getFirst().resource();
+            var mergedFluid = (FluidOutputView) merged.lanes().getFirst().recipe().outputs().get(1).resource();
+            mutateNestedName(mergedItem.stack().get(DataComponents.CUSTOM_NAME), "progress-merged item view stack getter");
+            mutateNestedName(mergedFluid.stack().get(DataComponents.CUSTOM_NAME), "progress-merged fluid view stack getter");
+            helper.assertTrue(merged.lanes().getFirst().tick() == 1
+                            && mergedItem.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName)
+                            && mergedFluid.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName)
+                            && first.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName)
+                            && firstFluid.stack().get(DataComponents.CUSTOM_NAME).equals(expectedName),
+                    "Progress reuses stable owned recipe data without sharing mutable item/fluid names with readers");
+            owner.recipeScreenText("base").append(ControllerScreenTextScope.OPERATION,
+                    MMCR.id("ui_shape"), Component.translatable("gui.mmcr.ui.applied"));
+            menu.broadcastChanges();
+            helper.assertTrue(packets(player, PktControllerUiSnapshotPayload.class).size() == fullCount + 1,
+                    "A lane presentation shape change sends a new full baseline");
+            player.closeContainer();
+            ((RecordingConnection) player.connection).getConnection().channel().close();
+            sequence.succeed();
+        });
     }
 
     private static MutableComponent nestedName() {
@@ -1624,10 +1604,11 @@ public final class ControllerUiGameTest {
         helper.assertTrue(StructureMatcher.matchesRotated(BlockArrayCache.get(machine.pattern(), Direction.SOUTH),
                         helper.getLevel(), owner.getBlockPos()),
                 "SCF descriptor matches storage west, controller center and factory east at SOUTH orientation");
-        owner.serverTick();
+        owner.requestImmediateStructureCheck();
+        StructureGameTestFixture.dispatch(owner);
         helper.assertTrue(owner.structureSnapshot().formed() && owner.behaviorContext().dataStorage() != null
                         && owner.runtimeSnapshot().factoryControllerPresent(),
-                "Correct descriptor forms and binds real storage and factory components synchronously");
+                "Correct descriptor forms and binds real storage and factory components");
         var fixture = new Fixture(helper, owner, storage);
         try {
             test.accept(fixture);
@@ -1887,7 +1868,8 @@ public final class ControllerUiGameTest {
         helper.setBlock(relativePos.west(), ModBlocks.DATA_STORAGE.get().defaultBlockState());
         var tickOwner = helper.getBlockEntity(relativePos, MachineControllerBlockEntity.class);
         tickOwner.setMachine(MachineRegistry.getMachine(MMCR.id("data_storage_tick")));
-        tickOwner.serverTick();
+        tickOwner.requestImmediateStructureCheck();
+        StructureGameTestFixture.dispatch(tickOwner);
         helper.assertTrue(tickOwner.structureSnapshot().formed(), "TICK fixture forms the working controller/storage pattern");
         player.setPos(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
         player.openMenu(tickOwner.getBlockState().getMenuProvider(level, pos));

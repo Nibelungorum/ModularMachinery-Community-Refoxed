@@ -1,5 +1,8 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
+import cn.howxu.mmcr.internal.recipe.OutputResourceStorage;
+import java.util.Objects;
+import java.util.function.DoubleSupplier;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.ResourceFacet;
 import cn.howxu.mmcr.api.capability.facet.ValueFacet;
@@ -175,35 +178,36 @@ public final class RequirementHandlerSupport {
     }
 
     public static OutputExpectation outputExpectation(float chance, PlanningContext context) {
+        if (context.sampling() == Sampling.NOMINAL_INPUTS) return OutputExpectation.sample(chance, () -> 0D);
         return context.sampling() == null ? OutputExpectation.sample(chance, Math::random)
                 : context.sampling().outputs.computeIfAbsent(context.requirementIndex(),
-                        ignored -> OutputExpectation.sample(chance, Math::random));
+                        ignored -> OutputExpectation.sample(chance, context.sampling().random));
     }
 
     public static ConsumeProfile consumeProfile(float chance, long parallelism, PlanningContext context) {
+        if (context.sampling() == Sampling.NOMINAL_INPUTS) return new ConsumeProfile(null, chance > 0 ? 1F : 0F);
         return context.sampling() == null ? consumeProfile(chance, parallelism)
                 : context.sampling().inputs.computeIfAbsent(context.requirementIndex(),
-                        ignored -> consumeProfile(chance, parallelism));
+                        ignored -> consumeProfile(chance, parallelism, context.sampling().random));
     }
 
     /**
      * Lazy probability decisions shared only by alternative scopes of one planning call.
      * @author howxu <dev@howxu.cn>
      */
-    public static final class Sampling {
+    public static class Sampling {
+        private static final Sampling NOMINAL_INPUTS = new Sampling(() -> 0D);
+        public static Sampling nominalInputs() { return NOMINAL_INPUTS; }
+        private final DoubleSupplier random;
+        public Sampling() { this(Math::random); }
+        public Sampling(DoubleSupplier random) { this.random = Objects.requireNonNull(random); }
+
         private final Map<Integer, ConsumeProfile> inputs = new LinkedHashMap<>();
         private final Map<Integer, OutputExpectation> outputs = new LinkedHashMap<>();
     }
 
     public static ConsumeProfile consumeProfile(float chance, long parallelism) {
-        if (parallelism <= 1_024L) {
-            boolean[] decisions = new boolean[(int) parallelism];
-            for (int index = 0; index < decisions.length; index++) {
-                decisions[index] = chance >= 1F || Math.random() < chance;
-            }
-            return new ConsumeProfile(decisions, chance);
-        }
-        return new ConsumeProfile(null, chance);
+        return consumeProfile(chance, parallelism, Math::random);
     }
 
     public record ConsumeProfile(boolean[] decisions, float chance) {
@@ -214,7 +218,7 @@ public final class RequirementHandlerSupport {
             return decisions == null ? null : decisions.clone();
         }
         public long consumedBatches(long parallelism) {
-            if (decisions == null) return Math.round(parallelism * (double) chance);
+            if (decisions == null) return chance >= 1F ? parallelism : Math.round(parallelism * (double) chance);
             long consumed = 0L;
             int limit = (int) Math.min(parallelism, decisions.length);
             for (int index = 0; index < limit; index++) {
@@ -224,4 +228,26 @@ public final class RequirementHandlerSupport {
         }
     }
 
+
+    private static ConsumeProfile consumeProfile(float chance, long parallelism, DoubleSupplier random) {
+        if (parallelism <= 1_024L) {
+            boolean[] decisions = new boolean[(int) parallelism];
+            for (int index = 0; index < decisions.length; index++) {
+                decisions[index] = chance >= 1F || random.getAsDouble() < chance;
+            }
+            return new ConsumeProfile(decisions, chance);
+        }
+        return new ConsumeProfile(null, chance);
+    }
+
+    public static boolean hasResourceReceiver(ResourceStorage<?> store, Object resource, PlanningContext context) {
+        if (store == null || !store.acceptsOutputs() || !store.resourceType().isInstance(resource)) return false;
+        if (store instanceof OutputResourceStorage<?>) return true; // A dynamic network destination, even if currently full.
+        for (int slot = 0; slot < store.size(); slot++) {
+            if (!store.isValidResource(slot, resource)) continue;
+            var current = context.reservations().resource(store, slot);
+            if (context.reservations().amount(store, slot) == 0 ? store.capacityResource(slot, resource) > 0 : resource.equals(current)) return true;
+        }
+        return false;
+    }
 }

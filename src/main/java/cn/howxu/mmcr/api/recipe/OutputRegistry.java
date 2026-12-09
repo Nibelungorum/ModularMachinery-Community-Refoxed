@@ -10,6 +10,7 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -93,23 +94,21 @@ public final class OutputRegistry {
         MachineRequirement requirement = tryToRequirement(output, List.of());
         if (requirement == null) return false;
         MachineOutput rebuilt = fromRequirement(requirement);
-        return rebuilt != null && rebuilt.outputType() == output.outputType() && sameOutput(output, rebuilt);
+        return rebuilt != null && rebuilt.outputType() == output.outputType() && output.sameDeclaration(rebuilt);
     }
 
     public static List<ItemStack> itemStacks(List<MachineOutput> outputs) {
-        return outputs.stream()
-                .filter(MachineOutput.ItemOutput.class::isInstance)
-                .map(MachineOutput.ItemOutput.class::cast)
-                .map(MachineOutput.ItemOutput::resolvedStack)
-                .toList();
+        return stacks(outputs, ItemStack.class);
     }
 
     public static List<FluidStack> fluidStacks(List<MachineOutput> outputs) {
-        return outputs.stream()
-                .filter(MachineOutput.FluidOutput.class::isInstance)
-                .map(MachineOutput.FluidOutput.class::cast)
-                .map(output -> output.stack().copy())
-                .toList();
+        return stacks(outputs, FluidStack.class);
+    }
+
+    private static <S> List<S> stacks(List<MachineOutput> outputs, Class<S> type) {
+        return outputs.stream().mapMulti((MachineOutput output, Consumer<S> sink) -> {
+            if (output instanceof MachineOutput.StackView<?> view && view.stackType() == type) sink.accept(type.cast(view.copyStack()));
+        }).toList();
     }
 
     public static boolean matchesOutputRequirement(MachineRequirement requirement) {
@@ -123,7 +122,7 @@ public final class OutputRegistry {
         OutputType<?> type = canonicalType(output.outputType());
         if (type == null || !type.matchesRequirement(requirement)) return false;
         MachineOutput converted = type.fromRequirement(requirement);
-        if (converted != null) return converted.outputType() == type && sameOutput(output, converted);
+        if (converted != null) return converted.outputType() == type && output.sameDeclaration(converted);
         try {
             MachineRequirement convertedRequirement = toRequirement(type, output, requirement.tags());
             return convertedRequirement != null && convertedRequirement.equals(requirement);
@@ -135,20 +134,6 @@ public final class OutputRegistry {
     public static void registerBuiltIns() {
         registerBuiltIn(MachineOutput.ItemOutput.TYPE);
         registerBuiltIn(MachineOutput.FluidOutput.TYPE);
-    }
-
-    private static boolean sameOutput(MachineOutput first, MachineOutput second) {
-        if (first instanceof MachineOutput.ItemOutput firstItem && second instanceof MachineOutput.ItemOutput secondItem) {
-            return firstItem.chance() == secondItem.chance() && MachineOutput.sameItemOutputResource(firstItem, secondItem);
-        }
-        if (first instanceof MachineOutput.FluidOutput(FluidStack stack1, float chance1) && second instanceof MachineOutput.FluidOutput(
-                FluidStack stack, float chance
-        )) {
-            return chance1 == chance
-                    && stack1.getAmount() == stack.getAmount()
-                    && FluidStack.isSameFluidSameComponents(stack1, stack);
-        }
-        return first.equals(second);
     }
 
     public static TestScope openTestScope() {

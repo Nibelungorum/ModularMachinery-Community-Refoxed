@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntPredicate;
+import java.util.function.IntConsumer;
 
 /** Ordered occurrences, not balances: aliases retain their own isolation checks and tags.
  * @author HowXu {@literal <dev@howxu.cn>}
@@ -24,6 +25,7 @@ final class PlanningTopology {
     final List<MachineCapability> capabilities;
     private final Map<IOType, Map<Identifier, BitSet>> fixed;
     private final BitSet dynamic;
+    private Map<Set<Identifier>, List<MachineCapability>> outputRoutes;
     private InputRoutingFacet routing;
     private InputRoutingIndex index;
 
@@ -55,10 +57,25 @@ final class PlanningTopology {
 
     List<MachineCapability> matching(MachineRequirement requirement, IntPredicate allowed) {
         if (fixed == null) return RequirementPlanner.matchingCapabilities(requirement, capabilities, allowed);
+        if (fixedRoutes() && requirement.tags().isEmpty() && !requirement.io().isInput()) {
+            if (outputRoutes == null) outputRoutes = new HashMap<>();
+            return outputRoutes.computeIfAbsent(requirement.type().capabilityIds(), ignored -> collect(requirement, allowed));
+        }
+        return collect(requirement, allowed);
+    }
+
+    private List<MachineCapability> collect(MachineRequirement requirement, IntPredicate allowed) {
+        var result = new ArrayList<MachineCapability>();
+        visitMatching(requirement, allowed, i -> result.add(capabilities.get(i)));
+        return List.copyOf(result);
+    }
+
+    boolean fixedRoutes() { return dynamic != null && dynamic.isEmpty(); }
+
+    void visitMatching(MachineRequirement requirement, IntPredicate allowed, IntConsumer matched) {
         var ids = requirement.type().capabilityIds();
         IOType direction = IOType.valueOf(requirement.io().name());
         var candidates = candidates(ids, direction);
-        var result = new ArrayList<MachineCapability>(candidates.cardinality());
         for (int i = candidates.nextSetBit(0); i >= 0; i = candidates.nextSetBit(i + 1)) {
             var capability = capabilities.get(i);
             var view = capability.view();
@@ -66,9 +83,8 @@ final class PlanningTopology {
             if (dynamic.get(i) && (!ids.contains(id) || !view.directions().supports(direction))) continue;
             if (requirement.usesInputScope(id) && !allowed.test(i)) continue;
             if (requirement.tags().isEmpty() || requirement.tags().stream().anyMatch(capability.view()::matchesTag))
-                result.add(capability);
+                matched.accept(i);
         }
-        return List.copyOf(result);
     }
 
     private BitSet candidates(Set<Identifier> ids, IOType direction) {

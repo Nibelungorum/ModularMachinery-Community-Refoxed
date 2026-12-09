@@ -143,8 +143,10 @@ public final class GameTestRegistry {
         register(event, "running_energy_admission", 20, RunningRecipeGameTest::ordinaryEnergyChargesOnlyRecipeTicks);
         register(event, "running_installed_fluid_probability", 20, RunningRecipeGameTest::installedFluidProbabilityAttempts);
         register(event, "running_mixed_input_rollback", 20, RunningRecipeGameTest::mixedInputCommitRollsBackAfterEnergyChanges);
-        register(event, "running_retained_input_removed", 20, RunningRecipeGameTest::removedRetainedInputStopsContinuousPayment);
-        register(event, "running_final_paid_output_reload", 20, RunningRecipeGameTest::finalPaidTickSurvivesBlockedOutputReload);
+        register(event, "running_mold_only_at_admission", 40, RunningRecipeGameTest::moldIsRequiredOnlyForAdmission);
+        register(event, "running_script_frozen_delivery", 80, RunningRecipeGameTest::scriptFinishSurvivesBlockedDelivery);
+        register(event, "running_retained_input_removed", 20, RunningRecipeGameTest::removedStartMoldDoesNotStopContinuousPayment);
+        register(event, "running_final_paid_output_reload", 160, RunningRecipeGameTest::finalPaidTickSurvivesBlockedOutputReload);
         register(event, "running_resource_paid_save_reentrance", 20, RunningRecipeGameTest::resourcePaidSaveReentranceRestoresPausedLedger);
         register(event, "appflux_prefetch_port_nbt_restore", 20,
                 helper -> new AppliedFluxInterfaceGameTest().prefetchReservationRestoresWithActualPortNbt(helper));
@@ -283,9 +285,10 @@ public final class GameTestRegistry {
         register(event, "energy_input_ejection_preserves_remainder", 100, helper -> new AutoIOGameTest().energyInputEjectionPreservesRemainder(helper));
         register(event, "port_menu_direction", 100, helper -> new PortMenuDirectionGameTest().itemBusMenuAllowsContainerSlotTransfers(helper));
         register(event, "spectator_menu_opening", 20, SpectatorMenuGameTest::allBlockMenusCarryOpeningData);
+        register(event, "shared_mixed_start_recheck", 100, helper -> new SharedMultiblockIoGameTest().queuedMixedStartRechecksBothStores(helper));
         register(event, "shared_multiblock_teardown", 100, helper -> new SharedMultiblockIoGameTest().sharedEnergyPortFormsBothControllersAndSurvivesOneTeardown(helper));
         register(event, "shared_multiblock_input", 100, helper -> new SharedMultiblockIoGameTest().sharedInputPartiallyStartsBothControllers(helper));
-        register(event, "shared_multiblock_energy", 100, helper -> new SharedMultiblockIoGameTest().finiteSharedEnergyRotatesTickGrantsBetweenLanes(helper));
+        register(event, "shared_multiblock_energy", 100, helper -> new SharedMultiblockIoGameTest().finiteSharedEnergyFollowsSubmissionOrder(helper));
         register(event, "shared_multiblock_exclusive_replacement", 100,
                 helper -> new SharedMultiblockIoGameTest().exclusiveReplacementInvalidatesOneSharedController(helper));
         register(event, "smart_interface", 100, helper -> new SmartInterfaceGameTest().bindsDefaultValueAndWritesRecipeOutput(helper));

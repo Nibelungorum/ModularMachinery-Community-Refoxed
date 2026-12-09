@@ -4,6 +4,7 @@ import cn.howxu.mmcr.api.recipe.modifier.SingleBlockModifierReplacement;
 import cn.howxu.mmcr.api.machine.level.LevelMismatch;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
@@ -76,7 +77,7 @@ public final class StructureMatcher {
             BlockPredicate expected = plan.entryPredicates().get(entryIndex);
             BlockPos worldPos = ctrlPos.offset(relativePos);
             BlockState actualState = level.getBlockState(worldPos);
-            if (!matchesEntry(expected, actualState, effectiveReplacements.getOrDefault(relativePos, List.of()), stateSensitive)) {
+            if (actualState == null || !matchesEntry(expected, actualState, effectiveReplacements.getOrDefault(relativePos, List.of()), stateSensitive)) {
                 return Optional.of(new Mismatch(relativePos, worldPos, expected, actualState,
                         structureVersion, frontFacing, rollFacing, stageNumber, patternIdentity));
             }
@@ -86,7 +87,7 @@ public final class StructureMatcher {
 
     public enum ScanStatus { IN_PROGRESS, VALID, MISMATCH, INVALIDATED }
 
-    public enum InvalidationReason { VERSION, ORIENTATION, ROLL, STAGE, PATTERN, UNLOADED, REMOVED, TIMEOUT }
+    public enum InvalidationReason { VERSION, ORIENTATION, ROLL, STAGE, PATTERN, UNLOADED, REMOVED, TIMEOUT, INVALID_SAMPLE }
 
     public record ScanOptions(int batchCount, boolean sentinelEnabled, int sentinelCount) {
         public ScanOptions {
@@ -205,6 +206,8 @@ public final class StructureMatcher {
 
         private ScanResult match(ScanStatus completionStatus, boolean stateSensitive) {
             for (int index = 0; index < size; index++) {
+                if (actualStates[index] == null) return new ScanResult(ScanStatus.INVALIDATED, index + 1, null,
+                        InvalidationReason.INVALID_SAMPLE);
                 if (!matches(index, stateSensitive)) {
                     return new ScanResult(ScanStatus.MISMATCH, index + 1, get(index).mismatch(), null);
                 }
@@ -271,6 +274,12 @@ public final class StructureMatcher {
         private @Nullable Mismatch previousMismatch;
         private @Nullable InvalidationReason invalidated;
         private @Nullable ScanBatch pendingBatch;
+        private @Nullable Object2LongOpenHashMap<Block> blockCounts;
+
+        /** Formation publishes the actual blocks it sampled. Safety-only scans need no histogram. */
+        public void collectBlockCounts() { blockCounts = new Object2LongOpenHashMap<>(); }
+
+        public Map<Block, Long> blockCounts() { return blockCounts == null ? Map.of() : Map.copyOf(blockCounts); }
 
         private ScanState(long structureVersion, Direction frontFacing, Direction rollFacing, int stageNumber,
                           Object patternIdentity, CompiledMachinePattern.ScanPlan scanPlan,
@@ -353,12 +362,13 @@ public final class StructureMatcher {
             }
             int sent = nextSentinelCursor == 0 ? 0 : scanPlan.firstSentinelAtOrAfter(nextScanIndex);
             int skip = sent < nextSentinelCursor ? scanPlan.sentinelAt(sent) : -1;
-            while (nextScanIndex < scanPlan.entryCount() && entries.size() < budget) {
+            while (nextScanIndex < scanPlan.entryCount()) {
                 if (nextScanIndex == skip) {
                     nextScanIndex++;
                     skip = ++sent < nextSentinelCursor ? scanPlan.sentinelAt(sent) : -1;
                     continue;
                 }
+                if (entries.size() >= budget) break;
                 int index = nextScanIndex++;
                 entryAt(index, level, ctrlPos, memo, entries);
             }
@@ -392,6 +402,8 @@ public final class StructureMatcher {
             BlockPos relativePos = entryIndex < 0 ? previousMismatch.relativePos() : lookup.position();
             BlockPredicate expected = entryIndex < 0 ? previousMismatch.expected() : lookup.value();
             BlockState actualState = level.getBlockState(worldPosition.setWithOffset(ctrlPos, relativePos));
+            // A previous mismatch is an extra probe; its ordinary scan entry is counted instead.
+            if (blockCounts != null && entryIndex >= 0 && actualState != null) blockCounts.addTo(actualState.getBlock(), 1L);
             List<SingleBlockModifierReplacement> entryReplacements = replacements.isEmpty() ? List.of()
                     : replacements.getOrDefault(relativePos, List.of());
             List<BlockPredicate> replacementPredicates = entryReplacements.isEmpty() ? List.of() : entryReplacements.stream()
@@ -585,9 +597,9 @@ public final class StructureMatcher {
             int end = cursor.runEnd(i);
             while (true) {
                 BlockState actual = level.getBlockState(worldPos);
-                if (!cursor.value().matches(actual, stateSensitive)) {
+                if (actual == null || !cursor.value().matches(actual, stateSensitive)) {
                     BlockPos relative = worldPos.subtract(ctrlPos).immutable();
-                    if (!matchesAlternative(cursor.value(), actual, replacements.getOrDefault(relative, List.of()), stateSensitive)) {
+                    if (actual == null || !matchesAlternative(cursor.value(), actual, replacements.getOrDefault(relative, List.of()), stateSensitive)) {
                         return Optional.of(new Mismatch(relative, worldPos.immutable(), cursor.value(), actual,
                                 0L, Direction.SOUTH, Direction.SOUTH, 0, pattern));
                     }

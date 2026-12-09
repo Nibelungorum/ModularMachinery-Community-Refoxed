@@ -113,7 +113,7 @@ public final class UiSnapshotAdapters {
             implements ControllerUiSnapshot.Output {
         public OutputView resource() {
             MachineOutput resource = delegate.resource();
-            return resource instanceof MachineOutput.ItemOutput || resource instanceof MachineOutput.FluidOutput
+            return resource instanceof MachineOutput.StackView<?>
                     ? OutputAdapters.wrap(resource, delegate::resource) : OutputAdapters.wrap(resource);
         }
         public long amount() { return delegate.amount(); }

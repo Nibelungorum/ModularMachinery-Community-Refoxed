@@ -14,7 +14,9 @@ import appeng.api.stacks.GenericStack;
 import appeng.api.storage.MEStorage;
 import appeng.helpers.externalstorage.GenericStackInv;
 import appeng.helpers.patternprovider.PatternProviderReturnInventory;
+import cn.howxu.mmcr.api.capability.plan.PlanningContext;
 import cn.howxu.mmcr.api.capability.plan.PlanningReservations;
+import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.compat.extendedae.loaded.kind.ExtendedInputInterfaceKind;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.adapter.AE2ResourceFamilies;
@@ -66,6 +68,29 @@ class AE2OutputResourceStorageTest {
         TestBootstrap.bootstrap();
         if (!ae2KeyTypesAreInitialized()) initializeAE2KeyTypes();
         bindTestAE2InterfaceItem();
+    }
+
+    @Test
+    void return_slots_still_receive_during_injection_but_extraction_only_storage_is_not_a_route() {
+        var context = new PlanningContext(1, 0, true);
+        var iron = ItemResource.of(Items.IRON_INGOT);
+        var key = AEItemKey.of(iron);
+        var readOnly = new GenericStackInv(Set.of(AEKeyType.items()), null, GenericStackInv.Mode.STORAGE, 1) {
+            @Override public boolean canInsert() { return false; }
+        };
+        readOnly.setStack(0, new GenericStack(key, 1));
+        assertThat(RequirementHandlerSupport.hasResourceReceiver(new ItemResourceStorage(readOnly), iron, context)).isFalse();
+
+        var returns = new PatternProviderReturnInventory(() -> {});
+        var items = new ItemResourceStorage(returns);
+        for (int i = 0; i < returns.size(); i++) returns.setStack(i, new GenericStack(key, returns.getMaxAmount(key)));
+        assertThat(RequirementHandlerSupport.hasResourceReceiver(items, iron, context)).isTrue();
+        var network = new FakeMEStorage(key, 1);
+        assertThat(returns.injectIntoNetwork(network, IActionSource.empty(), inserted -> {
+            assertThat(returns.canInsert()).isFalse();
+            assertThat(RequirementHandlerSupport.hasResourceReceiver(items, iron, context)).isTrue();
+        })).isTrue();
+        assertThat(network.amount(key)).isOne();
     }
 
     @Test

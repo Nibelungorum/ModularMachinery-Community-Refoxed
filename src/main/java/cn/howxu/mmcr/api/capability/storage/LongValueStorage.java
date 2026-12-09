@@ -8,7 +8,7 @@ import net.neoforged.neoforge.transfer.transaction.TransactionContext;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class LongValueStorage extends SnapshotJournal<Long> implements CapabilityStorage {
+public final class LongValueStorage extends SnapshotJournal<Long> implements CapabilityStorage.Quantity {
     private final long capacity;
     private final long transferLimit;
     private final Runnable onChange;

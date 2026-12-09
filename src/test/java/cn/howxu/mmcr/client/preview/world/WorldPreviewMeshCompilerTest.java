@@ -5,6 +5,7 @@ import cn.howxu.mmcr.client.preview.PreviewLevel;
 import cn.howxu.mmcr.client.preview.PreviewVisibility;
 import cn.howxu.mmcr.client.preview.StructurePreviewSchema;
 import cn.howxu.mmcr.internal.preview.MultiblockPreviewSnapshot;
+import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.TestBootstrap;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
@@ -13,7 +14,11 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 
 import java.util.*;
 
-import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.block.FluidModel;
+import net.minecraft.client.renderer.block.FluidStateModelSet;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.sprite.Material;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.core.BlockPos;
@@ -27,10 +32,10 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.config.NeoForgeClientConfig;
 import net.neoforged.neoforge.client.fluid.FluidTintSources;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Assumptions;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -192,13 +197,20 @@ class WorldPreviewMeshCompilerTest {
     }
 
     @Test
-    void productionCompileCreatesTranslucentSortMetadata() {
-        Assumptions.assumeTrue(Minecraft.getInstance() != null);
-        try (WorldPreviewMesh mesh = WorldPreviewMeshCompiler.compile(null, BlockPos.ZERO,
-                List.of(entry(0, Blocks.WATER)), Integer.MAX_VALUE,
-                new Vec3(0, 0, 0), new AtomicBoolean())) {
-            assertThat(mesh.meshes()).containsKey(ChunkSectionLayer.TRANSLUCENT);
-            assertThat(mesh.translucentSortState()).isNotNull();
+    void productionCompileCreatesTranslucentSortMetadata() throws Exception {
+        // Supply an in-memory sprite instead of a live atlas; the fluid renderer, layer buffers and sort are real.
+        try (var config = ConfigTestSupport.withLoadedConfig(NeoForgeClientConfig.SPEC);
+             var sprite = new TextureAtlasSprite(MissingTextureAtlasSprite.getLocation(), MissingTextureAtlasSprite.create(),
+                     16, 16, 0, 0, 0) {}) {
+            var material = new Material.Baked(sprite, true);
+            var water = new FluidModel(ChunkSectionLayer.TRANSLUCENT, material, material, null, null, null);
+            var input = new WorldPreviewCompileInput(BlockAndTintGetter.EMPTY, null,
+                    new FluidStateModelSet(Map.of(), water), null, false);
+            try (var mesh = WorldPreviewMeshCompiler.compileSnapshot(input, BlockPos.ZERO,
+                    List.of(entry(0, Blocks.WATER)), Integer.MAX_VALUE, Vec3.ZERO, new AtomicBoolean())) {
+                assertThat(mesh.meshes()).containsKey(ChunkSectionLayer.TRANSLUCENT);
+                assertThat(mesh.translucentSortState()).isNotNull();
+            }
         }
     }
 

@@ -1,5 +1,15 @@
 package cn.howxu.mmcr.internal.runtime;
 
+import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
+import cn.howxu.mmcr.api.recipe.requirement.WatchedCondition;
+import com.mojang.serialization.Codec;
+import java.util.Arrays;
+import cn.howxu.mmcr.internal.recipe.EnergyPrefetchPlanner;
+import cn.howxu.mmcr.internal.recipe.EnergyPrefetchPlanner.Allocation;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+import net.neoforged.neoforge.transfer.transaction.TransactionContext;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.MMCR;
@@ -11,13 +21,14 @@ import cn.howxu.mmcr.api.capability.tick.CapabilityTickResult;
 import cn.howxu.mmcr.api.capability.plan.CraftingPlan;
 import cn.howxu.mmcr.api.capability.plan.CapabilityResult;
 import cn.howxu.mmcr.api.capability.plan.OutputPolicy;
+import cn.howxu.mmcr.api.capability.plan.PlanningContext;
+import cn.howxu.mmcr.api.capability.plan.PlanningReservations;
 import cn.howxu.mmcr.api.capability.plan.PlanningResult;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
 import cn.howxu.mmcr.api.capability.status.FailureOccurrence;
 import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.capability.status.FailureReason;
-import cn.howxu.mmcr.api.capability.status.StatusSeverity;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
@@ -29,16 +40,11 @@ import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
-import cn.howxu.mmcr.api.recipe.RecipeRegistry.PoolRead;
-import cn.howxu.mmcr.internal.recipe.DerivationEvidence;
-import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.api.recipe.EffectiveRecipe;
 import cn.howxu.mmcr.api.recipe.EffectiveRecipeResolver;
 import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.machine.definition.MachineBehavior;
@@ -48,46 +54,34 @@ import cn.howxu.mmcr.api.machine.definition.RecipeFinishContext;
 import cn.howxu.mmcr.api.machine.definition.RecipeStartContext;
 import cn.howxu.mmcr.api.machine.definition.RecipeTickContext;
 import cn.howxu.mmcr.api.controller.ControllerScreenText;
-import cn.howxu.mmcr.api.capability.facet.AsyncPlanningFacet;
 import cn.howxu.mmcr.api.capability.facet.RecipeEnergyPrefetchFacet;
-import cn.howxu.mmcr.internal.recipe.EnergyPrefetchPlanner;
-import cn.howxu.mmcr.internal.recipe.EnergyPrefetchPlanner.Allocation;
 import cn.howxu.mmcr.internal.recipe.AsyncRequirementPlanner;
-import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram;
-import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.ExecutionIdentity;
-import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.Stage;
-import cn.howxu.mmcr.internal.recipe.CompiledRecipeProgram.VersionStamp;
-import cn.howxu.mmcr.internal.recipe.RecipeProgramCompiler;
-import cn.howxu.mmcr.internal.recipe.ProgramStartCapture;
-import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
-import cn.howxu.mmcr.internal.multiblock.SharedIoCoordinator;
+import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
+import cn.howxu.mmcr.internal.recipe.RecipeThread;
 import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
-import cn.howxu.mmcr.internal.registration.MachineRecipeConverter;
 import cn.howxu.mmcr.internal.sync.FailureStatusCodec;
 import cn.howxu.mmcr.internal.sync.FailureStatusMigration;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
-import com.mojang.serialization.JsonOps;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.storage.ValueInput;
-import net.minecraft.world.level.storage.ValueOutput;
-import net.neoforged.neoforge.transfer.transaction.TransactionContext;
-import net.neoforged.neoforge.transfer.transaction.Transaction;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import com.mojang.serialization.JsonOps;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.WeakHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
 import java.util.function.Consumer;
+import cn.howxu.mmcr.internal.recipe.FrozenFinishBatch;
 import java.util.stream.IntStream;
 
 /**
@@ -96,29 +90,10 @@ import java.util.stream.IntStream;
  * @author howxu <dev@howxu.cn>
  */
 public final class CraftingRuntime {
-    private static final AtomicLong NEXT_CONTROLLER_ID = new AtomicLong();
-    private static final AtomicLong NEXT_EXECUTION_ID = new AtomicLong();
-    private static final Map<MachineControllerBlockEntity, Long> CONTROLLER_IDS = new WeakHashMap<>();
     private final MachineControllerBlockEntity controller;
     private final ComponentRuntime components;
-    private final long controllerIdentity;
-    private String laneId = "base";
-    private Runnable installedCompletion = () -> { };
     private RecipeCommitLedger ledger = new RecipeCommitLedger();
-    private @Nullable InstalledRecipeProgram installedProgram;
-    private @Nullable ExecutionIdentity pendingCompilationIdentity;
     private @Nullable ActiveMachineRecipe acceptedRecipe;
-    private @Nullable List<MachineRequirement> installedFinishRequirements;
-    private @Nullable RecipeBehavior installedBehavior;
-    private long preparedInstalledRound = Long.MIN_VALUE;
-    private long preparedInstalledGameTime = Long.MIN_VALUE;
-    private long lastInstalledPreparationGameTime = Long.MIN_VALUE;
-    private long lastInstalledAttemptGameTime = Long.MIN_VALUE;
-    private boolean installedPreparationReady;
-    private @Nullable InstalledRecipeProgram quietGrant;
-    private int installedLightweightTicksForTesting;
-    private int programCompileCountForTesting;
-    private int installedPlanningContextBuildCountForTesting;
     private @Nullable EffectiveRecipe cachedEffectiveRecipe;
     private long cachedEffectiveStructure = Long.MIN_VALUE;
     private long cachedEffectiveCapability = Long.MIN_VALUE;
@@ -128,39 +103,8 @@ public final class CraftingRuntime {
     private long cachedEffectiveCatalog = Long.MIN_VALUE;
     private long cachedEffectiveMaxParallelism = Long.MIN_VALUE;
     private int cachedEffectiveLaneLimit;
-    private @Nullable MachineRecipe restartRecipe;
-    private @Nullable CompiledRecipeProgram.RestartRule restartRule;
-    private @Nullable CompiledRecipeProgram reusableProgram;
-    private @Nullable ProgramLayout capturedLayout;
-    private @Nullable DerivationEvidence descriptorHandlers;
-    private Set<Identifier> unreadFamilies = Set.of();
-
-    /** Inputs to the three immutable stages, not storage bindings or payment plans.
-     * @author HowXu {@literal <dev@howxu.cn>}
-     */
-    private record ProgramLayout(List<MachineRequirement> starts, List<MachineRequirement> ticks,
-                                 @Nullable List<MachineRequirement> finish, boolean partialOutputs, boolean preparation) {
-        boolean cacheable() {
-            return starts.stream().allMatch(ProgramLayout::stable) && ticks.stream().allMatch(ProgramLayout::stable)
-                    && (finish == null || finish.stream().allMatch(ProgramLayout::stable));
-        }
-
-        private static boolean stable(MachineRequirement requirement) {
-            return requirement instanceof EnergyRequirement || requirement instanceof ItemRequirement
-                    || requirement instanceof FluidRequirement || requirement instanceof LoadedChemicalRequirement;
-        }
-    }
-    private int startTopologyBuilds;
-    private List<MachineCapability> startPorts;
-    private RequirementPlanner startPlanner;
-    private RequirementPlanner installedTickPlanner;
-    private boolean restartProgramAuthorized;
-    private long restartModifierVersion = Long.MIN_VALUE;
-    private long restartStateVersion = Long.MIN_VALUE;
-    private long restartUpgradeRevision = Long.MIN_VALUE;
     private @Nullable ControllerScreenText screenText;
     private @Nullable ActiveMachineRecipe activeRecipe;
-    private @Nullable CraftingPlan startPlan;
     private @Nullable InputScope activeInputScope;
     private @Nullable InputScope checkedInputScope;
     private @Nullable InputRoutingFacet checkedInputRouting;
@@ -192,6 +136,7 @@ public final class CraftingRuntime {
     private List<MachineRequirement> cachedPerTickRequirements = List.of();
     private @Nullable List<MachineRequirement> cachedPublicRequirementSource;
     private List<MachineRequirement> cachedPublicRequirements = List.of();
+    private List<MachineOutput> cachedPublicOutputs = List.of();
     private Set<Integer> consumedAtStart = Set.of();
     private Set<Integer> retainedInputs = Set.of();
     private @Nullable ExecutionStatus failure;
@@ -203,485 +148,149 @@ public final class CraftingRuntime {
     private @Nullable StructureClaimRegistry.ResourceDomain resourceDomain;
     private CraftingStatus status = CraftingStatus.IDLE;
     private boolean patternStartReserved;
+    private @Nullable PreparedStart pendingPatternStart;
     private boolean pendingExactPatternStart;
     private @Nullable BlockEntity pendingPatternSourceOwner;
     private boolean requiresPatternRequest;
-    private @Nullable PreparedStart pendingPatternStart;
     private @Nullable BlockPos pendingPatternSource;
     private @Nullable StructureClaimRegistry.ResourceDomain pendingPatternDomain;
     private long pendingPatternLifecycle;
     private @Nullable PreparedStart pendingPaymentStart;
     private @Nullable PendingPrefetchStart pendingPrefetchStart;
     private @Nullable ExecutionStatus capabilityTickFailure;
-    private @Nullable AsyncTickPreparation asyncTickPreparation;
     private @Nullable TickAttempt tickAttempt;
-    private boolean attemptExecuting;
+    private boolean finishExecuting;
     private @Nullable ControllerScreenText lastBehaviorScreenText;
-    private @Nullable RecipeFinishContext preparedAsyncFinishContext;
-    private final EnergyPrefetchLedger prefetch = new EnergyPrefetchLedger();
+    private @Nullable FrozenFinishBatch frozenFinish;
 
     public CraftingRuntime(MachineControllerBlockEntity controller, ComponentRuntime components) {
         if (controller == null) throw new IllegalArgumentException("controller must not be null");
         if (components == null) throw new IllegalArgumentException("components must not be null");
         this.controller = controller;
         this.components = components;
-        synchronized (CONTROLLER_IDS) {
-            controllerIdentity = CONTROLLER_IDS.computeIfAbsent(controller, ignored -> NEXT_CONTROLLER_ID.incrementAndGet());
-        }
     }
 
     public MachineControllerBlockEntity controller() { return controller; }
 
     public RecipeCommitLedger ledger() { return ledger; }
 
-    public void bindRecipeLane(String laneId, Runnable completion) {
-        this.laneId = Objects.requireNonNull(laneId, "laneId");
-        installedCompletion = Objects.requireNonNull(completion, "completion");
+    private @Nullable RecipeThread slot;
+    private long clockStart = Long.MIN_VALUE;
+    private @Nullable List<MachineRequirement> deliveryRequirements;
+    private @Nullable List<MachineOutput> deliveryOutputs;
+
+    public void bindSlot(RecipeThread slot) { this.slot = slot; }
+    @Nullable RecipeThread slot() { return slot; }
+
+    boolean timerOnly() {
+        var behavior = recipeBehavior(controller.executionRuntimeSnapshot());
+        return behavior != null && !behavior.hasRecipeTick() && !components.hasTickFacets() && prefetch.isEmpty()
+                && perTickRequirements().stream().allMatch(r -> r.io().isInput() && r instanceof WatchedCondition);
     }
 
-    public @Nullable InstalledRecipeProgram installedProgram() { return installedProgram; }
-
-    /** A worker-compiled single-recipe template authorizes boundary instantiation at a fresh admitted parallelism. */
-    public boolean restartProgramAuthorized() { return restartProgramAuthorized; }
-
-    /** Single-recipe authorization from the previous installed program; admission still uses current resources. */
-    public boolean restartProgramReady(MachineRecipe recipe) {
-        return !active() && restartRecipe == recipe && restartRuleCurrent(recipe, controller.executionRuntimeSnapshot());
-    }
-
-    private boolean restartRuleCurrent(MachineRecipe recipe, ControllerRuntimeSnapshot snapshot) {
-        StructureClaimRegistry.ResourceDomain domain = controller.resourceDomain();
-        return restartRule != null && restartRule.recipeId().equals(recipe.id())
-                && restartRule.versions().catalog() == catalogVersion(recipe.recipePoolId())
-                && restartRule.versions().structure() == snapshot.structure().version()
-                && restartRule.versions().capability() == snapshot.capabilityVersion()
-                && restartRule.versions().domainId() == (domain == null ? 0L : domain.id())
-                && restartRule.versions().domainGeneration() == (domain == null ? 0L : domain.generation())
-                && restartModifierVersion == snapshot.modifierVersion() && restartStateVersion == snapshot.stateVersion()
-                && restartUpgradeRevision == snapshot.upgradeContentRevision();
-    }
-
-    /** Captures live values once at an execution boundary; the compiler only receives immutable rules. */
-    public @Nullable InstalledRecipeProgram ensureInstalledProgram() {
-        if (!active() || errorPaused() || ledger.state().outputPaid()) return null;
-        if (installedProgram != null && installedProgram.current()) return installedProgram;
-        cancelInstalledProgram();
-        if (!versionsCurrent()) {
-            invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
-            return null;
-        }
-        var execution = activeRecipe;
-        var snapshot = controller.recipeExecutionSnapshot();
-        var layout = prepareProgramLayout(snapshot);
-        if (layout == null || activeRecipe != execution) return null;
-        // No compiled request may carry resource keys observed in another batch. Even on a hit,
-        // bind the newly admitted execution identity, ledger, live ports and finish requirements.
-        var template = reusableProgram;
-        if (template != null && restartProgramAuthorized && execution.getRecipe() == restartRecipe
-                && restartRuleCurrent(restartRecipe, snapshot) && template.parallelism() == parallelism()
-                && template.duration() == totalTick() && template.versions().effective() == execution.effectiveExecutionRevision()
-                && template.tick().inputScope().equals(activeInputScope) && layout.equals(capturedLayout)
-                && descriptorHandlers != null && descriptorHandlers.current()
-                && ProgramStartCapture.stillUnread(components.capabilities(), unreadFamilies)) {
-            if (activeRecipe != execution || template != reusableProgram) return null;
-            pendingCompilationIdentity = admittedProgramIdentity();
-            return installCompiledProgram(pendingCompilationIdentity, template);
-        }
-        if (activeRecipe != execution) return null;
-        ProgramCompilation captured = captureProgramCompilation(snapshot, layout);
-        return installCompiledProgram(captured.identity(), captured.compile());
-    }
-
-    /** Pure values cross the worker boundary. @author howxu <dev@howxu.cn> */
-    public record ProgramCompilation(ExecutionIdentity identity, Identifier recipeId, int duration, long parallelism,
-                                     VersionStamp versions, Stage start, Stage tick, Stage finish, boolean preparation) {
-        public CompiledRecipeProgram compile() {
-            return new RecipeProgramCompiler().compile(recipeId, duration, parallelism, versions, start, tick, finish, preparation);
+    void startClock(long now, Runnable conditionChanged) {
+        clockStart = now;
+        if (conditionListeners.isEmpty()) for (var requirement : perTickRequirements()) {
+            if (requirement instanceof WatchedCondition condition) conditionListeners.add(condition.watch(context(controller.executionRuntimeSnapshot()), conditionChanged));
         }
     }
 
-    public @Nullable ProgramCompilation captureProgramCompilation() {
-        if (!active() || errorPaused() || !versionsCurrent()) return null;
-        var execution = activeRecipe;
-        var snapshot = controller.recipeExecutionSnapshot();
-        var layout = prepareProgramLayout(snapshot);
-        return layout == null || execution != activeRecipe ? null : captureProgramCompilation(snapshot, layout);
+    void stopClock(long now) {
+        if (clockStart == Long.MIN_VALUE) return;
+        if (active()) activeRecipe.setTick(clockProgress(now));
+        clockStart = Long.MIN_VALUE;
     }
 
-    private @Nullable ProgramLayout prepareProgramLayout(ControllerRuntimeSnapshot snapshot) {
-        installedBehavior = recipeBehavior(snapshot);
-        if (installedBehavior == null) return null;
-        // Reloaded executions keep their paid effective snapshot; restart admission uses the current source definition.
-        resolve(activeRecipe.getRecipe(), snapshot);
-        effectiveRequirements = activeRecipe.hasEffectiveExecutionSnapshot()
-                ? activeRecipe.effectiveRequirements() : MachineRequirement.copyList(effectiveRequirements);
-        installedFinishRequirements = finishDescriptorRequirements();
-        return new ProgramLayout(startRequirements(effectiveRequirements, prefetchFacets(List.of())), perTickRequirements(),
-                installedFinishRequirements, activeRecipe.getRecipe().allowPartialOutputs(),
-                installedBehavior.hasRecipeTick() || components.hasTickFacets());
+    private int clockProgress(long now) {
+        return (int) Math.min(totalTick(), activeRecipe.getTick() + Math.max(0L, now - clockStart));
     }
 
-    private ProgramCompilation captureProgramCompilation(ControllerRuntimeSnapshot snapshot, ProgramLayout layout) {
-        var capture = new ProgramStartCapture(context(snapshot));
-        DerivationEvidence handlers = null;
-        if (layout.cacheable()) {
-            handlers = new DerivationEvidence(activeRecipe.getRecipe());
-            layout.starts.forEach(handlers::record);
-            layout.ticks.forEach(handlers::record);
-            if (layout.finish != null) layout.finish.forEach(handlers::record);
-        }
-        Stage start = CraftingContext.describeStage(layout.starts, parallelism(), capture, Map.of());
-        Stage tick = CraftingContext.describeStage(layout.ticks, parallelism(), capture, tickOutputPolicies(layout.ticks));
-        Stage finish = installedFinishRequirements == null
-                ? new Stage(List.of(), List.of(0), List.of(OutputPolicy.REQUIRE_FULL))
-                : CraftingContext.describeStage(installedFinishRequirements, parallelism(), capture, outputPolicies(installedFinishRequirements));
-        StructureClaimRegistry.ResourceDomain domain = controller.resourceDomain();
-        VersionStamp versions = new VersionStamp(catalogVersion(activeRecipe.getRecipe().recipePoolId()),
-                structureVersion, capabilityVersion, activeRecipe.effectiveExecutionRevision(),
-                domain == null ? 0L : domain.id(), domain == null ? 0L : domain.generation());
-        reusableProgram = null;
-        var unread = capture.unreadFamilies();
-        capturedLayout = unread != null && handlers != null && handlers.current() ? layout : null;
-        descriptorHandlers = capturedLayout != null ? handlers : null;
-        unreadFamilies = unread == null ? Set.of() : unread;
-        pendingCompilationIdentity = admittedProgramIdentity();
-        return new ProgramCompilation(pendingCompilationIdentity, activeRecipe.getRecipe().id(), totalTick(), parallelism(), versions,
-                scopedStage(start), scopedStage(tick), scopedStage(finish), layout.preparation);
+    void markProcessingComplete() {
+        activeRecipe.beginFinishCommit();
+        ledger.settleTick(totalTick(), true);
     }
 
-    private @Nullable List<MachineRequirement> finishDescriptorRequirements() {
-        if (installedBehavior.hasBeforeFinish()) return null;
-        try {
-            effectiveOutputs = activeRecipe.hasEffectiveExecutionSnapshot()
-                    ? activeRecipe.effectiveOutputs() : MachineOutput.copyList(effectiveOutputs);
-            return compiledFinishRequirements(effectiveRequirements, effectiveOutputs);
-        } catch (IllegalArgumentException | IllegalStateException exception) {
-            // The compatibility finish reports invalid output adapters at the existing payment boundary.
-            return null;
-        }
-    }
+    boolean wakesFor(ResourceAvailabilityNotifier.Reason reason, @Nullable Object resource) {
+        if (finishPending()) return reason == ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY;
+        if (failure == null || failure.reason() == null) return false;
+        // A retained clock condition has its own threshold-specific notification.
 
-    private ExecutionIdentity admittedProgramIdentity() {
-        ExecutionIdentity admitted = controller.getLevel() instanceof ServerLevel level
-                ? SharedIoCoordinator.get(level).acceptedIdentity(this, laneId) : null;
-        return admitted != null ? admitted
-                : new ExecutionIdentity(controllerIdentity, controller.lifecycleEpoch(), laneId, NEXT_EXECUTION_ID.incrementAndGet());
-    }
-
-    private Stage scopedStage(Stage stage) {
-        return new Stage(stage.requirements(), stage.fallbackIndices(), stage.outputPolicies(),
-                activeInputScope == null ? InputScope.legacy() : activeInputScope);
-    }
-
-    public @Nullable InstalledRecipeProgram installCompiledProgram(ExecutionIdentity identity, CompiledRecipeProgram program) {
-        if (!active() || errorPaused() || !versionsCurrent() || !identity.equals(pendingCompilationIdentity) || identity.controllerInstance() != controllerIdentity
-                || identity.lifecycleEpoch() != controller.lifecycleEpoch() || !identity.laneId().equals(laneId)
-                || installedProgram != null || !program.recipeId().equals(activeRecipe.getRecipe().id())
-                || program.parallelism() != parallelism() || program.duration() != totalTick()
-                || !program.tick().inputScope().equals(activeInputScope)
-                || program.versions().effective() != activeRecipe.effectiveExecutionRevision()
-                || program.versions().catalog() != catalogVersion(activeRecipe.getRecipe().recipePoolId())
-                || program.versions().structure() != structureVersion || program.versions().capability() != capabilityVersion) return null;
-        StructureClaimRegistry.ResourceDomain domain = controller.resourceDomain();
-        if (program.versions().domainId() != (domain == null ? 0L : domain.id())
-                || program.versions().domainGeneration() != (domain == null ? 0L : domain.generation())) return null;
-        if (program != reusableProgram) {
-            programCompileCountForTesting++;
-            restartRule = new CompiledRecipeProgram.RestartRule(program.recipeId(), program.versions(),
-                    cachedEffectiveRecipe != null && cachedEffectiveRecipe.parallelized() ? Long.MAX_VALUE : 1L,
-                    program.start(), program.tick(), program.finish());
-            reusableProgram = capturedLayout == null ? null : program;
-        }
-        restartModifierVersion = components.modifierVersion();
-        restartStateVersion = components.stateVersion();
-        restartUpgradeRevision = components.upgradeContentRevision();
-        installedProgram = new InstalledRecipeProgram(identity, program, this);
-        pendingCompilationIdentity = null;
-        return installedProgram;
-    }
-
-    public void cancelInstalledProgram() {
-        InstalledRecipeProgram previous = installedProgram;
-        installedProgram = null;
-        pendingCompilationIdentity = null;
-        installedPreparationReady = false;
-        preparedInstalledRound = Long.MIN_VALUE;
-        discardAsyncTickPreparation();
-        if (previous != null) previous.cancel();
-    }
-
-    boolean installedCurrent(InstalledRecipeProgram execution) {
-        return installedCurrent(execution, null);
-    }
-
-    private boolean installedCurrent(InstalledRecipeProgram execution, @Nullable PoolRead pool) {
-        return execution == installedProgram && active() && !controller.isRemoved()
-                && execution.identity().lifecycleEpoch() == controller.lifecycleEpoch()
-                && versionsCurrent(pool) && execution.program().parallelism() == parallelism()
-                && execution.program().versions().effective() == activeRecipe.effectiveExecutionRevision()
-                && (pool == null ? execution.program().versions().catalog() == catalogVersion(activeRecipe.getRecipe().recipePoolId())
-                        : pool.accepts(execution.program().versions().catalog()))
-                && Objects.equals(resourceDomain, controller.resourceDomain());
-    }
-
-    /** BEFORE_RECIPE and recipeTick belong to the BE, including for both non-SYNC modes. */
-    public boolean prepareInstalledTick(long roundId) {
-        return prepareInstalledTick(roundId, null);
-    }
-
-    /** justRefreshed is only valid in the same lane dispatch, immediately after refreshExecution succeeds.
-     * Never retain it across callbacks, lane changes or the BE-to-Post boundary. */
-    public boolean prepareInstalledTick(long roundId, @Nullable InstalledRecipeProgram justRefreshed) {
-        // A repeat BE preparation cannot claim the Post-only grant or discard it as failed preparation.
-        if (quietGrant != null && quietGrant == installedProgram && preparedInstalledRound == roundId
-                && preparedInstalledGameTime == capabilityGameTime()) return false;
-        if (attemptExecuting || ledger.state().phase() != RecipeCommitLedger.Phase.READY
-                || tickAttempt != null && !installedPreparationReady) return false;
-        attemptExecuting = true;
-        try {
-            return prepareInstalledTickAttempt(roundId, justRefreshed);
-        } finally {
-            attemptExecuting = false;
-            if (!installedPreparationReady) discardAsyncTickPreparation();
-        }
-    }
-
-    private boolean prepareInstalledTickAttempt(long roundId, @Nullable InstalledRecipeProgram justRefreshed) {
-        InstalledRecipeProgram execution = installedProgram;
-        // Custom pool and scoped routing providers may return a different result on the next query.
-        boolean reuse = justRefreshed != null && justRefreshed == execution && !justRefreshed.cancelled()
-                && controller.hasFixedExecutionPoolSource()
-                && (activeInputScope == null || activeInputScope.kind() == InputScope.Kind.LEGACY
-                        || components.inputRoutingProvidersAbsent());
-        if (execution == null || (!reuse && !execution.current())) {
-            execution = ensureInstalledProgram();
-            if (execution == null || !execution.current()) return false;
-        }
-        if (finishPending()) return false;
-        long gameTime = capabilityGameTime();
-        if (preparedInstalledRound == roundId && preparedInstalledGameTime == gameTime) return installedPreparationReady;
-        installedPreparationReady = false;
-        boolean callbackFree = asyncTickPreparation == null && capabilityTickFailure == null
-                && !installedBehavior.hasRecipeTick() && components.tickFacetsKnownAbsent();
-        discardAsyncTickPreparation();
-        if (lastInstalledPreparationGameTime == gameTime) return false;
-        lastInstalledPreparationGameTime = gameTime;
-        preparedInstalledRound = roundId;
-        preparedInstalledGameTime = gameTime;
-        if (!beginTickAttempt()) return false;
-        // A custom capability may expose its facet on the next live query, including at BEFORE_RECIPE.
-        if (!callbackFree && (needsRecipeTickContext(installedBehavior) || components.hasTickFacets())) {
-            ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
-            if (!prepareAsyncTickContext(snapshot)) return false;
-            if (!executeTickPhase(CapabilityTickPhase.BEFORE_RECIPE, asyncTickPreparation) || !execution.current()) return false;
-            if (installedBehavior.hasRecipeTick()) {
-                ActiveMachineRecipe preparedRecipe = activeRecipe;
-                try {
-                    installedBehavior.recipeTick().accept(recipeTickContext(asyncTickPreparation));
-                } catch (RuntimeException exception) {
-                    logCallbackFailure("recipeTick", snapshot, preparedRecipe.getRecipe(), exception);
-                } finally {
-                    flushAsyncScreenText();
-                }
+        for (var requirement : effectiveRequirements) {
+            for (var wake : RequirementHandlerRegistry.resourceWakeupsFor(requirement)) {
+                if (wake.reason().name().equals(reason.name()) && wake.failureReasonIds().contains(failure.reason().id())
+                        && (resource == null || wake.matcher().test(resource))) return true;
             }
-        } else if (capabilityTickFailure != null) {
-            handleCapabilityTickResult(CapabilityTickResult.empty());
         }
-        // The initial current() is reusable only across this callback-free main-thread preparation.
-        // Post admission still validates again; never carry this observation across the BE→Post interval.
-        installedPreparationReady = tickAttempt != null && tickAttempt.installed() == execution
-                && (callbackFree ? attemptBound(tickAttempt) : attemptCurrent(tickAttempt));
-        return installedPreparationReady;
+        return false;
     }
 
-    /** Admission still checks the slot, permit and full live binding in Post, before claim or IO. */
-    public boolean deferQuietExecution(InstalledRecipeProgram execution, long round, long gameTime, @Nullable PoolRead pool) {
-        if (execution != installedProgram || execution.cancelled() || installedBehavior == null
-                || installedBehavior.hasRecipeTick() || !components.tickFacetsKnownAbsent()
-                || asyncTickPreparation != null || capabilityTickFailure != null || attemptExecuting || tickAttempt != null
-                || failure != null || status.isPaused() || finishPending() || ledger.state().phase() != RecipeCommitLedger.Phase.READY
-                || ledger.state().finalTickPaid() || activeInputScope != null && activeInputScope.kind() != InputScope.Kind.LEGACY
-                        && !components.inputRoutingProvidersAbsent()
-                || !(pool == null ? execution.current() : installedCurrent(execution, pool))) return false;
-        if (lastInstalledPreparationGameTime == gameTime)
-            return quietGrant == execution && preparedInstalledRound == round;
-        lastInstalledPreparationGameTime = preparedInstalledGameTime = gameTime;
-        preparedInstalledRound = round;
-        installedPreparationReady = false;
-        quietGrant = execution;
-        return true;
-    }
-
-    boolean claimQuietGrant(InstalledRecipeProgram execution, long round, long gameTime) {
-        if (quietGrant != execution || preparedInstalledRound != round || preparedInstalledGameTime != gameTime
-                || execution != installedProgram || lastInstalledAttemptGameTime == gameTime || attemptExecuting
-                || controller.activeWorkMode() != MachineWorkMode.ASYNC || installedBehavior == null || installedBehavior.hasRecipeTick() || !components.tickFacetsKnownAbsent()
-                || capabilityTickFailure != null || asyncTickPreparation != null || !beginTickAttempt()) return false;
-        quietGrant = null;
-        installedPreparationReady = true;
-        return true;
-    }
-
-    boolean claimInstalledAttempt(long gameTime) {
-        return !attemptExecuting && (tickAttempt == null || installedPreparationReady) && claimTickAttempt(gameTime);
-    }
-
-    private boolean claimTickAttempt(long gameTime) {
-        if (lastInstalledAttemptGameTime == gameTime
-                || ledger.state().phase() == RecipeCommitLedger.Phase.RESOURCE_PAID) return false;
-        lastInstalledAttemptGameTime = gameTime;
-        return true;
-    }
-
-    boolean installedPreparationCurrent(long roundId, long gameTime) {
-        return installedPreparationReady && preparedInstalledRound == roundId && preparedInstalledGameTime == gameTime;
-    }
-
-    boolean advanceInstalled(InstalledRecipeProgram execution, boolean currentValidated) {
-        if (attemptExecuting || tickAttempt != null && !installedPreparationReady) return false;
-        attemptExecuting = true;
+    /** One Level-granted business tick. A submitted shared debit may complete later in this Post. */
+    void processTick(Runnable completed) {
+        if (!beginTickAttempt()) { completed.run(); return; }
+        var attempt = tickAttempt;
+        var snapshot = controller.executionRuntimeSnapshot();
+        var behavior = recipeBehavior(snapshot);
+        if (behavior == null) {
+            waiting(failure(BuiltinFailureReasons.RECIPE_BEHAVIOR, FailurePhase.PER_TICK, Map.of()));
+            finishAttempt(attempt, completed);
+            return;
+        }
+        var preparation = prepareTick(snapshot, behavior);
         try {
-            return advanceInstalledAttempt(execution, currentValidated);
-        } finally {
-            installedPreparationReady = false;
-            discardAsyncTickPreparation();
-            attemptExecuting = false;
-        }
-    }
-
-    private boolean advanceInstalledAttempt(InstalledRecipeProgram execution, boolean currentValidated) {
-        if (finishPending()) {
-            if (!execution.finishAttemptReady()) return false;
-            finish();
-            installedCompletion.run();
-            return execution.ledger().state().outputPaid();
-        }
-        if ((!currentValidated && !execution.current()) || errorPaused()) return false;
-        if (controller.activeWorkMode() == MachineWorkMode.SYNC) {
-            long round = controller.getLevel() instanceof ServerLevel level
-                    ? SharedIoCoordinator.get(level).executionRoundId() : 0L;
-            if (!prepareInstalledTickAttempt(round, null)) return false;
-        }
-        if (!installedPreparationReady || preparedInstalledGameTime != capabilityGameTime()
-                || controller.getLevel() instanceof ServerLevel level && preparedInstalledRound
-                != SharedIoCoordinator.get(level).executionRoundId() && SharedIoCoordinator.get(level).executionRoundId() != 0L) return false;
-        RecipeCommitLedger payment = execution.ledger();
-        ActiveMachineRecipe recipe = activeRecipe;
-        TickAttempt attempt = tickAttempt;
-        // executeContinuous immediately checks live versions before any handler/storage operation.
-        if (!attemptBound(attempt) || attempt.installed() != execution
-                || payment.state().phase() != RecipeCommitLedger.Phase.READY) return false;
-        ExecutionStatus previousFailure = failure;
-        if (canAdvanceWithoutEffects(execution, recipe)) {
-            // No native operation or callback lies between the fresh admission and this grant.
-            recipe.applyTickGrant(true, false, currentGameTime());
-            payment.settleNoEffectsTick(recipe.getTick());
-            installedLightweightTicksForTesting++;
-            installedPreparationReady = false;
-            status = CraftingStatus.working();
-            flushAsyncScreenText();
-            installedCompletion.run();
-            syncInstalledProgress(recipe, payment, previousFailure);
-            return true;
-        }
-        long sequence = payment.state().sequence();
-        try (Transaction transaction = Transaction.openRoot()) {
-            ExecutionStatus rejected = execution.executeContinuous(transaction);
-            if (!attemptCurrent(attempt)) return false;
-            if (rejected != null) {
-                waiting(rejected);
-                return false;
+            if (!executeTickPhase(CapabilityTickPhase.BEFORE_RECIPE, preparation)) { finishAttempt(attempt, completed); return; }
+            if (behavior.hasRecipeTick()) {
+                var tick = recipeTickContext(preparation);
+                try { behavior.recipeTick().accept(tick); }
+                catch (RuntimeException exception) { logCallbackFailure("recipeTick", snapshot, recipe(), exception); }
+                finally { flushScreenTextReplacements(tick.machineContext().screenText()); }
             }
-            payment.markResourcePaid(recipe.getTick(), recipe.needsFinishCommit(), transaction);
-            transaction.commit();
+            if (!attemptCurrent(attempt)) { finishAttempt(attempt, completed); return; }
+            payTickRequirements(preparation, completed);
         } catch (RuntimeException exception) {
-            pausePaymentFailure(payment, sequence, exception);
-            return false;
+            pausePaymentFailure(attempt.payment(), attempt.payment().state().sequence(), exception);
+            finishAttempt(attempt, completed);
         }
-        installedPreparationReady = false;
-        if (!attemptCurrent(attempt)) return true;
-        // A successful prefetch consumption already validated this attempt after its callbacks.
-        if (!consumePaidPrefetch(payment)) return false;
-        completePaidTick(asyncTickPreparation, recipe, payment, attempt);
-        flushAsyncScreenText();
-        if (!attemptCurrent(attempt)) {
-            installedCompletion.run();
-            return true;
-        }
-        if (execution.finishAttemptReady()) finish();
-        installedCompletion.run();
-        syncInstalledProgress(recipe, payment, previousFailure);
-        return true;
     }
 
-    private boolean canAdvanceWithoutEffects(InstalledRecipeProgram execution, ActiveMachineRecipe recipe) {
-        return !recipe.needsFinishCommit() && !recipe.isFinishPending() && failure == null
-                && capabilityTickFailure == null && asyncTickPreparation == null && prefetch.isEmpty()
-                && !installedBehavior.hasRecipeTick() && components.tickFacetsKnownAbsent()
-                && execution.hasNoContinuousRequirements() && perTickRequirements().isEmpty();
-    }
-
-    private void syncInstalledProgress(ActiveMachineRecipe recipe, RecipeCommitLedger payment,
-                                       @Nullable ExecutionStatus previousFailure) {
-        if (activeRecipe == recipe && ledger == payment && !recipe.isFinishPending()
-                && failure == null && previousFailure == null) controller.syncRecipeRuntimeProgress(this);
-        else controller.syncRecipeRuntimeFailure(this);
-    }
-
-    int installedLightweightTicksForTesting() { return installedLightweightTicksForTesting; }
-
-    private boolean errorPaused() { return ledger.state().phase() == RecipeCommitLedger.Phase.ERROR_PAUSED; }
-
-    int programCompileCountForTesting() { return programCompileCountForTesting; }
-    int startTopologyBuildsForTesting() { return startTopologyBuilds; }
-
-    int installedPlanningContextBuildCountForTesting() { return installedPlanningContextBuildCountForTesting; }
-
-    CraftingContext bindInstalledPlanningContext() {
-        installedPlanningContextBuildCountForTesting++;
-        return context(controller.executionRuntimeSnapshot());
-    }
-
-    Map<Integer, OutputPolicy> installedTickOutputPolicies(List<MachineRequirement> requirements) {
-        return Map.copyOf(tickOutputPolicies(requirements));
-    }
-
-    List<MachineRequirement> installedTickRequirements() { return perTickRequirements(); }
-
-    @Nullable List<MachineRequirement> installedFinishRequirements() { return installedFinishRequirements; }
-
-    ExecutionStatus executeFixedTick(CraftingContext planningContext, List<MachineRequirement> requirements,
-                                    List<Integer> indexes, Map<Integer, OutputPolicy> policies, TransactionContext transaction) {
-        // Capabilities are stable bindings, not quantities: every handler reads live storage for this attempt.
-        if (installedTickPlanner == null) installedTickPlanner = new RequirementPlanner();
-        PlanningResult result = planningContext.planInstalledTick(installedTickPlanner, requirements, parallelism(), policies, indexes);
-        if (!result.successful() || result.plan() == null) return result.failure() == null
-                ? failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of()) : result.failure();
-        if (result.plan().commit(transaction)) return null;
-        return result.plan().failure() == null ? failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of())
-                : result.plan().failure();
-    }
-
-    ExecutionStatus invalidInstalledStatus() {
-        return failure(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME, Map.of());
-    }
-
-    ExecutionStatus resourceCommitFailure(boolean output, int index, long required, long available) {
-        Identifier source = EnergyRequirement.TYPE.id();
-        return ExecutionStatus.blocked(source, source, FailureOccurrence.at(output ? BuiltinFailureReasons.MISSING_OUTPUT
-                : BuiltinFailureReasons.MISSING_INPUT, source, FailurePhase.CAPABILITY_COMMIT,
-                recipe() == null ? null : recipe().id(), index, Map.of("required", Long.toString(required),
-                        "available", Long.toString(available), "shortfall", Long.toString(Math.max(0L, required - available)))));
-    }
-
-    private Map<Integer, OutputPolicy> tickOutputPolicies(List<MachineRequirement> requirements) {
+    private void payTickRequirements(ProcessingTick preparation, Runnable completed) {
+        var attempt = preparation.attempt;
+        var requirements = perTickRequirements();
+        var indexes = cachedPerTickRequirementIndexes;
         Map<Integer, OutputPolicy> policies = new LinkedHashMap<>();
-        for (int index = 0; index < requirements.size(); index++) {
-            if (isPerTickOutput(requirements.get(index))) policies.put(index, activeRecipe.getRecipe().allowPartialOutputs()
-                    ? OutputPolicy.ALLOW_PARTIAL : OutputPolicy.REQUIRE_FULL);
+        if (recipe().allowPartialOutputs()) for (int i = 0; i < requirements.size(); i++) {
+            if (requirements.get(i).io() == IOType.OUTPUT) policies.put(indexes.get(i), OutputPolicy.ALLOW_PARTIAL);
         }
-        return policies;
+        var pricing = new PlanningContext(parallelism(), -1, false, new PlanningReservations(), policies,
+                components.inputRouting(), activeInputScope, new Sampling());
+        Consumer<PlanningResult> settle = result -> {
+            long sequence = attempt.payment().state().sequence();
+            try {
+                if (!attemptCurrent(attempt)) return;
+                if (!result.successful()) { waiting(result.failure()); return; }
+                try (var tx = Transaction.openRoot()) {
+                    if (!result.plan().commit(tx)) { waiting(result.plan().failure()); return; }
+                    if (!attemptCurrent(attempt)) return;
+                    attempt.payment().markResourcePaid(activeRecipe.getTick(), activeRecipe.needsFinishCommit(), tx);
+                    tx.commit();
+                }
+                if (attemptCurrent(attempt) && consumePaidPrefetch(attempt.payment()))
+                    completePaidTick(preparation, attempt.recipe(), attempt.payment(), attempt);
+            } catch (RuntimeException exception) {
+                pausePaymentFailure(attempt.payment(), sequence, exception);
+            } finally { finishAttempt(attempt, completed); }
+        };
+        if (!components.recipeInputPorts().queueSharedTick(controller, requirements, indexes, totalTick(), pricing,
+                () -> attemptCurrent(attempt), settle)) {
+            settle.accept(new RequirementPlanner().planFixed(requirements, components.capabilities(), pricing, indexes));
+        }
     }
+
+    private void finishAttempt(TickAttempt attempt, Runnable completed) {
+        if (tickAttempt == attempt) tickAttempt = null;
+        completed.run();
+    }
+
+    boolean errorPaused() { return ledger.state().phase() == RecipeCommitLedger.Phase.ERROR_PAUSED; }
 
     private Map<Integer, OutputPolicy> outputPolicies(List<MachineRequirement> requirements) {
         Map<Integer, OutputPolicy> policies = new LinkedHashMap<>();
@@ -692,7 +301,7 @@ public final class CraftingRuntime {
         return policies;
     }
 
-    private List<MachineRequirement> compiledFinishRequirements(List<MachineRequirement> source, List<MachineOutput> sourceOutputs) {
+    private List<MachineRequirement> compiledFinishRequirements(List<MachineRequirement> source, List<MachineOutput> sourceOutputs, boolean pricing) {
         List<MachineRequirement> requirements = new ArrayList<>();
         List<MachineOutput> outputs = sourceOutputs.stream()
                 .filter(output -> output == null || output.outputType() == null || !isPerTickOutput(output)).toList();
@@ -701,25 +310,23 @@ public final class CraftingRuntime {
             if (requirement.io() != IOType.OUTPUT || isPerTickOutput(requirement)) continue;
             if (!OutputRegistry.matchesOutputRequirement(requirement)) requirements.add(requirement);
             else if (outputIndex < outputs.size()) {
-                requirements.add(finishRequirement(outputs.get(outputIndex++), requirement.tags()));
+                requirements.add(finishRequirement(outputs.get(outputIndex++), requirement.tags(), pricing));
             }
         }
         while (outputIndex < outputs.size()) {
-            requirements.add(finishRequirement(outputs.get(outputIndex++), List.of()));
+            requirements.add(finishRequirement(outputs.get(outputIndex++), List.of(), pricing));
         }
-        return List.copyOf(requirements);
+        return requirements;
     }
 
-    private MachineRequirement finishRequirement(MachineOutput output, List<String> tags) {
-        if (output == null || !Float.isFinite(output.chance()) || output.chance() < 0F || output.chance() > 1F
-                || output instanceof MachineOutput.ItemOutput item && item.stack().isEmpty()
-                || output instanceof MachineOutput.FluidOutput fluid && fluid.stack().isEmpty()) {
+    private @Nullable MachineRequirement finishRequirement(MachineOutput output, List<String> tags, boolean pricing) {
+        if (output == null || !OutputRegistry.isCanonical(output) || !Float.isFinite(output.chance()) || output.chance() < 0 || output.chance() > 1) {
             throw new IllegalArgumentException("Recipe outputs must contain valid, non-empty values");
         }
-        MachineRequirement requirement = OutputRegistry.toRequirement(output, tags);
-        if (requirement == null || requirement.io() != IOType.OUTPUT
-                || requirement instanceof ItemRequirement item && item.stack().isEmpty()
-                || requirement instanceof FluidRequirement fluid && fluid.stack().isEmpty()) {
+        // Codec-only declarations can still be replaced by beforeFinish. They have no native quantity to freeze.
+        MachineRequirement requirement = pricing ? OutputRegistry.tryToRequirement(output, tags) : OutputRegistry.toRequirement(output, tags);
+        if (pricing && requirement == null) return null;
+        if (requirement == null || requirement.io() != IOType.OUTPUT || requirement.ioAmount().orElse(1L) <= 0L) {
             throw new IllegalArgumentException("Output type must produce an output requirement: " + output.outputType().id());
         }
         return requirement;
@@ -735,7 +342,7 @@ public final class CraftingRuntime {
         if (paid) {
             failure = rejected;
             status = CraftingStatus.failure(failureUnloc(rejected));
-            discardAsyncTickPreparation();
+            tickAttempt = null;
         } else {
             waiting(rejected);
         }
@@ -763,13 +370,10 @@ public final class CraftingRuntime {
         payment.settleTick(recipe.getTick(), recipe.isFinishPending());
     }
 
-    private void completePaidTick(@Nullable AsyncTickPreparation preparation, ActiveMachineRecipe recipe,
+    private void completePaidTick(@Nullable ProcessingTick preparation, ActiveMachineRecipe recipe,
                                   RecipeCommitLedger payment, TickAttempt attempt) {
         // Both callers validated immediately before entering; no external operation intervenes.
         if (!attemptBound(attempt)) return;
-        if (preparation == null && components.hasTickFacets()) {
-            preparation = prepareTick(controller.currentRuntimeSnapshot(), installedBehavior);
-        }
         if (preparation != null && !executeTickPhase(CapabilityTickPhase.AFTER_INPUTS, preparation)) {
             if (attemptCurrent(attempt)) {
                 recipe.applyTickGrant(true, false, currentGameTime());
@@ -798,14 +402,6 @@ public final class CraftingRuntime {
         status = CraftingStatus.working();
     }
 
-    ExecutionStatus resourceFailure(boolean output, int index, long required, long available) {
-        Identifier source = EnergyRequirement.TYPE.id();
-        return ExecutionStatus.blocked(source, source, FailureOccurrence.at(output ? BuiltinFailureReasons.MISSING_OUTPUT
-                : BuiltinFailureReasons.MISSING_ENERGY, source, FailurePhase.REQUIREMENT_PLAN,
-                recipe() == null ? null : recipe().id(), index, Map.of("required", Long.toString(required),
-                        "available", Long.toString(available), "shortfall", Long.toString(Math.max(0L, required - available)))));
-    }
-
     public void setScreenText(@Nullable ControllerScreenText screenText) {
         this.screenText = screenText;
     }
@@ -816,7 +412,7 @@ public final class CraftingRuntime {
         return preparePatternStart(recipe, requestedParallelism, requestCapabilities, null);
     }
 
-    /** Probe live, source-scoped inputs and output space without invoking hooks, reserving a lane or paying. */
+    /** Probe live, source-scoped inputs without invoking hooks, reserving a lane or paying. */
     public long probeHostedPattern(EffectiveRecipe recipe, List<MachineCapability> inputs, BlockPos source) {
         return probeHostedPattern(recipe, inputs, source, false);
     }
@@ -826,13 +422,13 @@ public final class CraftingRuntime {
     }
 
     private long probeHostedPattern(EffectiveRecipe recipe, List<MachineCapability> inputs, BlockPos source, boolean preview) {
-        var runtime = controller.currentRuntimeSnapshot();
+        var runtime = controller.executionRuntimeSnapshot();
         if (AsyncRequirementPlanner.capturedRequirementFailure(runtime, recipe.requirements()) != null) return 0;
         var context = new CraftingContext(components.capabilitySnapshot(), contextModifiers(runtime))
                 .forPatternStart(inputs, source);
         var facets = prefetchFacets(inputs);
-        var planned = context.planStartRequirements(startRequirements(recipe.requirements(), facets),
-                recipe.parallelismLimit(), false);
+        var indexes = startInputIndexes(recipe.requirements(), facets);
+        var planned = context.planRequirements(indexes.stream().map(recipe.requirements()::get).toList(), recipe.parallelismLimit(), Map.of(), indexes);
         if (!planned.successful() || planned.plan() == null) return 0;
         long limit = planned.plan().parallelism();
         if (facets.isEmpty() || prefetchedEnergyFits(recipe, limit, facets, preview)) return limit;
@@ -857,13 +453,7 @@ public final class CraftingRuntime {
     public @Nullable PreparedStart prepareHostedPatternStart(MachineRecipe recipe, long parallelism,
                                                              List<MachineCapability> inputs, BlockPos source) {
         PreparedStart prepared = preparePatternStart(recipe, parallelism, inputs, source);
-        if (prepared != null) {
-            if (!exactPatternOutputsFit(prepared, prepared.plan().parallelism())) {
-                releasePatternStart(prepared);
-                return null;
-            }
-            pendingExactPatternStart = true;
-        }
+        if (prepared != null) pendingExactPatternStart = true;
         return prepared;
     }
 
@@ -876,23 +466,12 @@ public final class CraftingRuntime {
         if (prepared.plan().parallelism() != recipeParallelism
                 || !strictPatternAmounts(prepared.effective(), recipeParallelism)
                 || !samePromisedOutputs(prepared.recipe().outputs(), prepared.effective().outputs(), recipeParallelism)
-                || !exactPatternOutputsFit(prepared, recipeParallelism)) {
+                || pendingPatternStart != prepared || !preparedStartCurrent(prepared)) {
             releasePatternStart(prepared);
             return null;
         }
         pendingExactPatternStart = true;
         return prepared;
-    }
-
-    private boolean exactPatternOutputsFit(PreparedStart prepared, long parallelism) {
-        try {
-            PlanningResult output = new CraftingContext(components.capabilitySnapshot(), contextModifiers(prepared.runtime()))
-                    .planOutputs(prepared.recipe().source(), prepared.effective().outputs(), parallelism);
-            return output.successful() && output.plan() != null && output.plan().parallelism() == parallelism
-                    && output.plan().outputSimulations().stream().allMatch(result -> result.accepted() == result.requested());
-        } catch (RuntimeException exception) {
-            return false;
-        }
     }
 
     public boolean requiresPatternRequest() { return requiresPatternRequest; }
@@ -908,15 +487,31 @@ public final class CraftingRuntime {
         }
     }
 
+    private static Map<Object, Long> promisedOutputTotals(List<MachineOutput> outputs, long parallelism) {
+        Map<Object, Long> totals = new LinkedHashMap<>();
+        for (MachineOutput output : outputs) {
+            long amount = MachineOutput.scaledAmount(output);
+            if (amount <= 0L) throw new IllegalArgumentException("Invalid output amount");
+            Object identity = output.patternPromiseIdentity();
+            if (identity == null) throw new IllegalArgumentException("Unknown output identity");
+            // Two independent rolls cannot be replaced by one roll for twice the quantity.
+            Object key = List.of(output.outputType(), identity, output.chance());
+            if (output.chance() != 1F) key = List.of(key, amount);
+            totals.merge(key, Math.multiplyExact(amount, parallelism), Math::addExact);
+        }
+        return totals;
+    }
+
     private boolean strictPatternAmounts(RecipeStartContext.ExecutionSnapshot effective, long parallelism) {
         try {
             Map<Object, Long> totals = new LinkedHashMap<>();
             var ops = registryAccess() == null ? JsonOps.INSTANCE : registryAccess().createSerializationContext(JsonOps.INSTANCE);
             for (MachineRequirement requirement : effective.requirements()) {
                 var amount = requirement.batchAmount(effective.duration());
-                if (amount.isEmpty()) continue;
+                if (amount.isEmpty() || amount.getAsLong() == 0L) continue;
                 if (amount.getAsLong() < 0L) return false;
-                totals.merge(requirement.batchIdentity(ops), Math.multiplyExact(amount.getAsLong(), parallelism), Math::addExact);
+                var key = List.of(requirement.type().id(), requirement.io(), requirement.tags(), requirement.batchIdentity(ops));
+                totals.merge(key, Math.multiplyExact(amount.getAsLong(), parallelism), Math::addExact);
             }
             return true;
         } catch (RuntimeException exception) {
@@ -924,29 +519,12 @@ public final class CraftingRuntime {
         }
     }
 
-    private static Map<Object, Long> promisedOutputTotals(List<MachineOutput> outputs, long parallelism) {
-        Map<Object, Long> totals = new LinkedHashMap<>();
-        for (MachineOutput output : outputs) {
-            if (output instanceof MachineOutput.ItemOutput item && item.components().hasNonExactValues()) {
-                throw new IllegalArgumentException("Non-exact output components");
-            }
-            long amount = MachineOutput.scaledAmount(output);
-            if (amount <= 0L) throw new IllegalArgumentException("Invalid output amount");
-            Object key = output.resourceIdentity();
-            if (key == null) {
-                key = MachineOutput.CODEC.encodeStart(JsonOps.INSTANCE, output).getOrThrow();
-            }
-            totals.merge(List.of(output.outputType(), key, output.chance()), Math.multiplyExact(amount, parallelism), Math::addExact);
-        }
-        return totals;
-    }
-
     public @Nullable PreparedStart preparePatternStart(MachineRecipe recipe, long requestedParallelism,
                                                         List<MachineCapability> requestCapabilities,
                                                         @Nullable BlockPos requestSource) {
-        if (recipe == null || requestedParallelism <= 0 || active() || patternStartReserved
+        if (recipe == null || requestedParallelism <= 0 || active() || errorPaused() || patternStartReserved
                 || pendingPatternStart != null || !patternOwnerCurrent()) return null;
-        ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
         long lifecycle = controller.lifecycleEpoch();
         RecipeCommitLedger originalLedger = ledger;
         BlockEntity sourceOwner = requestSource == null || controller.getLevel() == null ? null
@@ -988,7 +566,7 @@ public final class CraftingRuntime {
         if (!startAttemptCurrent(lifecycle, originalLedger) || !patternOwnerCurrent()
                 || !patternSourceCurrent(sourceOwner)
                 || pendingPatternStart != null || pendingPaymentStart != null) return null;
-        ControllerRuntimeSnapshot current = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot current = controller.executionRuntimeSnapshot();
         if (current.structure().version() != runtime.structure().version()
                 || current.capabilityVersion() != runtime.capabilityVersion()
                 || current.modifierVersion() != runtime.modifierVersion()
@@ -1016,8 +594,8 @@ public final class CraftingRuntime {
                     .noneMatch(port -> port.position().equals(requestSource))) return null;
             patternContext = patternContext.forPatternStart(requestCapabilities, requestSource);
         }
-        PlanningResult result = patternContext.planInputs(startRequirements(requirements, facets), effectiveParallelism,
-                Set.of(), Set.of());
+        var indexes = startInputIndexes(requirements, facets);
+        PlanningResult result = patternContext.planRequirements(indexes.stream().map(requirements::get).toList(), effectiveParallelism, Map.of(), indexes);
         CraftingPlan plan = result.plan();
         if (!result.successful() || plan == null) return null;
         List<Allocation> prefetches = planPrefetches(requirements, effective.duration(), plan.parallelism(), facets);
@@ -1027,7 +605,7 @@ public final class CraftingRuntime {
         if (!startAttemptCurrent(lifecycle, originalLedger) || !patternOwnerCurrent() || !patternSourceCurrent(sourceOwner)
                 || pendingPatternStart != null || pendingPaymentStart != null || patternStartReserved
                 || !Objects.equals(domain, controller.resourceDomain()) || !preparedStartCurrent(prepared)
-                || requestSource != null && !controller.currentRuntimeSnapshot().linkedPortPositions().contains(requestSource)) {
+                || requestSource != null && !controller.executionRuntimeSnapshot().linkedPortPositions().contains(requestSource)) {
             EnergyPrefetchPlanner.discard(prefetches);
             return null;
         }
@@ -1057,8 +635,9 @@ public final class CraftingRuntime {
     }
 
     public boolean reservePatternStart() {
-        if (active() || patternStartReserved || !reserveStartSlot()) return false;
+        if (active() || errorPaused() || patternStartReserved || !patternOwnerCurrent()) return false;
         patternStartReserved = true;
+        if (pendingPatternStart != null) controller.recipeRuntime().updateSlot(this, pendingPatternStart.recipe().source().id());
         return true;
     }
 
@@ -1072,7 +651,7 @@ public final class CraftingRuntime {
         pendingPatternDomain = null;
         pendingPaymentStart = null;
         patternStartReserved = false;
-        releaseStartSlot();
+        if (!active()) controller.recipeRuntime().updateSlot(this, null);
         if (payment != null) releasePreparedPrefetches(payment.prepared());
         if (prepared != null && (payment == null || payment.prepared() != prepared)) releasePreparedPrefetches(prepared);
     }
@@ -1093,70 +672,10 @@ public final class CraftingRuntime {
         return commitPatternStart(prepared, ignored -> { });
     }
 
-    /** Commits a prepared pattern start with related storage writes in the same input transaction. */
-    public boolean commitPatternStart(PreparedStart prepared, Consumer<TransactionContext> transactionWrites) {
-        if (!patternStartReserved || active() || prepared == null || prepared != pendingPatternStart) return false;
-        if (!preparedStartCurrent(prepared)) {
-            discardPatternStart(prepared);
-            return false;
-        }
-        boolean committed = false;
-        RecipeCommitLedger payment = ledger;
-        long lifecycle = controller.lifecycleEpoch();
-        pendingPaymentStart = prepared;
-        try (Transaction transaction = Transaction.openRoot()) {
-            ExecutionStatus commitFailure = commitPreparedStart(prepared, transaction);
-            if (commitFailure != null) {
-                fail(commitFailure);
-                return false;
-            }
-            transactionWrites.accept(transaction);
-            if (!patternStartCurrentBeforeRootCommit(prepared, payment)) return false;
-            transaction.commit();
-            committed = true;
-        } catch (RuntimeException exception) {
-            committed = payment.state().phase() == RecipeCommitLedger.Phase.RESOURCE_PAID;
-            if (!committed) throw exception;
-            payment.pauseAfterCommitFailure();
-            MMCR.LOG.warn("Pattern start paid before notification failure: controller={}", controller.getBlockPos(), exception);
-        } finally {
-            if (pendingPaymentStart == prepared) pendingPaymentStart = null;
-            if (!committed) discardPatternStart(prepared);
-        }
-        if (payment != ledger || lifecycle != controller.lifecycleEpoch()) {
-            releasePaidStartPrefetches(prepared);
-            return false;
-        }
-        activatePatternStart(prepared);
-        return true;
-    }
-
-    boolean commitPatternPlan(PreparedStart prepared, TransactionContext transaction) {
-        if (!patternStartReserved || active() || prepared == null || prepared != pendingPatternStart) return false;
-        if (!preparedStartCurrent(prepared)) {
-            discardPatternStart(prepared);
-            return false;
-        }
-        pendingPaymentStart = prepared;
-        ExecutionStatus commitFailure = commitPreparedStart(prepared, transaction);
-        if (commitFailure == null) return true;
-        fail(commitFailure);
-        return false;
-    }
-
     /** The caller retains this journal through notifications, even if cancellation replaces the runtime ledger. */
     @Nullable RecipeCommitLedger patternStartPayment(PreparedStart prepared) {
         PendingPrefetchStart payment = pendingPrefetchStart;
         return payment != null && payment.prepared() == prepared ? payment.payment() : null;
-    }
-
-    /** Payment is still provisional here: root commit, rather than markResourcePaid, ends the unpaid fence. */
-    boolean patternStartCurrentBeforeRootCommit(PreparedStart prepared, @Nullable RecipeCommitLedger payment) {
-        PendingPrefetchStart pending = pendingPrefetchStart;
-        return patternStartReserved && prepared != null && prepared == pendingPatternStart
-                && pendingPaymentStart == prepared && pending != null && pending.prepared() == prepared
-                && pending.payment() == payment && startAttemptCurrent(pending.lifecycle(), payment)
-                && preparedStartCurrent(prepared);
     }
 
     void releasePreparedPrefetches(PreparedStart prepared) {
@@ -1210,7 +729,7 @@ public final class CraftingRuntime {
 
     private boolean patternOwnerCurrent() {
         return !controller.isRemoved() && (!(controller.getLevel() instanceof ServerLevel level)
-                || level.getBlockEntity(controller.getBlockPos()) == controller);
+                || controller.recipeExecutionEligible(level));
     }
 
     private boolean patternSourceCurrent(@Nullable BlockEntity owner) {
@@ -1224,40 +743,44 @@ public final class CraftingRuntime {
 
     boolean activatePatternStart(PreparedStart prepared) {
         PendingPrefetchStart payment = pendingPrefetchStart;
-        if (payment == null || payment.prepared() != prepared) return false;
+        if (payment == null || payment.prepared() != prepared || payment.payment().state().paidAttempts() == 0L) return false;
         if (payment.payment() != ledger || payment.lifecycle() != controller.lifecycleEpoch()) {
             releasePaidStartPrefetches(prepared);
             return false;
         }
         pendingPrefetchStart = null;
-        cancelInstalledProgram();
+        tickAttempt = null;
         pendingPaymentStart = null;
         activeRecipe = acceptedRecipe;
         requiresPatternRequest = pendingExactPatternStart;
         activeRecipe.setParallelism(prepared.plan().parallelism());
-        startPlan = prepared.plan();
         setActiveInputScope(prepared.plan().inputScope());
         finishPlan = null;
         effectiveRequirements = MachineRequirement.copyList(prepared.effective().requirements().stream()
                 .map(MachineRequirement::copyOf).toList());
         effectiveOutputs = MachineOutput.copyList(prepared.effective().outputs());
         presentationEpoch++;
+        ActiveMachineRecipe activatingRecipe = activeRecipe;
         prefetch.activate(prepared.prefetches(), effectiveRequirements, activeRecipe.getParallelism());
+        if (ledger != payment.payment() || activeRecipe != activatingRecipe
+                || controller.lifecycleEpoch() != payment.lifecycle()) return false;
         Set<Integer> admittedInputs = new HashSet<>();
         for (int index = 0; index < effectiveRequirements.size(); index++) {
             if (activeRecipe.inputConsumptionPlan().consumedBatches(index) > 0) admittedInputs.add(index);
         }
-        captureInputState(effectiveRequirements, prepared.plan(), prepared.energyInputsExcluded(), admittedInputs);
+        captureInputState(effectiveRequirements, prepared.plan(), admittedInputs);
         captureVersions(prepared.runtime());
         pendingPatternStart = null;
+        pendingExactPatternStart = false;
+        pendingPatternSourceOwner = null;
         pendingPatternSource = null;
         pendingPatternDomain = null;
         patternStartReserved = false;
-        releaseStartSlot();
         status = CraftingStatus.working();
         failure = null;
         ledger.settleTick(0, false);
         if (errorPaused()) restoreFailure(failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of()));
+        controller.recipeRuntime().track(this);
         controller.onPatternStartCommitted();
         return true;
     }
@@ -1296,9 +819,6 @@ public final class CraftingRuntime {
      */
     private record PendingPrefetchStart(PreparedStart prepared, RecipeCommitLedger payment, long lifecycle) { }
 
-    public CraftingStatus start(MachineRecipe recipe, long requestedParallelism) {
-        return start(recipe, requestedParallelism, null);
-    }
 
     /** Start preparation does not pay resources or admit an execution. @author howxu <dev@howxu.cn> */
     public enum PreparationResult { READY, DEFERRED, FAILED, CANCELLED }
@@ -1307,7 +827,7 @@ public final class CraftingRuntime {
     public record StartPreparation(PreparationResult result,
                                    @Nullable RecipeStartContext.ExecutionSnapshot execution) { }
 
-    /** Executes the start behavior callback before a shared-IO transaction is requested. */
+    /** Executes the start behavior callback before shared-IO native admission is requested. */
     public StartPreparation prepareStartAttempt(MachineRecipe recipe, long requestedParallelism) {
         if (active() || patternStartReserved || pendingPatternStart != null || pendingPaymentStart != null) {
             return new StartPreparation(PreparationResult.DEFERRED, null);
@@ -1341,7 +861,7 @@ public final class CraftingRuntime {
 
     private StartPreparation prepareStartAttempt(MachineRecipe recipe, long requestedParallelism,
                                                  long lifecycle, RecipeCommitLedger originalLedger) {
-        ControllerRuntimeSnapshot runtime = controller.recipeExecutionSnapshot();
+        ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
         if (!recipeBelongsToMachine(recipe)) {
             fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START,
                     Map.of("reason", "recipe_pool")));
@@ -1404,112 +924,125 @@ public final class CraftingRuntime {
         return lifecycle == controller.lifecycleEpoch() && payment == ledger && !active();
     }
 
-    /** Nullable compatibility bridge for callers that do not need the preparation outcome. */
-    public @Nullable RecipeStartContext.ExecutionSnapshot prepareAsyncStart(MachineRecipe recipe, long requestedParallelism) {
-        return prepareStartAttempt(recipe, requestedParallelism).execution();
+    private FrozenFinishBatch priceFinishBatch(PreparedStart prepared, DoubleSupplier random) {
+        return FrozenFinishBatch.price(compiledFinishRequirements(prepared.effective().requirements(),
+                prepared.effective().outputs(), true), prepared.plan().parallelism(), random);
     }
 
-    public CraftingStatus start(MachineRecipe recipe, long requestedParallelism,
-                                @Nullable RecipeStartContext.ExecutionSnapshot preparedStart) {
-        if (active() || patternStartReserved || pendingPatternStart != null || pendingPaymentStart != null) return status;
-        if (recipe == null || requestedParallelism <= 0) {
-            return fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START, Map.of()));
+    /** Price a base candidate against its current input scope. A submitted debit is not a running process. */
+    public void submitCandidate(MachineRecipe recipe, long maximum, @Nullable InputScope scope, BooleanSupplier valid,
+                                Consumer<Boolean> completion) {
+        submitCandidate(recipe, maximum, scope, valid, completion, Math::random);
+    }
+
+    void submitCandidate(MachineRecipe recipe, long maximum, @Nullable InputScope scope, BooleanSupplier valid,
+                         Consumer<Boolean> completion, DoubleSupplier random) {
+        StartPreparation preparation = prepareStartAttempt(recipe, maximum);
+        if (preparation.result() != PreparationResult.READY || !valid.getAsBoolean() || !patternOwnerCurrent()) {
+            completion.accept(false);
+            return;
         }
+        ControllerRuntimeSnapshot snapshot = controller.executionRuntimeSnapshot();
+        var definition = resolve(recipe, snapshot);
+        var execution = preparation.execution();
+        var requirements = execution.requirements();
+        var facets = prefetchFacets(List.of());
+        long limit = Math.min(maximum, definition.parallelismLimit());
+        var indexes = startInputIndexes(requirements, facets);
+        var inputs = indexes.stream().map(requirements::get).toList();
+        var sampled = new Sampling(random);
+        boolean fractional = inputs.stream().anyMatch(input -> input.consumeChance() > 0F && input.consumeChance() < 1F);
+        var pricing = new CraftingContext(components.capabilitySnapshot(), contextModifiers(snapshot), scope,
+                fractional ? Sampling.nominalInputs() : sampled);
+        var price = pricing.planRequirements(inputs, limit, Map.of(), indexes);
+        if (!price.successful() || !valid.getAsBoolean()) {
+            if (price.failure() != null) fail(price.failure());
+            completion.accept(false);
+            return;
+        }
+        long batches = price.plan().parallelism();
+        var selectedScope = price.plan().inputScope();
+        var actual = fractional ? new CraftingContext(components.capabilitySnapshot(), contextModifiers(snapshot), selectedScope, sampled)
+                .planRequirements(inputs, batches, Map.of(), indexes) : price;
+        if (!actual.successful() || actual.plan().parallelism() != batches || !valid.getAsBoolean()) {
+            if (actual.failure() != null) fail(actual.failure());
+            completion.accept(false);
+            return;
+        }
+        var priced = new PreparedStart(definition, snapshot, execution, actual.plan(), List.of());
+        var outputs = priceFinishBatch(priced, random);
+        var payment = new RecipeCommitLedger();
         long lifecycle = controller.lifecycleEpoch();
-        RecipeCommitLedger originalLedger = ledger;
-        PreparedStart prepared;
-        List<MachineRequirement> executionRequirements;
-        List<MachineOutput> executionOutputs;
-        List<Allocation> prefetches = List.of();
-        try {
-            if (!reserveStartSlot()) return status;
-            ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
-            if (!recipeBelongsToMachine(recipe)) {
-                return fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START,
-                        Map.of("reason", "recipe_pool")));
+        ledger = payment;
+        pendingPaymentStart = priced;
+        BooleanSupplier current = () -> ledger == payment && pendingPaymentStart == priced
+                && lifecycle == controller.lifecycleEpoch() && valid.getAsBoolean() && preparedStartCurrent(priced);
+        var binding = components.recipeInputPorts();
+        var debit = new PlanningContext(batches, 0, false, new PlanningReservations(), Map.of(),
+                components.inputRouting(), selectedScope, sampled);
+        binding.submitStart(controller, inputs, indexes, debit, actual, current, planned -> {
+            boolean started = false;
+            try {
+                if (!current.getAsBoolean()) return;
+                if (!planned.successful()) { fail(planned.failure()); return; }
+                var prefetches = planPrefetches(requirements, execution.duration(), batches, facets);
+                if (prefetches == null) {
+                    fail(failure(BuiltinFailureReasons.MISSING_ENERGY, FailurePhase.RECIPE_START, Map.of()));
+                    return;
+                }
+                if (!current.getAsBoolean()) { EnergyPrefetchPlanner.discard(prefetches); return; }
+                var prepared = new PreparedStart(definition, snapshot, priced.catalogVersion(), execution,
+                        planned.plan(), prefetches, List.of(), !facets.isEmpty());
+                pendingPaymentStart = prepared;
+                frozenFinish = outputs;
+                finishStartPayment(prepared, payment, lifecycle);
+                started = ledger == payment && active() && recipe() == recipe && payment.state().paidAttempts() > 0;
+            } finally {
+                if (ledger == payment && !active()) {
+                    if (pendingPaymentStart == priced) pendingPaymentStart = null;
+                    frozenFinish = null;
+                }
+                completion.accept(started);
             }
-            if (!runtime.moduleConnectionStatus().canRunRecipe(recipe.requiredHostIds())) {
-                return fail(failure(BuiltinFailureReasons.MODULE_CONNECTION, FailurePhase.RECIPE_START, Map.of()));
-            }
-            RecipeBehavior behavior = recipeBehavior(runtime);
-            if (behavior == null) {
-                return fail(failure(BuiltinFailureReasons.RECIPE_BEHAVIOR, FailurePhase.RECIPE_START, Map.of()));
-            }
-            RecipeStartContext.ExecutionSnapshot effective = preparedStart == null
-                    ? prepareAsyncStart(recipe, requestedParallelism) : preparedStart;
-            if (!startAttemptCurrent(lifecycle, originalLedger)) return status;
-            if (effective == null) {
-                releaseStartSlot();
-                return status;
-            }
-            runtime = controller.recipeExecutionSnapshot();
-            EffectiveRecipe effectiveRecipe = resolve(recipe, runtime);
-            long effectiveParallelism = Math.max(1L, Math.min(requestedParallelism,
-                    effectiveRecipe.parallelismLimit()));
-            List<MachineRequirement> requirements = MachineRequirement.copyList(effective.requirements());
-            // Extension copies must succeed before payment, including the copies used during activation.
-            executionRequirements = MachineRequirement.copyList(requirements);
-            executionOutputs = MachineOutput.copyList(effective.outputs());
-            List<RecipeEnergyPrefetchFacet> facets = prefetchFacets(List.of());
-            CraftingContext context = context(runtime);
-            if (!startAttemptCurrent(lifecycle, originalLedger)) return status;
-            boolean restarting = restartRecipe == recipe;
-            // beforeStart has already run and frozen its edits. Unknown edits are executed by the full compatibility set.
-            restartProgramAuthorized = restarting && restartRuleCurrent(recipe, runtime);
-            if (restartProgramAuthorized) {
-                effectiveParallelism = Math.min(effectiveParallelism, restartRule.maximumParallelism());
-            }
-            var ports = context.capabilitySnapshot().capabilities();
-            if (!restartProgramAuthorized || startPorts != ports) {
-                startPorts = ports;
-                startPlanner = new RequirementPlanner(ports);
-                startTopologyBuilds++;
-            }
-            PlanningResult result = context.planAdmission(startPlanner, startRequirements(requirements, facets),
-                    effectiveParallelism, restarting, recipe.allowPartialOutputs());
-            if (!startAttemptCurrent(lifecycle, originalLedger)) return status;
-            CraftingPlan plan = result.plan();
-            if (!result.successful() || plan == null) return fail(result.failure());
-            prefetches = planPrefetches(requirements, effective.duration(), plan.parallelism(), facets);
-            if (!startAttemptCurrent(lifecycle, originalLedger)) {
-                if (prefetches != null) EnergyPrefetchPlanner.discard(prefetches);
-                return status;
-            }
-            if (prefetches == null) return fail(failure(BuiltinFailureReasons.MISSING_ENERGY, FailurePhase.RECIPE_START, Map.of()));
-            prepared = new PreparedStart(effectiveRecipe, runtime,
-                    catalogVersion(effectiveRecipe.source().recipePoolId()), effective, plan, prefetches,
-                    List.of(), !facets.isEmpty());
-        } catch (RuntimeException exception) {
-            if (prefetches != null) EnergyPrefetchPlanner.discard(prefetches);
-            MMCR.LOG.warn("Recipe start planning failed: recipe={} controller={}",
-                    recipe.id(), controller.getBlockPos(), exception);
-            if (!startAttemptCurrent(lifecycle, originalLedger)) return status;
-            return fail(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START, Map.of()));
-        }
+        });
+    }
+
+    /** A queued quote is not a native payment. Detach it before a replacement claims the slot. */
+    public void cancelUnpaidCandidate() {
+        if (pendingPaymentStart != null && pendingPaymentStart != pendingPatternStart && pendingPrefetchStart == null
+                && ledger.state().phase() == RecipeCommitLedger.Phase.READY) pendingPaymentStart = null;
+    }
+
+    private CraftingStatus finishStartPayment(PreparedStart prepared, RecipeCommitLedger payment, long lifecycle) {
         ControllerRuntimeSnapshot runtime = prepared.runtime();
         CraftingPlan plan = prepared.plan();
         boolean committed = false;
-        RecipeCommitLedger payment = new RecipeCommitLedger();
-        ledger = payment;
-        pendingPaymentStart = prepared;
-        try (Transaction transaction = Transaction.openRoot()) {
-            ExecutionStatus commitFailure = commitPreparedStart(prepared, transaction);
+        try {
+            ExecutionStatus commitFailure;
+            try (var transaction = Transaction.openRoot()) {
+                commitFailure = commitPreparedStart(prepared, transaction);
+                if (commitFailure == null && startAttemptCurrent(lifecycle, payment)) transaction.commit();
+            }
             if (!startAttemptCurrent(lifecycle, payment)) return status;
-            if (commitFailure != null) return fail(commitFailure);
-            transaction.commit();
+            if (commitFailure != null) {
+                if (payment != ledger || lifecycle != controller.lifecycleEpoch()) return status;
+                return fail(commitFailure);
+            }
             committed = true;
         } catch (RuntimeException exception) {
             committed = payment.state().phase() == RecipeCommitLedger.Phase.RESOURCE_PAID;
             if (!committed) {
-                MMCR.LOG.warn("Recipe start transaction rolled back: controller={}", controller.getBlockPos(), exception);
-                if (!startAttemptCurrent(lifecycle, payment)) return status;
+                MMCR.LOG.warn("Native recipe start failed: controller={}", controller.getBlockPos(), exception);
+                if (payment != ledger || lifecycle != controller.lifecycleEpoch()) return status;
                 return fail(missingInputStatus());
             }
             payment.pauseAfterCommitFailure();
             MMCR.LOG.warn("Recipe start paid before notification failure: controller={}", controller.getBlockPos(), exception);
         } finally {
             if (pendingPaymentStart == prepared) pendingPaymentStart = null;
-            if (!committed) releasePreparedPrefetches(prepared);
+            if (!committed) {
+                releasePreparedPrefetches(prepared);
+            }
         }
         if (lifecycle != controller.lifecycleEpoch() || payment != ledger || active()
                 || pendingPrefetchStart == null || pendingPrefetchStart.prepared() != prepared) {
@@ -1518,19 +1051,20 @@ public final class CraftingRuntime {
         }
         pendingPrefetchStart = null;
 
-        cancelInstalledProgram();
+        tickAttempt = null;
         activeRecipe = acceptedRecipe;
         activeRecipe.setParallelism(plan.parallelism());
-        startPlan = plan;
         setActiveInputScope(plan.inputScope());
         requiresPatternRequest = false;
         finishPlan = null;
-        effectiveRequirements = executionRequirements;
-        effectiveOutputs = executionOutputs;
+        effectiveRequirements = prepared.effective().requirements();
+        effectiveOutputs = prepared.effective().outputs();
         presentationEpoch++;
         try {
-            prefetch.activate(prefetches, effectiveRequirements, activeRecipe.getParallelism());
-            captureInputState(effectiveRequirements, plan, prepared.energyInputsExcluded());
+            ActiveMachineRecipe activatingRecipe = activeRecipe;
+            prefetch.activate(prepared.prefetches(), effectiveRequirements, activeRecipe.getParallelism());
+            if (ledger != payment || activeRecipe != activatingRecipe || controller.lifecycleEpoch() != lifecycle) return status;
+            captureInputState(effectiveRequirements, plan);
             captureVersions(runtime);
             status = CraftingStatus.working();
             failure = null;
@@ -1540,296 +1074,16 @@ public final class CraftingRuntime {
             }
         } catch (RuntimeException exception) {
             MMCR.LOG.warn("Recipe start activation failed after payment: recipe={} controller={}",
-                    recipe.id(), controller.getBlockPos(), exception);
+                    prepared.recipe().source().id(), controller.getBlockPos(), exception);
             payment.pauseAfterCommitFailure();
             if (lifecycle == controller.lifecycleEpoch() && payment == ledger && active()) {
                 restoreFailure(failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START, Map.of()));
             }
         }
+        if (active() && ledger == payment) controller.recipeRuntime().track(this);
         return status;
     }
 
-    public CraftingStatus tick() {
-        if (attemptExecuting || !beginTickAttempt()) return status;
-        TickAttempt attempt = tickAttempt;
-        if (installedProgram != null && !claimTickAttempt(capabilityGameTime())) {
-            tickAttempt = null;
-            return status;
-        }
-        attemptExecuting = true;
-        try {
-            return tickAttempt();
-        } finally {
-            if (tickAttempt == attempt) tickAttempt = null;
-            attemptExecuting = false;
-        }
-    }
-
-    private CraftingStatus tickAttempt() {
-        if (!active()) return status;
-        if (errorPaused() || ledger.state().finalTickPaid()) return status;
-        if (!versionsCurrent()) return invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
-        if (activeRecipe.isFinishPending()) return status;
-
-        ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
-        RecipeBehavior behavior = recipeBehavior(runtime);
-        if (behavior == null) {
-            return waiting(failure(BuiltinFailureReasons.RECIPE_BEHAVIOR, FailurePhase.PER_TICK, Map.of()));
-        }
-        AsyncTickPreparation preparation = prepareTick(runtime, behavior);
-        if (!executeTickPhase(CapabilityTickPhase.BEFORE_RECIPE, preparation)) return status;
-        if (!preparationCurrent(preparation)) return status;
-        if (behavior.hasRecipeTick()) {
-            RecipeTickContext recipeTickContext = recipeTickContext(preparation);
-            try {
-                behavior.recipeTick().accept(recipeTickContext);
-            } catch (RuntimeException exception) {
-                logCallbackFailure("recipeTick", runtime, preparation.recipe.getRecipe(), exception);
-            } finally {
-                flushScreenTextReplacements(recipeTickContext.machineContext().screenText());
-            }
-        }
-        if (!preparationCurrent(preparation)) return status;
-        CraftingContext context = context(runtime);
-        PlanningResult result = planPerTick(context);
-        if (!preparationCurrent(preparation)) return status;
-        CraftingPlan tickPlan = result.plan();
-        if (!result.successful() || tickPlan == null || tickPlan.parallelism() < activeRecipe.getParallelism()) {
-            return waiting(result.failure());
-        }
-        ActiveMachineRecipe recipe = activeRecipe;
-        RecipeCommitLedger payment = ledger;
-        if (!commitPaidPlan(tickPlan)) return status;
-        if (preparationCurrent(preparation)) completePaidTick(preparation, recipe, payment, preparation.attempt);
-        if (preparation.tickContext != null) flushScreenTextReplacements(preparation.tickContext.machineContext().screenText());
-        return status;
-    }
-
-    /** Captures the main-thread recipe tick context before any worker-side planning begins. */
-    public boolean prepareAsyncTick(ControllerRuntimeSnapshot runtime) {
-        if (attemptExecuting || !beginTickAttempt()) return false;
-        attemptExecuting = true;
-        boolean prepared = false;
-        try {
-            prepared = prepareAsyncTickContext(runtime);
-            return prepared;
-        } finally {
-            if (!prepared) discardAsyncTickPreparation();
-            attemptExecuting = false;
-        }
-    }
-
-    private boolean prepareAsyncTickContext(ControllerRuntimeSnapshot runtime) {
-        asyncTickPreparation = null;
-        if (runtime == null) throw new IllegalArgumentException("runtime must not be null");
-        if (!active()) return false;
-        if (errorPaused() || ledger.state().finalTickPaid()) return false;
-        if (!versionsCurrent()) {
-            invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
-            return false;
-        }
-        if (activeRecipe.isFinishPending()) return false;
-        RecipeBehavior behavior = recipeBehavior(runtime);
-        if (behavior == null) {
-            waiting(failure(BuiltinFailureReasons.RECIPE_BEHAVIOR, FailurePhase.PER_TICK, Map.of()));
-            return false;
-        }
-        asyncTickPreparation = prepareTick(runtime, behavior);
-        return true;
-    }
-
-    /** Executes one deferred capability tick phase against the captured recipe tick context. */
-    public boolean executeAsyncCapabilityTick(CapabilityTickPhase phase) {
-        if (attemptExecuting) return false;
-        AsyncTickPreparation preparation = asyncTickPreparation;
-        attemptExecuting = true;
-        try {
-            return preparation != null && executeTickPhase(phase, preparation);
-        } finally {
-            attemptExecuting = false;
-        }
-    }
-
-    public void discardAsyncTickPreparation() {
-        quietGrant = null;
-        asyncTickPreparation = null;
-        tickAttempt = null;
-    }
-
-    /** Runs main-thread tick preparation and captures the worker-safe native requirement plan. */
-    public @Nullable AsyncRequirementPlanner.PreparedPlan prepareAsyncTickPlan(
-            ControllerRuntimeSnapshot runtimeSnapshot) {
-        if (attemptExecuting || !beginTickAttempt()) return null;
-        attemptExecuting = true;
-        AsyncRequirementPlanner.PreparedPlan planned = null;
-        try {
-            planned = prepareAsyncTickPlanAttempt(runtimeSnapshot);
-            return planned;
-        } finally {
-            if (planned == null) discardAsyncTickPreparation();
-            attemptExecuting = false;
-        }
-    }
-
-    private @Nullable AsyncRequirementPlanner.PreparedPlan prepareAsyncTickPlanAttempt(
-            ControllerRuntimeSnapshot runtimeSnapshot) {
-        if (!prepareAsyncTickContext(runtimeSnapshot)) return null;
-        if (!executeTickPhase(CapabilityTickPhase.BEFORE_RECIPE, asyncTickPreparation)) {
-            discardAsyncTickPreparation();
-            flushAsyncScreenText();
-            return null;
-        }
-        AsyncTickPreparation preparation = asyncTickPreparation;
-        RecipeBehavior behavior = preparation == null ? null : recipeBehavior(preparation.runtime());
-        if (preparation == null || behavior == null) return null;
-        if (behavior.hasRecipeTick()) {
-            try {
-                behavior.recipeTick().accept(recipeTickContext(preparation));
-            } catch (RuntimeException exception) {
-                logCallbackFailure("recipeTick", preparation.runtime(), preparation.recipe.getRecipe(), exception);
-            } finally {
-                flushAsyncScreenText();
-            }
-        }
-        if (!preparationCurrent(preparation)) return null;
-        List<MachineRequirement> requirements = perTickRequirements();
-        CraftingContext context = context(preparation.runtime());
-        AsyncRequirementPlanner.PreparedPlan prepared;
-        if (requirements.isEmpty()) {
-            prepared = new AsyncRequirementPlanner.PreparedPlan(List.of(), List.of(), List.of(),
-                    context.inputRouting(), activeInputScope);
-        }
-        // Scalar-only ticks are cheaper to plan against live storage during shared-IO arbitration.
-        else if (requirements.stream().allMatch(requirement -> {
-            var handler = RequirementHandlerRegistry.handlerFor(requirement.type());
-            return handler != null && handler.prefersLiveTickPlan();
-        })) {
-            prepared = new AsyncRequirementPlanner.PreparedPlan(List.of(), List.of(),
-                    IntStream.range(0, requirements.size()).boxed().toList(), context.inputRouting(), activeInputScope);
-        } else {
-            prepared = context.planAsync(requirements, activeRecipe.getParallelism());
-        }
-        if (!preparationCurrent(preparation)) return null;
-        preparation.plan = prepared;
-        // A known fallback replans the entire tick, so worker operations would be discarded.
-        return prepared.initialMainThreadRequirements().isEmpty() ? prepared
-                : new AsyncRequirementPlanner.PreparedPlan(List.of(), List.of(), prepared.initialMainThreadRequirements(),
-                        prepared.routing(), prepared.inputScope());
-    }
-
-    /** Flushes recipe behavior screen text after its callback has run on the server thread. */
-    public void flushAsyncScreenText() {
-        AsyncTickPreparation preparation = asyncTickPreparation;
-        if (preparation != null && preparation.tickContext != null) {
-            flushScreenTextReplacements(preparation.tickContext.machineContext().screenText());
-        } else {
-            ControllerScreenText text = screenText == null ? lastBehaviorScreenText : screenText;
-            if (text != null) flushScreenTextReplacements(text);
-        }
-    }
-
-    /** Commits worker-planned native operations inside the shared-IO arbitration transaction. */
-    public boolean commitAsyncTick(AsyncRequirementPlanner.PlanResult planned) {
-        if (attemptExecuting) return false;
-        attemptExecuting = true;
-        boolean committed = false;
-        try {
-            committed = commitAsyncTickAttempt(planned);
-            return committed;
-        } finally {
-            if (!committed && ledger.state().phase() != RecipeCommitLedger.Phase.RESOURCE_PAID) discardAsyncTickPreparation();
-            attemptExecuting = false;
-        }
-    }
-
-    private boolean commitAsyncTickAttempt(AsyncRequirementPlanner.PlanResult planned) {
-        AsyncTickPreparation preparation = asyncTickPreparation;
-        if (preparation == null || !preparationCurrent(preparation) || errorPaused()
-                || ledger.state().phase() != RecipeCommitLedger.Phase.READY) return false;
-        if (!versionsCurrent()) {
-            invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
-            return false;
-        }
-        if (installedProgram != null && !claimTickAttempt(capabilityGameTime())) return false;
-        return commitAsyncTickPlan(planned, preparation.runtime());
-    }
-
-    /** Runs the AFTER_INPUTS capability phase after the shared-IO transaction has committed. */
-    public boolean completeAsyncTickAfterInputs() {
-        if (attemptExecuting) return false;
-        attemptExecuting = true;
-        try {
-            return completeAsyncTickAfterInputsAttempt();
-        } finally {
-            attemptExecuting = false;
-        }
-    }
-
-    private boolean completeAsyncTickAfterInputsAttempt() {
-        AsyncTickPreparation preparation = asyncTickPreparation;
-        if (preparation == null || !preparationCurrent(preparation) || errorPaused()
-                || ledger.state().phase() != RecipeCommitLedger.Phase.RESOURCE_PAID) return false;
-        if (preparation.afterInputsAttempted) return preparation.afterInputsPassed;
-        preparation.afterInputsAttempted = true;
-        RecipeCommitLedger payment = ledger;
-        if (!versionsCurrent()) {
-            invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
-            return false;
-        }
-        if (!executeTickPhase(CapabilityTickPhase.AFTER_INPUTS, preparation)) {
-            if (preparationCurrent(preparation)) {
-                activeRecipe.applyTickGrant(true, false, currentGameTime());
-                settleGrant(preparation.recipe, payment);
-            }
-            discardAsyncTickPreparation();
-            return false;
-        }
-        preparation.afterInputsPassed = true;
-        return true;
-    }
-
-    /** Runs the AFTER_RECIPE capability phase and publishes tick progress after the previous explicit steps succeed. */
-    public CraftingStatus completeAsyncTickAfterRecipe() {
-        if (attemptExecuting) return status;
-        attemptExecuting = true;
-        try {
-            return completeAsyncTickAfterRecipeAttempt();
-        } finally {
-            discardAsyncTickPreparation();
-            attemptExecuting = false;
-        }
-    }
-
-    private CraftingStatus completeAsyncTickAfterRecipeAttempt() {
-        AsyncTickPreparation preparation = asyncTickPreparation;
-        if (preparation == null || !preparationCurrent(preparation) || errorPaused()) return status;
-        if (!preparation.afterInputsPassed) return status;
-        RecipeCommitLedger payment = ledger;
-        if (!versionsCurrent()) return invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
-        int gameTime = currentGameTime();
-        if (activeRecipe.needsFinishCommit()) {
-            if (!executeTickPhase(CapabilityTickPhase.AFTER_RECIPE, preparation)) {
-                if (preparationCurrent(preparation)) {
-                    activeRecipe.applyTickGrant(true, false, gameTime);
-                    settleGrant(preparation.recipe, payment);
-                }
-                return status;
-            }
-            if (!preparationCurrent(preparation)) return status;
-            activeRecipe.beginFinishCommit();
-            settleGrant(activeRecipe, ledger);
-            status = CraftingStatus.working();
-            return status;
-        }
-        activeRecipe.applyTickGrant(true, false, gameTime);
-        settleGrant(activeRecipe, ledger);
-        if (!executeTickPhase(CapabilityTickPhase.AFTER_RECIPE, preparation)) return status;
-        status = CraftingStatus.working();
-        failure = null;
-        return status;
-    }
-
-    /** Only statically facet-free runtimes without a pending recovery have a side-effect-free idle tick. */
     boolean idleTickKnownEmpty() {
         return capabilityTickFailure == null && components.tickFacetsKnownAbsent();
     }
@@ -1862,42 +1116,33 @@ public final class CraftingRuntime {
     }
 
     public CraftingStatus finish() {
+        if (finishExecuting) return status;
+        finishExecuting = true;
+        try {
+            return finishAttempt();
+        } finally {
+            finishExecuting = false;
+        }
+    }
+
+    private CraftingStatus finishAttempt() {
         if (!active()) return status;
         if (ledger.state().outputPaid()) return completeFinish();
         if (errorPaused()) return status;
         if (!versionsCurrent()) return invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
         if (!activeRecipe.isFinishPending()) return status;
-        if (!activeRecipe.shouldRetryFinish(currentGameTime())) return status;
 
-        RecipeFinishContext finishContext = preparedAsyncFinishContext;
-        preparedAsyncFinishContext = null;
-        if (finishContext == null) {
-            finishContext = prepareFinishContext();
-            if (finishContext == null) return status;
-        }
-        if (!active()) return status;
-        if (!versionsCurrent()) return invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
-        ControllerRuntimeSnapshot runtime = installedProgram != null && installedBehavior != null && !installedBehavior.hasBeforeFinish()
-                ? controller.executionRuntimeSnapshot() : controller.currentRuntimeSnapshot();
-        CraftingContext context = installedProgram != null && installedProgram.finishReady()
-                ? installedProgram.planningContext() : context(runtime);
-        if (finishContext.cancelled()) {
-            return finishBlocked(failure(BuiltinFailureReasons.BEHAVIOR_BEFORE_FINISH_CANCELLED,
-                    FailurePhase.FINISH, Map.of()));
-        }
-        if (finishContext.outputsDiscarded()) {
-            try (Transaction transaction = Transaction.openRoot()) {
-                ledger.markOutputPaid(transaction);
-                transaction.commit();
-            }
-            return completeFinish();
-        }
+        ActiveMachineRecipe finishingRecipe = activeRecipe;
+        RecipeCommitLedger finishingPayment = ledger;
+        long finishingLifecycle = controller.lifecycleEpoch();
+        var runtime = controller.executionRuntimeSnapshot();
         PlanningResult result;
         try {
-            List<MachineRequirement> requirements = installedProgram == null ? null : installedProgram.finishRequirements();
-            if (requirements == null) requirements = compiledFinishRequirements(effectiveRequirements(), finishContext.outputs());
-            result = context.planFixedRequirements(requirements, activeRecipe.getParallelism(), outputPolicies(requirements),
-                    IntStream.range(0, requirements.size()).boxed().toList());
+            if (deliveryRequirements == null && !prepareDelivery(runtime)) return status;
+            var context = new CraftingContext(components.capabilitySnapshot(), contextModifiers(runtime), activeInputScope,
+                    frozenFinish);
+            result = context.planFixedRequirements(deliveryRequirements, parallelism(), outputPolicies(deliveryRequirements),
+                    IntStream.range(0, deliveryRequirements.size()).boxed().toList());
         } catch (IllegalArgumentException exception) {
             logCallbackFailure("beforeFinish.output_validation", runtime, activeRecipe.getRecipe(), exception);
             return finishBlocked(failure(BuiltinFailureReasons.INVALID_OUTPUTS, FailurePhase.FINISH, Map.of()));
@@ -1905,43 +1150,51 @@ public final class CraftingRuntime {
             logFinishFailure("planning", runtime, activeRecipe.getRecipe(), exception);
             return finishBlocked(failure(BuiltinFailureReasons.FINISH, FailurePhase.FINISH, Map.of()));
         }
+        if (activeRecipe != finishingRecipe || ledger != finishingPayment
+                || controller.lifecycleEpoch() != finishingLifecycle || controller.isRemoved()) return status;
         finishPlan = result.plan();
         if (!result.successful() || finishPlan == null) {
-            activeRecipe.markFinishBlocked(currentGameTime());
-            return finishBlocked(result.failure());
+            return finishBlocked(result.failure() == null ? failure(BuiltinFailureReasons.MISSING_OUTPUT, FailurePhase.FINISH, Map.of()) : result.failure());
         }
         boolean committed;
         RecipeCommitLedger payment = ledger;
         ActiveMachineRecipe completingRecipe = activeRecipe;
         try {
-            committed = finishPlan.commit(payment::markOutputPaid);
+            try (var tx = Transaction.openRoot()) {
+                committed = finishPlan.commit(tx) && activeRecipe == completingRecipe && ledger == payment
+                        && controller.lifecycleEpoch() == finishingLifecycle && patternOwnerCurrent();
+                if (committed) {
+                    payment.markOutputPaid(tx);
+                    tx.commit();
+                }
+            }
         } catch (RuntimeException exception) {
             logFinishFailure("commit", runtime, completingRecipe.getRecipe(), exception);
             if (payment.state().outputPaid()) {
                 if (activeRecipe == completingRecipe) return completeFinish();
                 return status;
             }
+            // An aborted output transaction is safe to retry.
             if (activeRecipe != completingRecipe) return status;
             return finishBlocked(failure(BuiltinFailureReasons.FINISH, FailurePhase.FINISH, Map.of()));
         }
         if (activeRecipe != completingRecipe) return status;
         if (!committed) {
-            activeRecipe.markFinishBlocked(currentGameTime());
             return finishBlocked(finishPlan.failure());
         }
         return completeFinish();
     }
 
     private CraftingStatus completeFinish() {
-        restartRecipe = activeRecipe == null ? null : activeRecipe.getRecipe();
-        cancelInstalledProgram();
+        ActiveMachineRecipe completingRecipe = activeRecipe;
+        RecipeCommitLedger payment = ledger;
+        tickAttempt = null;
         if (activeRecipe != null) activeRecipe.applyTickGrant(true, true, currentGameTime());
         releaseActivePrefetches();
+        if (activeRecipe != completingRecipe || ledger != payment) return status;
         activeRecipe = null;
         setActiveInputScope(null);
-        startPlan = null;
         finishPlan = null;
-        preparedAsyncFinishContext = null;
         clearEffectiveRecipe();
         consumedAtStart = Set.of();
         retainedInputs = Set.of();
@@ -1951,57 +1204,69 @@ public final class CraftingRuntime {
         return status;
     }
 
-    /** Executes the finish behavior callback before a shared-IO output transaction is requested. */
-    public boolean prepareAsyncFinish() {
-        if (!active() || errorPaused() || ledger.state().outputPaid() || !versionsCurrent() || !activeRecipe.isFinishPending()
-                || !activeRecipe.shouldRetryFinish(currentGameTime())) return false;
-        preparedAsyncFinishContext = prepareFinishContext();
-        return preparedAsyncFinishContext != null;
-    }
-
-    private @Nullable RecipeFinishContext prepareFinishContext() {
-        ControllerRuntimeSnapshot runtime = installedProgram != null
-                ? controller.executionRuntimeSnapshot() : controller.currentRuntimeSnapshot();
+    private boolean prepareDelivery(ControllerRuntimeSnapshot runtime) {
         RecipeBehavior behavior = recipeBehavior(runtime);
         if (behavior == null) {
             finishBlocked(failure(BuiltinFailureReasons.RECIPE_BEHAVIOR, FailurePhase.FINISH, Map.of()));
-            return null;
+            return false;
         }
-        RecipeFinishContext finishContext;
-        if (behavior.hasBeforeFinish()) runtime = controller.currentRuntimeSnapshot();
-        MachineBehaviorContext machineContext = behavior.hasBeforeFinish() ? behaviorContext() : null;
-        ActiveMachineRecipe finishingRecipe = activeRecipe;
-        long lifecycle = controller.lifecycleEpoch();
-        try {
-            finishContext = machineContext == null
-                    ? new RecipeFinishContext(activeRecipe.getRecipe(), activeRecipe.getMaxParallelism(),
-                            activeRecipe.getParallelism(), activeOutputs())
-                    : new RecipeFinishContext(machineContext, activeRecipe.getRecipe(),
-                            activeRecipe.getMaxParallelism(), activeRecipe.getParallelism(), activeOutputs());
-        } catch (IllegalArgumentException | IllegalStateException exception) {
-            logCallbackFailure("beforeFinish.output_validation", runtime, finishingRecipe.getRecipe(), exception);
-            if (activeRecipe == finishingRecipe && lifecycle == controller.lifecycleEpoch()) {
-                finishBlocked(failure(BuiltinFailureReasons.INVALID_OUTPUTS, FailurePhase.FINISH, Map.of()));
+        List<MachineOutput> outputs = deliveryOutputs == null ? effectiveOutputs : deliveryOutputs;
+        if (deliveryOutputs == null && behavior.hasBeforeFinish()) {
+            var finishingRecipe = activeRecipe;
+            var payment = ledger;
+            long lifecycle = controller.lifecycleEpoch();
+            var machineContext = behaviorContext();
+            var finish = new RecipeFinishContext(machineContext, finishingRecipe.getRecipe(),
+                    finishingRecipe.getMaxParallelism(), finishingRecipe.getParallelism(), outputs);
+            var original = finish.outputs();
+            try {
+                behavior.beforeFinish().accept(finish);
+            } catch (RuntimeException exception) {
+                logCallbackFailure("beforeFinish", runtime, finishingRecipe.getRecipe(), exception);
+                if (activeRecipe == finishingRecipe && ledger == payment && lifecycle == controller.lifecycleEpoch()) {
+                    finishBlocked(failure(BuiltinFailureReasons.BEHAVIOR_BEFORE_FINISH, FailurePhase.FINISH, Map.of()));
+                }
+                return false;
+            } finally {
+                flushScreenTextReplacements(machineContext.screenText());
             }
-            return null;
+            if (activeRecipe != finishingRecipe || ledger != payment || lifecycle != controller.lifecycleEpoch()
+                    || !patternOwnerCurrent()) return false;
+            if (finish.cancelled()) {
+                finishBlocked(failure(BuiltinFailureReasons.BEHAVIOR_BEFORE_FINISH_CANCELLED, FailurePhase.FINISH, Map.of()));
+                return false;
+            }
+            if (finish.outputsDiscarded()) {
+                try (var tx = Transaction.openRoot()) { payment.markOutputPaid(tx); tx.commit(); }
+                completeFinish();
+                return false;
+            }
+            outputs = finish.outputs();
+            // The native hook also permits in-place edits. Reading its local copies does not re-price a batch.
+            if (outputs != original || !sameFinishOutputs(effectiveOutputs, outputs)) frozenFinish = null;
+            deliveryOutputs = MachineOutput.copyList(outputs);
+            outputs = deliveryOutputs;
         }
-        if (!behavior.hasBeforeFinish()) return finishContext;
-        try {
-            behavior.beforeFinish().accept(finishContext);
-        } catch (RuntimeException exception) {
-            logCallbackFailure("beforeFinish", runtime, finishingRecipe.getRecipe(), exception);
-            if (activeRecipe != finishingRecipe || lifecycle != controller.lifecycleEpoch()) return null;
-            finishBlocked(failure(BuiltinFailureReasons.BEHAVIOR_BEFORE_FINISH, FailurePhase.FINISH, Map.of()));
-            return null;
-        } finally {
-            flushScreenTextReplacements(machineContext.screenText());
+        var rules = compiledFinishRequirements(effectiveRequirements, outputs, false);
+        if (frozenFinish == null) frozenFinish = FrozenFinishBatch.price(rules, parallelism(), Math::random);
+        deliveryRequirements = List.copyOf(rules);
+        deliveryOutputs = null;
+        return true;
+    }
+
+    private boolean sameFinishOutputs(List<MachineOutput> before, List<MachineOutput> after) {
+        if (before.size() != after.size()) return false;
+        for (int i = 0; i < before.size(); i++) {
+            var a = before.get(i);
+            var b = after.get(i);
+            if (b == null || a.outputType() != b.outputType() || a.chance() != b.chance()) return false;
+            if (MachineOutput.scaledAmount(a) != MachineOutput.scaledAmount(b)) return false;
+            if (!a.sameResource(b, () -> {
+                var ops = registryAccess().createSerializationContext(NbtOps.INSTANCE);
+                return MachineOutput.CODEC.encodeStart(ops, a).getOrThrow().equals(MachineOutput.CODEC.encodeStart(ops, b).getOrThrow());
+            })) return false;
         }
-        if (activeRecipe != finishingRecipe || lifecycle != controller.lifecycleEpoch()) return null;
-        if (finishContext.cancelled()) {
-            finishBlocked(failure(BuiltinFailureReasons.BEHAVIOR_BEFORE_FINISH_CANCELLED, FailurePhase.FINISH, Map.of()));
-            return null;
-        }
-        return finishContext;
+        return true;
     }
 
     public boolean active() {
@@ -2012,28 +1277,29 @@ public final class CraftingRuntime {
         return behavior.hasRecipeTick() || components.hasTickFacets();
     }
 
-    private AsyncTickPreparation prepareTick(ControllerRuntimeSnapshot runtime, RecipeBehavior behavior) {
-        AsyncTickPreparation preparation = new AsyncTickPreparation(runtime, activeRecipe, controller.lifecycleEpoch(), tickAttempt);
+    private ProcessingTick prepareTick(ControllerRuntimeSnapshot runtime, RecipeBehavior behavior) {
+        ProcessingTick preparation = new ProcessingTick(runtime, activeRecipe, controller.lifecycleEpoch(), tickAttempt);
         if (needsRecipeTickContext(behavior)) recipeTickContext(preparation);
         return preparation;
     }
 
-    private RecipeTickContext recipeTickContext(AsyncTickPreparation preparation) {
+    private RecipeTickContext recipeTickContext(ProcessingTick preparation) {
         if (preparation.tickContext == null) {
             CapabilitySnapshot capabilities = new CapabilitySnapshot(components.capabilities());
             if (cachedPublicRequirementSource != effectiveRequirements) {
                 cachedPublicRequirementSource = effectiveRequirements;
-                cachedPublicRequirements = MachineRequirement.copyList(effectiveRequirements);
+                cachedPublicRequirements = RecipeTickContext.readOnlyRequirements(effectiveRequirements);
+                cachedPublicOutputs = RecipeTickContext.readOnlyOutputs(effectiveOutputs);
             }
             preparation.tickContext = new RecipeTickContext(behaviorContext(capabilities), activeRecipe.getRecipe(),
                     preparation.currentTick, activeRecipe.getTotalTick(), activeRecipe.getParallelism(),
-                    cachedPublicRequirements, effectiveOutputs, capabilities);
+                    cachedPublicRequirements, cachedPublicOutputs, capabilities);
             recipeTickContextBuildCountForTesting++;
         }
         return preparation.tickContext;
     }
 
-    private boolean executeTickPhase(CapabilityTickPhase phase, AsyncTickPreparation preparation) {
+    private boolean executeTickPhase(CapabilityTickPhase phase, ProcessingTick preparation) {
         if (!preparationCurrent(preparation)) return false;
         CapabilityTickResult result;
         try {
@@ -2060,7 +1326,7 @@ public final class CraftingRuntime {
         return result.failure() == null && preparationCurrent(preparation);
     }
 
-    private boolean preparationCurrent(AsyncTickPreparation preparation) {
+    private boolean preparationCurrent(ProcessingTick preparation) {
         return activeRecipe == preparation.recipe && preparation.lifecycleEpoch == controller.lifecycleEpoch()
                 && attemptCurrent(preparation.attempt);
     }
@@ -2068,28 +1334,37 @@ public final class CraftingRuntime {
     private boolean beginTickAttempt() {
         if (tickAttempt != null || !active() || status.isPaused()
                 || ledger.state().phase() != RecipeCommitLedger.Phase.READY || ledger.state().finalTickPaid()) return false;
-        tickAttempt = new TickAttempt(activeRecipe, ledger, installedProgram, controller.lifecycleEpoch());
+        tickAttempt = new TickAttempt(activeRecipe, ledger, controller.lifecycleEpoch());
         return true;
     }
 
     private boolean attemptCurrent(@Nullable TickAttempt attempt) {
-        return attemptBound(attempt) && (attempt.installed() == null || attempt.installed().current());
+        return attemptBound(attempt) && versionsCurrent();
     }
 
     /** Identity checks only; never substitutes for live validation across an execution boundary. */
     private boolean attemptBound(@Nullable TickAttempt attempt) {
         return attempt != null && tickAttempt == attempt && activeRecipe == attempt.recipe() && ledger == attempt.payment()
-                && controller.lifecycleEpoch() == attempt.lifecycleEpoch() && !controller.isRemoved() && !errorPaused()
-                && installedProgram == attempt.installed();
+                && controller.lifecycleEpoch() == attempt.lifecycleEpoch() && patternOwnerCurrent() && !errorPaused();
+    }
+
+    private boolean attemptIdentityCurrent(@Nullable TickAttempt attempt) {
+        return attempt != null && tickAttempt == attempt && activeRecipe == attempt.recipe() && ledger == attempt.payment()
+                && controller.lifecycleEpoch() == attempt.lifecycleEpoch() && patternOwnerCurrent();
     }
 
     public void pause() {
-        cancelInstalledProgram();
+        controller.recipeRuntime().pause(this);
+        tickAttempt = null;
         if (active() && !errorPaused()) status = CraftingStatus.paused();
     }
 
     public void resume() {
-        if (active() && !errorPaused()) status = CraftingStatus.working();
+        if (active() && !errorPaused()) {
+            status = failure == null ? CraftingStatus.working() : CraftingStatus.failure(failureUnloc(failure));
+            if (timerOnly() && !perTickRequirements().isEmpty()) refreshWatchedConditions();
+            controller.recipeRuntime().resume(this);
+        }
     }
 
     public @Nullable ExecutionStatus failure() {
@@ -2273,7 +1548,7 @@ public final class CraftingRuntime {
     }
 
     public int tickCount() {
-        return activeRecipe == null ? 0 : activeRecipe.getTick();
+        return activeRecipe == null ? 0 : clockStart == Long.MIN_VALUE ? activeRecipe.getTick() : clockProgress(capabilityGameTime());
     }
 
     public int totalTick() {
@@ -2292,10 +1567,6 @@ public final class CraftingRuntime {
         return activeRecipe != null && activeRecipe.isFinishPending();
     }
 
-    public boolean shouldRetryFinish() {
-        return activeRecipe != null && activeRecipe.shouldRetryFinish(currentGameTime());
-    }
-
     public void recordSearchFailure(@Nullable ExecutionStatus nextFailure) {
         failure = nextFailure == null
                 ? failure(BuiltinFailureReasons.RECIPE_SEARCH, FailurePhase.RECIPE_SEARCH, Map.of()) : nextFailure;
@@ -2303,17 +1574,17 @@ public final class CraftingRuntime {
     }
 
     public boolean versionsCurrent() {
-        return versionsCurrent(null);
+        return currentBindings();
     }
 
-    private boolean versionsCurrent(@Nullable PoolRead pool) {
+    private boolean currentBindings() {
         if (!active()) return true;
         ComponentRuntime components = controller.componentRuntime();
         MachineRecipe recipe = activeRecipe.getRecipe();
-        return structureVersion == controller.currentStructureVersion()
+        return controller.executionStructureCurrent(structureVersion)
                 && capabilityVersion == components.capabilityVersion()
                 && inputScopeSourcesCurrent()
-                && (pool == null ? recipeBelongsToMachine(recipe) : pool.poolId().equals(recipe.recipePoolId()))
+                && recipeBelongsToMachine(recipe)
                 && components.moduleConnectionStatus().canRunRecipe(recipe.requiredHostIds());
     }
 
@@ -2322,26 +1593,21 @@ public final class CraftingRuntime {
     }
 
     public void invalidate() {
-        releaseStartSlot();
-        cancelInstalledProgram();
+        controller.recipeRuntime().stop(this);
+        PreparedStart oldPaymentStart = pendingPaymentStart;
+        PreparedStart oldPatternStart = pendingPatternStart;
+        // Detach the cancelled identity before any native release/owner callback can start its successor.
+        pendingPaymentStart = null;
+        pendingPatternStart = null;
+        pendingExactPatternStart = false;
+        pendingPatternSourceOwner = null;
+        pendingPatternSource = null;
+        pendingPatternDomain = null;
+        tickAttempt = null;
         ledger = new RecipeCommitLedger();
-        restartRecipe = null;
-        restartRule = null;
-        reusableProgram = null;
-        capturedLayout = null;
-        descriptorHandlers = null;
-        unreadFamilies = Set.of();
-        installedTickPlanner = null;
-        startPlanner = null;
-        startPorts = null;
-        restartProgramAuthorized = false;
-        releasePatternStart();
-        releaseActivePrefetches();
         activeRecipe = null;
         setActiveInputScope(null);
-        startPlan = null;
         finishPlan = null;
-        preparedAsyncFinishContext = null;
         clearEffectiveRecipe();
         consumedAtStart = Set.of();
         retainedInputs = Set.of();
@@ -2349,6 +1615,9 @@ public final class CraftingRuntime {
         patternStartReserved = false;
         failure = null;
         status = CraftingStatus.IDLE;
+        releaseActivePrefetches();
+        if (oldPatternStart != null) releasePreparedPrefetches(oldPatternStart);
+        if (oldPaymentStart != null && oldPaymentStart != oldPatternStart) releasePreparedPrefetches(oldPaymentStart);
     }
 
     public void invalidateForSmartInterfaceChange() {
@@ -2362,13 +1631,21 @@ public final class CraftingRuntime {
     }
 
     public void restore(ActiveMachineRecipe restored, @Nullable StructureClaimRegistry.ResourceDomain domain,
-                        long restoredStructureVersion, long restoredCapabilityVersion,
-                        long restoredModifierVersion, long restoredComponentStateVersion) {
+                        long structure, long capability, long modifier, long state) {
+        var payment = new RecipeCommitLedger();
+        if (restored != null) payment.settleTick(restored.getTick(), restored.isFinishPending());
+        restore(restored, domain, structure, capability, modifier, state, payment);
+    }
+
+    private void restore(ActiveMachineRecipe restored, @Nullable StructureClaimRegistry.ResourceDomain domain,
+                         long restoredStructureVersion, long restoredCapabilityVersion,
+                         long restoredModifierVersion, long restoredComponentStateVersion,
+                         RecipeCommitLedger restoredPayment) {
         if (restored == null || restored.getRecipe() == null) {
             failLoad();
             return;
         }
-        ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
         if (!recipeBelongsToMachine(restored.getRecipe())) {
             failLoad();
             return;
@@ -2389,21 +1666,19 @@ public final class CraftingRuntime {
                     MachineRequirement.copyList(requirements), outputs));
             if (restored.getTotalTick() < 1 || restored.getTick() < 0
                     || restored.getTick() > restored.getTotalTick()
-                    || (restored.isFinishPending() && restored.getTick() != restored.getTotalTick() - 1)) {
+                    || (restored.isFinishPending() && restored.getTick() != restored.getTotalTick())) {
                 failLoad();
                 return;
             }
         }
+        ledger = restoredPayment;
         if (!prefetch.restore(restored, requirements, () -> prefetchFacets(List.of()), errorPaused())) {
             failLoad();
             return;
         }
         activeRecipe = restored;
         setActiveInputScope(InputScope.legacy());
-        cancelInstalledProgram();
-        ledger = new RecipeCommitLedger();
-        ledger.settleTick(restored.getTick(), restored.isFinishPending());
-        startPlan = null;
+        tickAttempt = null;
         finishPlan = null;
         resourceDomain = domain;
         structureVersion = restoredStructureVersion;
@@ -2418,7 +1693,7 @@ public final class CraftingRuntime {
         Set<Integer> retained = new HashSet<>();
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
-            if (!requirement.paysAtStart()) continue;
+            if (!requirement.io().isInput() || !requirement.paysAtStart()) continue;
             if (restored.inputConsumptionPlan().consumedBatches(index) > 0) consumed.add(index);
             else retained.add(index);
         }
@@ -2435,128 +1710,20 @@ public final class CraftingRuntime {
 
     public void rebindCurrentVersions() {
         if (!active()) return;
-        ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
         if (!recipeBelongsToMachine(activeRecipe.getRecipe()) || !inputScopeSourcesCurrent()) {
             invalidate(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RUNTIME);
             return;
         }
-        cancelInstalledProgram();
+        tickAttempt = null;
         captureVersions(runtime);
-    }
-
-    public void save(ValueOutput output) {
-        output.putBoolean("requires_pattern_request", pendingPaymentStart != null && ledger.state().paidAttempts() > 0L
-                ? pendingExactPatternStart : requiresPatternRequest);
-        if (pendingPaymentStart != null && ledger.state().paidAttempts() > 0L) {
-            savePaidStart(output, pendingPaymentStart);
-            return;
-        }
-        boolean present = activeRecipe != null && activeRecipe.getRecipe() != null && !ledger.state().outputPaid();
-        output.putBoolean("active", present);
-        ledger.save(output);
-        FailureStatusCodec.write(output.child("failure"), failure);
-        if (present) {
-            output.putLong("structure_version", structureVersion);
-            output.putLong("capability_version", capabilityVersion);
-            output.putLong("modifier_version", modifierVersion);
-            output.putLong("component_state_version", componentStateVersion);
-            output.putLong("upgrade_content_revision", upgradeContentRevision);
-            prefetch.save(activeRecipe);
-            saveInputScope(output, activeInputScope);
-            activeRecipe.serialize(output.child("recipe"), registryAccess());
-        }
-    }
-
-    public void load(ValueInput input, @Nullable StructureClaimRegistry.ResourceDomain domain) {
-        boolean restoredPatternRequest = input.getBooleanOr("requires_pattern_request", false);
-        boolean active = input.getBooleanOr("active", false);
-        if (!active) {
-            invalidate();
-            requiresPatternRequest = restoredPatternRequest;
-            restoreFailure(readFailure(input, null));
-            return;
-        }
-        InputScope restoredScope = readInputScope(input);
-        if (restoredScope == null) {
-            failLoad();
-            return;
-        }
-        Identifier recipePoolId = controller.currentRecipePoolId();
-        if (recipePoolId == null) {
-            failLoad();
-            return;
-        }
-        ActiveMachineRecipe.LoadResult loaded = ActiveMachineRecipe.loadForPool(
-                input.childOrEmpty("recipe"), recipePoolId);
-        if (!loaded.successful()) {
-            failLoad();
-            return;
-        }
-        RecipeCommitLedger restoredLedger = new RecipeCommitLedger();
-        if (!restoredLedger.load(input, loaded.recipe().getTick(), loaded.recipe().isFinishPending())) {
-            failLoad();
-            return;
-        }
-        if (restoredLedger.state().outputPaid()) {
-            invalidate();
-            return;
-        }
-        ledger = restoredLedger;
-        long restoredUpgradeContentRevision = input.getLongOr("upgrade_content_revision", Long.MIN_VALUE);
-        restore(loaded.recipe(), domain,
-                input.getLongOr("structure_version", Long.MIN_VALUE),
-                input.getLongOr("capability_version", Long.MIN_VALUE),
-                input.getLongOr("modifier_version", Long.MIN_VALUE),
-                input.getLongOr("component_state_version", Long.MIN_VALUE));
-        if (active()) {
-            requiresPatternRequest = restoredPatternRequest;
-            setActiveInputScope(restoredScope);
-            ledger = restoredLedger;
-            if (restoredUpgradeContentRevision != Long.MIN_VALUE) {
-                upgradeContentRevision = restoredUpgradeContentRevision;
-            }
-            restoreFailure(readFailure(input, loaded.recipe().getRecipe().id()));
-            if (errorPaused() && failure == null) {
-                restoreFailure(failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of()));
-            }
-        }
-    }
-
-    private static @Nullable ExecutionStatus readFailure(ValueInput input, @Nullable Identifier recipeId) {
-        var failureInput = input.child("failure");
-        if (failureInput.isPresent()) return FailureStatusCodec.read(failureInput.get());
-        if (!input.getBooleanOr("has_failure", false)) return null;
-        return FailureStatusMigration.craftingFailure(input.getStringOr("failure_reason", ""), recipeId);
+        controller.recipeRuntime().track(this);
     }
 
     public @Nullable InputScope activeInputScope() {
         return activeInputScope != null ? activeInputScope
                 : pendingPaymentStart != null && ledger.state().paidAttempts() > 0L
                 ? pendingPaymentStart.plan().inputScope() : null;
-    }
-
-    private static void saveInputScope(ValueOutput output, @Nullable InputScope scope) {
-        if (scope == null) return;
-        ValueOutput node = output.child("input_scope");
-        node.putInt("version", 1);
-        node.putString("kind", scope.kind().name());
-        node.store("sources", BlockPos.CODEC.listOf(), scope.sources());
-    }
-
-    private static @Nullable InputScope readInputScope(ValueInput input) {
-        if (!input.keySet().contains("input_scope")) return InputScope.legacy();
-        ValueInput node = input.child("input_scope").orElse(null);
-        if (node == null || node.getIntOr("version", -1) != 1) return null;
-        List<BlockPos> positions = node.read("sources", BlockPos.CODEC.listOf()).orElse(null);
-        if (positions == null || new HashSet<>(positions).size() != positions.size()) return null;
-        try {
-            InputScope.Kind kind = InputScope.Kind.valueOf(node.getStringOr("kind", ""));
-            if (kind == InputScope.Kind.LEGACY && !positions.isEmpty()
-                    || kind == InputScope.Kind.ISOLATED && positions.size() != 1) return null;
-            return new InputScope(kind, positions);
-        } catch (IllegalArgumentException exception) {
-            return null;
-        }
     }
 
     private void setActiveInputScope(@Nullable InputScope scope) {
@@ -2604,21 +1771,20 @@ public final class CraftingRuntime {
         failure = nextFailure == null
                 ? failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of()) : nextFailure;
         status = CraftingStatus.failure(failureUnloc(failure));
-        if (activeRecipe != null && activeRecipe.getRecipe().doesCancelRecipeOnPerTickFailure()) {
-            cancelInstalledProgram();
-            releaseActivePrefetches();
+        if (activeRecipe != null && activeRecipe.getRecipe().doesCancelRecipeOnPerTickFailure()
+                && !BuiltinFailureReasons.MISSING_ENERGY.equals(failure.reason())) {
+            tickAttempt = null;
             activeRecipe = null;
             setActiveInputScope(null);
-            startPlan = null;
             finishPlan = null;
             clearEffectiveRecipe();
             resourceDomain = null;
+            releaseActivePrefetches();
         }
         return status;
     }
 
     private CraftingStatus finishBlocked(@Nullable ExecutionStatus nextFailure) {
-        if (activeRecipe != null) activeRecipe.markFinishBlocked(currentGameTime());
         failure = nextFailure == null
                 ? failure(BuiltinFailureReasons.FINISH, FailurePhase.FINISH, Map.of()) : nextFailure;
         status = CraftingStatus.failure(failureUnloc(failure));
@@ -2626,14 +1792,12 @@ public final class CraftingRuntime {
     }
 
     private CraftingStatus invalidate(FailureReason reason, FailurePhase phase) {
-        cancelInstalledProgram();
+        tickAttempt = null;
         failure = failure(reason, phase, Map.of());
         releaseActivePrefetches();
         activeRecipe = null;
         setActiveInputScope(null);
-        startPlan = null;
         finishPlan = null;
-        preparedAsyncFinishContext = null;
         clearEffectiveRecipe();
         consumedAtStart = Set.of();
         retainedInputs = Set.of();
@@ -2643,7 +1807,7 @@ public final class CraftingRuntime {
     }
 
     private CraftingStatus fail(@Nullable ExecutionStatus nextFailure) {
-        releaseStartSlot();
+        // An unpaid idle restart rejection must not revoke the completed recipe's native output grace.
         failure = nextFailure == null
                 ? failure(BuiltinFailureReasons.RECIPE_START, FailurePhase.RECIPE_START, Map.of()) : nextFailure;
         status = CraftingStatus.failure(failureUnloc(failure));
@@ -2686,105 +1850,22 @@ public final class CraftingRuntime {
         return new CapabilitySnapshot(capabilities).facets(RecipeEnergyPrefetchFacet.class);
     }
 
-    private static List<MachineRequirement> startRequirements(List<MachineRequirement> requirements,
-                                                               List<RecipeEnergyPrefetchFacet> facets) {
-        return EnergyPrefetchPlanner.startRequirements(requirements, !facets.isEmpty());
+    private static List<Integer> startInputIndexes(List<MachineRequirement> requirements,
+                                                  List<RecipeEnergyPrefetchFacet> facets) {
+        List<Integer> indexes = new ArrayList<>();
+        for (int index = 0; index < requirements.size(); index++) {
+            MachineRequirement requirement = requirements.get(index);
+            if (requirement.io() != RecipeModifier.IOType.INPUT) continue;
+            if (!facets.isEmpty() && requirement.prefetchEnergyPerTick().isPresent()) continue;
+            indexes.add(index);
+        }
+        return List.copyOf(indexes);
     }
 
     private static @Nullable List<Allocation> planPrefetches(List<MachineRequirement> requirements, int duration,
                                                              long parallelism, List<RecipeEnergyPrefetchFacet> facets) {
         var reserved = EnergyPrefetchPlanner.reserve(requirements, duration, parallelism, facets);
         return reserved.failedIndex() < 0 ? reserved.allocations() : null;
-    }
-
-    private @Nullable ExecutionStatus commitPreparedStart(PreparedStart prepared, TransactionContext transaction) {
-        if (!preparedStartCurrent(prepared)) {
-            return failure(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RECIPE_START, Map.of());
-        }
-        long lifecycle = controller.lifecycleEpoch();
-        RecipeCommitLedger payment = ledger;
-        Set<Integer> continuousEnergyInputs = new HashSet<>();
-        // Ordinary energy is checked by start planning, but paid only by actual recipe ticks.
-        // Prefetch filtering changes indexes even when zero energy produces no reservation.
-        if (!prepared.energyInputsExcluded()) {
-            List<MachineRequirement> requirements = prepared.effective().requirements();
-            for (int index = 0; index < requirements.size(); index++) {
-                if (requirements.get(index).prefetchEnergyPerTick().isPresent()) {
-                    continuousEnergyInputs.add(index);
-                }
-            }
-        }
-        if (!prepared.plan().checkInputs(continuousEnergyInputs, transaction)
-                || !prepared.plan().commitInputsExcept(continuousEnergyInputs, transaction)) {
-            ExecutionStatus failure = prepared.plan().failure();
-            return failure == null ? missingInputStatus() : failure;
-        }
-        for (Allocation prefetch : prepared.prefetches()) {
-            CapabilityResult result = prefetch.plan().operation().commit(transaction);
-            if (result == null || !result.success()) {
-                return result == null || result.status() == null
-                        ? failure(BuiltinFailureReasons.MISSING_ENERGY, FailurePhase.RECIPE_START, Map.of()) : result.status();
-            }
-        }
-        if (!preparedStartCurrent(prepared) || !startAttemptCurrent(lifecycle, payment)) {
-            return failure(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RECIPE_START, Map.of());
-        }
-        pendingPrefetchStart = new PendingPrefetchStart(prepared, ledger, controller.lifecycleEpoch());
-        ledger.markResourcePaid(0, false, transaction);
-        ExecutionIdentity acceptedIdentity = new ExecutionIdentity(controllerIdentity, controller.lifecycleEpoch(), laneId,
-                NEXT_EXECUTION_ID.incrementAndGet());
-        acceptedRecipe = new ActiveMachineRecipe(prepared.recipe().source(), prepared.plan().parallelism(), prepared.effective());
-        // Inspect the request's remainder after all input payments, not its pre-payment contents.
-        Set<Integer> validatedInputs = pendingExactPatternStart
-                ? requestValidatedInputs(prepared.effective().requirements(), prepared.plan().parallelism(), prepared.requestCapabilities())
-                : Set.of();
-        List<Integer> consumed = new ArrayList<>();
-        int planIndex = 0;
-        for (int index = 0; index < prepared.effective().requirements().size(); index++) {
-            MachineRequirement requirement = prepared.effective().requirements().get(index);
-            boolean prefetched = prepared.energyInputsExcluded() && requirement.prefetchEnergyPerTick().isPresent();
-            boolean input = requirement.paysAtStart();
-            consumed.add(input && (prepared.plan().hasOperations(planIndex) || validatedInputs.contains(index)) ? 1 : 0);
-            if (!prefetched) planIndex++;
-        }
-        acceptedRecipe.setInputConsumptionPlan(new ActiveMachineRecipe.InputConsumptionPlan(consumed));
-        if (controller.getLevel() instanceof ServerLevel level && SharedIoCoordinator.get(level).executionRoundId() != 0L
-                && !SharedIoCoordinator.get(level).acceptExecution(this, laneId, acceptedIdentity, ledger,
-                acceptedRecipe, transaction)) return missingInputStatus();
-        return null;
-    }
-
-    private boolean reserveStartSlot() {
-        if (!(controller.getLevel() instanceof ServerLevel level)) return true;
-        SharedIoCoordinator coordinator = SharedIoCoordinator.get(level);
-        if (coordinator.executionRoundId() == 0L) return true;
-        return !controller.isRemoved() && !controller.isRedstonePaused()
-                && level.getBlockEntity(controller.getBlockPos()) == controller
-                && controller.currentStructureSnapshot().formed() && controller.currentStructureSnapshot().structureAreaLoaded()
-                && coordinator.controllerPermit(controller.getBlockPos()).eligible(coordinator.executionRoundId(),
-                level.getGameTime(), level.tickRateManager().runsNormally()) && coordinator.reserveExecution(this, laneId);
-    }
-
-    private void releaseStartSlot() {
-        if (controller.getLevel() instanceof ServerLevel level) {
-            SharedIoCoordinator.get(level).releaseExecutionReservation(this, laneId);
-        }
-    }
-
-    private void savePaidStart(ValueOutput output, PreparedStart prepared) {
-        ActiveMachineRecipe saved = new ActiveMachineRecipe(prepared.recipe().source(), prepared.plan().parallelism(),
-                prepared.effective());
-        saved.setInputConsumptionPlan(acceptedRecipe.inputConsumptionPlan());
-        EnergyPrefetchLedger.savePrepared(saved, prepared.prefetches());
-        output.putBoolean("active", true);
-        saveInputScope(output, prepared.plan().inputScope());
-        ledger.save(output);
-        FailureStatusCodec.write(output.child("failure"), failure);
-        output.putLong("structure_version", prepared.runtime().structure().version());
-        output.putLong("capability_version", prepared.runtime().capabilityVersion());
-        output.putLong("modifier_version", prepared.runtime().modifierVersion());
-        output.putLong("component_state_version", prepared.runtime().stateVersion());
-        saved.serialize(output.child("recipe"), registryAccess());
     }
 
     private ExecutionStatus missingInputStatus() {
@@ -2795,106 +1876,6 @@ public final class CraftingRuntime {
         prefetch.release(controller.getBlockPos());
     }
 
-    private PlanningResult planPerTick(CraftingContext context) {
-        List<MachineRequirement> requirements = perTickRequirements();
-        return context.planFixedRequirements(requirements, activeRecipe.getParallelism(), tickOutputPolicies(requirements),
-                IntStream.range(0, requirements.size()).boxed().toList());
-    }
-
-    private boolean commitPaidPlan(CraftingPlan plan) {
-        TickAttempt attempt = tickAttempt;
-        if (!attemptCurrent(attempt) || ledger.state().phase() != RecipeCommitLedger.Phase.READY) return false;
-        RecipeCommitLedger payment = ledger;
-        ActiveMachineRecipe recipe = activeRecipe;
-        long sequence = payment.state().sequence();
-        try (Transaction transaction = Transaction.openRoot()) {
-            boolean committed = plan.commit(transaction);
-            if (!attemptCurrent(attempt)) return false;
-            if (!committed) {
-                waiting(plan.failure());
-                return false;
-            }
-            payment.markResourcePaid(recipe.getTick(), recipe.needsFinishCommit(), transaction);
-            transaction.commit();
-        } catch (RuntimeException exception) {
-            pausePaymentFailure(payment, sequence, exception);
-            return false;
-        }
-        return attemptCurrent(attempt) && consumePaidPrefetch(payment) && attemptCurrent(attempt);
-    }
-
-    private boolean commitAsyncTickPlan(AsyncRequirementPlanner.PlanResult planned,
-                                        ControllerRuntimeSnapshot runtime) {
-        TickAttempt attempt = tickAttempt;
-        if (!attemptCurrent(attempt) || ledger.state().phase() != RecipeCommitLedger.Phase.READY) return false;
-        if (planned == null || !planned.mainThreadRequirements().isEmpty() || !asyncOperationsInScope(planned)) {
-            PlanningResult fallback = planPerTick(context(runtime));
-            if (!attemptCurrent(attempt)) return false;
-            CraftingPlan plan = fallback.plan();
-            if (!fallback.successful() || plan == null || plan.parallelism() < activeRecipe.getParallelism()) {
-                waiting(fallback.failure());
-                return false;
-            }
-            return commitPaidPlan(plan);
-        }
-        RecipeCommitLedger payment = ledger;
-        ActiveMachineRecipe recipe = activeRecipe;
-        long sequence = payment.state().sequence();
-        List<AsyncPlanningFacet> facets = asyncTickPreparation != null && asyncTickPreparation.plan != null
-                ? asyncTickPreparation.plan.capabilities().stream().map(capability ->
-                        capability.sourceCapabilityIndex() < 0 || capability.sourceCapabilityIndex() >= components.capabilities().size()
-                                ? null : components.capabilities().get(capability.sourceCapabilityIndex())
-                                .facet(AsyncPlanningFacet.class).orElse(null)).toList()
-                : components.capabilities().stream().map(capability -> capability.facet(AsyncPlanningFacet.class).orElse(null))
-                        .filter(Objects::nonNull).toList();
-        try (Transaction transaction = Transaction.openRoot()) {
-            for (AsyncRequirementPlanner.PlannedOperation operation : planned.operations()) {
-                if (operation.capabilityIndex() >= facets.size() || facets.get(operation.capabilityIndex()) == null) {
-                    waiting(failure(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.PER_TICK, Map.of()));
-                    return false;
-                }
-                CapabilityResult result = facets.get(operation.capabilityIndex()).commit(operation.operation(), transaction);
-                if (!attemptCurrent(attempt)) return false;
-                if (result == null || !result.success()) {
-                    waiting(result == null ? failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of())
-                            : result.status());
-                    return false;
-                }
-            }
-            if (!attemptCurrent(attempt)) return false;
-            payment.markResourcePaid(recipe.getTick(), recipe.needsFinishCommit(), transaction);
-            transaction.commit();
-        } catch (RuntimeException exception) {
-            pausePaymentFailure(payment, sequence, exception);
-            return false;
-        }
-        return attemptCurrent(attempt) && consumePaidPrefetch(payment) && attemptCurrent(attempt);
-    }
-
-    private boolean asyncOperationsInScope(AsyncRequirementPlanner.PlanResult planned) {
-        AsyncRequirementPlanner.PreparedPlan prepared = asyncTickPreparation == null ? null : asyncTickPreparation.plan;
-        if (prepared == null) return activeInputScope == null || activeInputScope.kind() == InputScope.Kind.LEGACY;
-        List<MachineCapability> capabilities = components.capabilities();
-        List<MachineRequirement> requirements = perTickRequirements();
-        InputRoutingFacet routing = components.capabilitySnapshot().facets(InputRoutingFacet.class).stream()
-                .findFirst().orElse(null);
-        for (AsyncRequirementPlanner.PlannedOperation operation : planned.operations()) {
-            if (operation.capabilityIndex() >= prepared.capabilities().size()
-                    || operation.requirementIndex() >= requirements.size()) return false;
-            int sourceIndex = prepared.capabilities().get(operation.capabilityIndex()).sourceCapabilityIndex();
-            if (sourceIndex < 0 || sourceIndex >= capabilities.size()) return false;
-            MachineRequirement requirement = requirements.get(operation.requirementIndex());
-            if (activeInputScope != null && activeInputScope.kind() != InputScope.Kind.LEGACY
-                    && requirement.usesInputScope(operation.operation().capabilityId())) {
-                if (routing == null || routing.sources().stream().noneMatch(source ->
-                        source.capabilityIndex() == sourceIndex && activeInputScope.sources().contains(source.position()))) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
     private List<MachineRequirement> perTickRequirements() {
         boolean hasPrefetches = !prefetch.isEmpty();
         if (cachedPerTickSource == effectiveRequirements && cachedPerTickConsumed == consumedAtStart
@@ -2902,16 +1883,20 @@ public final class CraftingRuntime {
             return cachedPerTickRequirements;
         }
         List<MachineRequirement> requirements = new ArrayList<>();
+        List<Integer> indexes = new ArrayList<>();
         List<MachineRequirement> source = effectiveRequirements;
         for (int index = 0; index < source.size(); index++) {
             MachineRequirement requirement = source.get(index);
             if (requirement.io() == RecipeModifier.IOType.INPUT) {
+                if (requirement instanceof StructureCondition) continue;
                 if (hasPrefetches && requirement.prefetchEnergyPerTick().isPresent()) continue;
-                if (consumedAtStart.contains(index)) continue;
-                if (retainedInputs.contains(index)) requirement = requirement.retainedInput();
+                // A zero payment bit records the actual inventory effect, not a future obligation.
+                if (consumedAtStart.contains(index) || retainedInputs.contains(index)) continue;
                 requirements.add(requirement);
+                indexes.add(index);
             } else if (isPerTickOutput(requirement)) {
                 requirements.add(requirement);
+                indexes.add(index);
             }
         }
         cachedPerTickSource = effectiveRequirements;
@@ -2919,6 +1904,7 @@ public final class CraftingRuntime {
         cachedPerTickRetained = retainedInputs;
         cachedPerTickHasPrefetches = hasPrefetches;
         cachedPerTickRequirements = List.copyOf(requirements);
+        cachedPerTickRequirementIndexes = List.copyOf(indexes);
         return cachedPerTickRequirements;
     }
 
@@ -2945,6 +1931,12 @@ public final class CraftingRuntime {
     private void logCallbackFailure(String phase, ControllerRuntimeSnapshot runtime, MachineRecipe recipe,
                                     RuntimeException exception) {
         MMCR.LOG.warn("Machine behavior callback failed: phase={} machine={} recipe={} controller={}", phase,
+                runtime.machineId(), recipe.id(), controller.getBlockPos(), exception);
+    }
+
+    private void logTickFailure(String phase, ControllerRuntimeSnapshot runtime, MachineRecipe recipe,
+                                RuntimeException exception) {
+        MMCR.LOG.warn("Native recipe tick failed: phase={} machine={} recipe={} controller={}", phase,
                 runtime.machineId(), recipe.id(), controller.getBlockPos(), exception);
     }
 
@@ -2990,16 +1982,12 @@ public final class CraftingRuntime {
     /** Resolves candidate limits and duration without beforeStart, planning, or reserving a slot. */
     public @Nullable EffectiveRecipe effectivePatternRecipe(MachineRecipe recipe) {
         if (recipe == null || !patternOwnerCurrent() || !recipeBelongsToMachine(recipe)) return null;
-        ControllerRuntimeSnapshot runtime = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot runtime = controller.executionRuntimeSnapshot();
         if (!runtime.structure().formed() || !runtime.structure().structureAreaLoaded() || controller.isRedstonePaused()
                 || recipeBehavior(runtime) == null
                 || !runtime.moduleConnectionStatus().canRunRecipe(recipe.requiredHostIds())
                 || !controller.recipesForMachine().contains(recipe)) return null;
         return resolve(recipe, runtime);
-    }
-
-    private @Nullable HolderLookup.Provider registryAccess() {
-        return controller.getLevel() == null ? null : controller.getLevel().registryAccess();
     }
 
     private void captureVersions(ControllerRuntimeSnapshot runtime) {
@@ -3012,41 +2000,13 @@ public final class CraftingRuntime {
     }
 
     private void captureInputState(List<MachineRequirement> requirements, CraftingPlan plan) {
-        captureInputState(requirements, plan, false);
-    }
-
-    private void captureInputState(List<MachineRequirement> requirements, CraftingPlan plan, boolean prefetchesEnergy) {
-        captureInputState(requirements, plan, prefetchesEnergy, Set.of());
-    }
-
-    private void captureInputState(List<MachineRequirement> requirements, CraftingPlan plan, boolean prefetchesEnergy,
-                                   Set<Integer> requestValidatedInputs) {
-        Set<Integer> consumed = new HashSet<>();
-        Set<Integer> retained = new HashSet<>();
-        int planIndex = 0;
-        for (int index = 0; index < requirements.size(); index++) {
-            MachineRequirement requirement = requirements.get(index);
-            boolean prefetchedEnergy = prefetchesEnergy && requirement.prefetchEnergyPerTick().isPresent();
-            if (!requirement.paysAtStart()) {
-                if (!prefetchedEnergy) planIndex++;
-                continue;
-            }
-            // "Consumed" also marks request materials already checked and returned at admission.
-            // Persisting this through the existing plan keeps reloads from rechecking expired AE views.
-            if (plan.hasOperations(planIndex) || requestValidatedInputs.contains(index)) consumed.add(index);
-            else retained.add(index);
-            planIndex++;
-        }
-        consumedAtStart = Set.copyOf(consumed);
-        retainedInputs = Set.copyOf(retained);
-        List<Integer> consumedBatches = new ArrayList<>(requirements.size());
-        for (int index = 0; index < requirements.size(); index++) {
-            consumedBatches.add(consumed.contains(index) ? 1 : 0);
-        }
-        activeRecipe.setInputConsumptionPlan(new ActiveMachineRecipe.InputConsumptionPlan(consumedBatches));
+        captureInputState(requirements, plan, Set.of());
     }
 
     private void clearEffectiveRecipe() {
+        deliveryOutputs = null;
+        deliveryRequirements = null;
+        frozenFinish = null;
         effectiveRequirements = List.of();
         effectiveOutputs = List.of();
         presentationEpoch++;
@@ -3080,6 +2040,10 @@ public final class CraftingRuntime {
         return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, gameTime));
     }
 
+    private @Nullable HolderLookup.Provider registryAccess() {
+        return controller.getLevel() == null ? null : controller.getLevel().registryAccess();
+    }
+
     private long capabilityGameTime() {
         return controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
     }
@@ -3096,18 +2060,15 @@ public final class CraftingRuntime {
      *
      * @author howxu <dev@howxu.cn>
      */
-    private static final class AsyncTickPreparation {
+    private static final class ProcessingTick {
         private final ControllerRuntimeSnapshot runtime;
         private final int currentTick;
         private final ActiveMachineRecipe recipe;
         private final long lifecycleEpoch;
         private final TickAttempt attempt;
-        private @Nullable AsyncRequirementPlanner.PreparedPlan plan;
         private @Nullable RecipeTickContext tickContext;
-        private boolean afterInputsAttempted;
-        private boolean afterInputsPassed;
 
-        private AsyncTickPreparation(ControllerRuntimeSnapshot runtime, ActiveMachineRecipe recipe, long lifecycleEpoch,
+        private ProcessingTick(ControllerRuntimeSnapshot runtime, ActiveMachineRecipe recipe, long lifecycleEpoch,
                                      TickAttempt attempt) {
             this.runtime = runtime;
             this.currentTick = recipe.getTick();
@@ -3123,11 +2084,307 @@ public final class CraftingRuntime {
 
     /** Identity shared by preparation, payment and both AFTER phases. @author howxu <dev@howxu.cn> */
     private record TickAttempt(ActiveMachineRecipe recipe, RecipeCommitLedger payment,
-                               @Nullable InstalledRecipeProgram installed, long lifecycleEpoch) { }
+                               long lifecycleEpoch) { }
 
     private static String failureUnloc(ExecutionStatus status) {
         if (status == null) return "";
         FailureReason reason = status.reason();
         return (reason == null ? BuiltinFailureReasons.UNKNOWN : reason).translationKey();
+    }
+    private final EnergyPrefetchLedger prefetch = new EnergyPrefetchLedger();
+
+    public boolean commitPatternStart(PreparedStart prepared, Consumer<TransactionContext> transactionWrites) {
+        if (!patternStartReserved || active() || prepared == null || prepared != pendingPatternStart) return false;
+        if (!preparedStartCurrent(prepared)) {
+            discardPatternStart(prepared);
+            return false;
+        }
+        boolean committed = false;
+        RecipeCommitLedger payment = ledger;
+        long lifecycle = controller.lifecycleEpoch();
+        pendingPaymentStart = prepared;
+        frozenFinish = priceFinishBatch(prepared, Math::random);
+        try (Transaction transaction = Transaction.openRoot()) {
+            ExecutionStatus commitFailure = commitPreparedStart(prepared, transaction);
+            if (commitFailure != null) {
+                fail(commitFailure);
+                return false;
+            }
+            transactionWrites.accept(transaction);
+            if (!patternStartCurrentBeforeRootCommit(prepared, payment)) return false;
+            transaction.commit();
+            committed = true;
+        } catch (RuntimeException exception) {
+            committed = payment.state().phase() == RecipeCommitLedger.Phase.RESOURCE_PAID;
+            if (!committed) throw exception;
+            payment.pauseAfterCommitFailure();
+            MMCR.LOG.warn("Pattern start paid before notification failure: controller={}", controller.getBlockPos(), exception);
+        } finally {
+            if (pendingPaymentStart == prepared) pendingPaymentStart = null;
+            if (!committed) discardPatternStart(prepared);
+        }
+        if (payment != ledger || lifecycle != controller.lifecycleEpoch()) {
+            releasePaidStartPrefetches(prepared);
+            return false;
+        }
+        activatePatternStart(prepared);
+        return true;
+    }
+
+    boolean commitPatternPlan(PreparedStart prepared, TransactionContext transaction) {
+        if (!patternStartReserved || active() || prepared == null || prepared != pendingPatternStart) return false;
+        if (!preparedStartCurrent(prepared)) {
+            discardPatternStart(prepared);
+            return false;
+        }
+        pendingPaymentStart = prepared;
+        frozenFinish = priceFinishBatch(prepared, Math::random);
+        ExecutionStatus commitFailure = commitPreparedStart(prepared, transaction);
+        if (commitFailure == null) return true;
+        fail(commitFailure);
+        return false;
+    }
+
+    boolean patternStartCurrentBeforeRootCommit(PreparedStart prepared, @Nullable RecipeCommitLedger payment) {
+        PendingPrefetchStart pending = pendingPrefetchStart;
+        return patternStartReserved && prepared != null && prepared == pendingPatternStart
+                && pendingPaymentStart == prepared && pending != null && pending.prepared() == prepared
+                && pending.payment() == payment && startAttemptCurrent(pending.lifecycle(), payment)
+                && preparedStartCurrent(prepared);
+    }
+
+    public void save(ValueOutput output) {
+        if (frozenFinish != null && (active() || pendingPaymentStart != null && ledger.state().paidAttempts() > 0))
+            output.store("frozen_finish_amounts", Codec.LONG_STREAM, Arrays.stream(frozenFinish.amounts()));
+        output.putBoolean("requires_pattern_request", pendingPaymentStart != null && ledger.state().paidAttempts() > 0L
+                ? pendingExactPatternStart : requiresPatternRequest);
+        if (pendingPaymentStart != null && ledger.state().paidAttempts() > 0L) {
+            savePaidStart(output, pendingPaymentStart);
+            return;
+        }
+        boolean present = activeRecipe != null && activeRecipe.getRecipe() != null && !ledger.state().outputPaid();
+        output.putBoolean("active", present);
+        ledger.save(output);
+        FailureStatusCodec.write(output.child("failure"), failure);
+        if (present) {
+            output.putLong("structure_version", structureVersion);
+            output.putLong("capability_version", capabilityVersion);
+            output.putLong("modifier_version", modifierVersion);
+            output.putLong("component_state_version", componentStateVersion);
+            output.putLong("upgrade_content_revision", upgradeContentRevision);
+            prefetch.save(activeRecipe);
+            saveInputScope(output, activeInputScope);
+            if (deliveryRequirements != null) output.store("delivery_requirements", MachineRequirement.CODEC.listOf(), deliveryRequirements);
+            if (deliveryOutputs != null) output.store("delivery_outputs", MachineOutput.CODEC.listOf(), deliveryOutputs);
+            var recipeOutput = output.child("recipe");
+            activeRecipe.serialize(recipeOutput, registryAccess());
+            recipeOutput.putInt("tick", tickCount());
+        }
+    }
+
+    public void load(ValueInput input, @Nullable StructureClaimRegistry.ResourceDomain domain) {
+        boolean restoredPatternRequest = input.getBooleanOr("requires_pattern_request", false);
+        boolean active = input.getBooleanOr("active", false);
+        if (!active) {
+            invalidate();
+            requiresPatternRequest = restoredPatternRequest;
+            restoreFailure(readFailure(input, null));
+            return;
+        }
+        InputScope restoredScope = readInputScope(input);
+        if (restoredScope == null) {
+            failLoad();
+            return;
+        }
+        Identifier recipePoolId = controller.currentRecipePoolId();
+        if (recipePoolId == null) {
+            failLoad();
+            return;
+        }
+        ActiveMachineRecipe.LoadResult loaded = ActiveMachineRecipe.loadForPool(
+                input.childOrEmpty("recipe"), recipePoolId);
+        if (!loaded.successful()) {
+            failLoad();
+            return;
+        }
+        RecipeCommitLedger restoredLedger = new RecipeCommitLedger();
+        if (!restoredLedger.load(input, loaded.recipe().getTick(), loaded.recipe().isFinishPending())) {
+            failLoad();
+            return;
+        }
+        if (restoredLedger.state().outputPaid()) {
+            invalidate();
+            return;
+        }
+        var frozen = input.read("frozen_finish_amounts", Codec.LONG_STREAM).map(v -> new FrozenFinishBatch(v.toArray())).orElse(null);
+        var rules = input.read("delivery_requirements", MachineRequirement.CODEC.listOf()).orElse(null);
+        var outputs = input.read("delivery_outputs", MachineOutput.CODEC.listOf()).orElse(null);
+        var keys = input.keySet();
+        boolean finishing = loaded.recipe().isFinishPending();
+        if (keys.contains("frozen_finish_amounts") && frozen == null
+                || keys.contains("delivery_outputs") && (!finishing || outputs == null)
+                || keys.contains("delivery_requirements") && (!finishing || rules == null || frozen == null
+                || rules.size() != frozen.amounts().length)) {
+            failLoad(); // A damaged delivery is not permission to run the hook or sample its outputs again.
+            return;
+        }
+        ledger = restoredLedger;
+        long restoredUpgradeContentRevision = input.getLongOr("upgrade_content_revision", Long.MIN_VALUE);
+        restore(loaded.recipe(), domain,
+                input.getLongOr("structure_version", Long.MIN_VALUE),
+                input.getLongOr("capability_version", Long.MIN_VALUE),
+                input.getLongOr("modifier_version", Long.MIN_VALUE),
+                input.getLongOr("component_state_version", Long.MIN_VALUE), restoredLedger);
+        if (activeRecipe == loaded.recipe() && ledger == restoredLedger) {
+            frozenFinish = frozen;
+            deliveryRequirements = rules;
+            deliveryOutputs = outputs;
+            requiresPatternRequest = restoredPatternRequest;
+            setActiveInputScope(restoredScope);
+            if (restoredUpgradeContentRevision != Long.MIN_VALUE) {
+                upgradeContentRevision = restoredUpgradeContentRevision;
+            }
+            restoreFailure(readFailure(input, loaded.recipe().getRecipe().id()));
+            if (errorPaused() && failure == null) {
+                restoreFailure(failure(BuiltinFailureReasons.PER_TICK, FailurePhase.PER_TICK, Map.of()));
+            }
+        }
+    }
+
+    private static @Nullable ExecutionStatus readFailure(ValueInput input, @Nullable Identifier recipeId) {
+        var failureInput = input.child("failure");
+        if (failureInput.isPresent()) return FailureStatusCodec.read(failureInput.get());
+        if (!input.getBooleanOr("has_failure", false)) return null;
+        return FailureStatusMigration.craftingFailure(input.getStringOr("failure_reason", ""), recipeId);
+    }
+
+    private static void saveInputScope(ValueOutput output, @Nullable InputScope scope) {
+        if (scope == null) return;
+        ValueOutput node = output.child("input_scope");
+        node.putInt("version", 1);
+        node.putString("kind", scope.kind().name());
+        node.store("sources", BlockPos.CODEC.listOf(), scope.sources());
+    }
+
+    private static @Nullable InputScope readInputScope(ValueInput input) {
+        if (!input.keySet().contains("input_scope")) return InputScope.legacy();
+        ValueInput node = input.child("input_scope").orElse(null);
+        if (node == null || node.getIntOr("version", -1) != 1) return null;
+        List<BlockPos> positions = node.read("sources", BlockPos.CODEC.listOf()).orElse(null);
+        if (positions == null || new HashSet<>(positions).size() != positions.size()) return null;
+        try {
+            InputScope.Kind kind = InputScope.Kind.valueOf(node.getStringOr("kind", ""));
+            if (kind == InputScope.Kind.LEGACY && !positions.isEmpty()
+                    || kind == InputScope.Kind.ISOLATED && positions.size() != 1) return null;
+            return new InputScope(kind, positions);
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
+    }
+
+    private @Nullable ExecutionStatus commitPreparedStart(PreparedStart prepared, TransactionContext transaction) {
+        if (!preparedStartCurrent(prepared)) {
+            return failure(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RECIPE_START, Map.of());
+        }
+        long lifecycle = controller.lifecycleEpoch();
+        RecipeCommitLedger payment = ledger;
+        Set<Integer> continuousInputs = new HashSet<>();
+        // Check continuous debits at admission; only actual recipe ticks pay them.
+        List<MachineRequirement> requirements = prepared.effective().requirements();
+        for (int index = 0; index < requirements.size(); index++) {
+            if (requirements.get(index).preflightInput()) continuousInputs.add(index);
+        }
+        if (!prepared.plan().checkInputs(continuousInputs, transaction)
+                || !prepared.plan().commitInputsExcept(continuousInputs, transaction)) {
+            ExecutionStatus failure = prepared.plan().failure();
+            return failure == null ? missingInputStatus() : failure;
+        }
+        for (Allocation prefetch : prepared.prefetches()) {
+            CapabilityResult result = prefetch.plan().operation().commit(transaction);
+            if (result == null || !result.success()) {
+                return result == null || result.status() == null
+                        ? failure(BuiltinFailureReasons.MISSING_ENERGY, FailurePhase.RECIPE_START, Map.of()) : result.status();
+            }
+        }
+        if (!preparedStartCurrent(prepared) || !startAttemptCurrent(lifecycle, payment)) {
+            return failure(BuiltinFailureReasons.VERSION_INVALIDATED, FailurePhase.RECIPE_START, Map.of());
+        }
+        pendingPrefetchStart = new PendingPrefetchStart(prepared, ledger, controller.lifecycleEpoch());
+        ledger.markResourcePaid(0, false, transaction);
+        acceptedRecipe = new ActiveMachineRecipe(prepared.recipe().source(), prepared.plan().parallelism(), prepared.effective());
+        // Inspect the request's remainder after all input payments, not its pre-payment contents.
+        Set<Integer> validatedInputs = pendingExactPatternStart
+                ? requestValidatedInputs(prepared.effective().requirements(), prepared.plan().parallelism(), prepared.requestCapabilities())
+                : Set.of();
+        List<Integer> consumed = new ArrayList<>();
+        for (int index = 0; index < prepared.effective().requirements().size(); index++) {
+            MachineRequirement requirement = prepared.effective().requirements().get(index);
+            boolean input = requirement.paysAtStart();
+            consumed.add(input && (prepared.plan().hasOperations(index) || validatedInputs.contains(index)) ? 1 : 0);
+        }
+        acceptedRecipe.setInputConsumptionPlan(new ActiveMachineRecipe.InputConsumptionPlan(consumed));
+        return null;
+    }
+
+    private void savePaidStart(ValueOutput output, PreparedStart prepared) {
+        ActiveMachineRecipe saved = new ActiveMachineRecipe(prepared.recipe().source(), prepared.plan().parallelism(),
+                prepared.effective());
+        saved.setInputConsumptionPlan(acceptedRecipe.inputConsumptionPlan());
+        EnergyPrefetchLedger.savePrepared(saved, prepared.prefetches());
+        output.putBoolean("active", true);
+        saveInputScope(output, prepared.plan().inputScope());
+        ledger.save(output);
+        FailureStatusCodec.write(output.child("failure"), failure);
+        output.putLong("structure_version", prepared.runtime().structure().version());
+        output.putLong("capability_version", prepared.runtime().capabilityVersion());
+        output.putLong("modifier_version", prepared.runtime().modifierVersion());
+        output.putLong("component_state_version", prepared.runtime().stateVersion());
+        saved.serialize(output.child("recipe"), registryAccess());
+    }
+
+    private void captureInputState(List<MachineRequirement> requirements, CraftingPlan plan,
+                                   Set<Integer> requestValidatedInputs) {
+        Set<Integer> consumed = new HashSet<>();
+        Set<Integer> retained = new HashSet<>();
+        for (int index = 0; index < requirements.size(); index++) {
+            MachineRequirement requirement = requirements.get(index);
+            if (!requirement.paysAtStart()) {
+                continue;
+            }
+            // "Consumed" also marks request materials already checked and returned at admission.
+            // Persisting this through the existing plan keeps reloads from rechecking expired AE views.
+            if (plan.hasOperations(index) || requestValidatedInputs.contains(index)) consumed.add(index);
+            else retained.add(index);
+        }
+        consumedAtStart = Set.copyOf(consumed);
+        retainedInputs = Set.copyOf(retained);
+        List<Integer> consumedBatches = new ArrayList<>(requirements.size());
+        for (int index = 0; index < requirements.size(); index++) {
+            consumedBatches.add(consumed.contains(index) ? 1 : 0);
+        }
+        activeRecipe.setInputConsumptionPlan(new ActiveMachineRecipe.InputConsumptionPlan(consumedBatches));
+    }
+
+    private List<Integer> cachedPerTickRequirementIndexes = List.of();
+    private final List<Runnable> conditionListeners = new ArrayList<>();
+
+    void unwatchConditions() {
+        for (var remove : conditionListeners) remove.run();
+        conditionListeners.clear();
+    }
+
+    boolean refreshWatchedConditions() {
+        var requirements = perTickRequirements();
+        if (requirements.isEmpty()) return true;
+        var recipe = activeRecipe;
+        var planned = context(controller.executionRuntimeSnapshot()).planFixedRequirements(requirements, parallelism(), Map.of(), cachedPerTickRequirementIndexes);
+        if (recipe != activeRecipe) return false;
+        if (!planned.successful() || !planned.plan().commit()) {
+            waiting(planned.successful() ? planned.plan().failure() : planned.failure());
+            return false;
+        }
+        failure = null;
+        status = CraftingStatus.working();
+        return true;
     }
 }

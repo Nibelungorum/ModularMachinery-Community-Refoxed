@@ -36,6 +36,7 @@ import java.util.Objects;
  */
 public record LoadedHeatRequirement(RecipeModifier.IOType io, HeatRequirement heat, List<String> tags)
         implements MachineRequirement, HeatRate {
+    @Override public boolean displaysIngredientSlot() { return false; }
     @Override public double outputHeatPerTick() { return io.isInput() ? 0D : heat.value(); }
 
     @Override

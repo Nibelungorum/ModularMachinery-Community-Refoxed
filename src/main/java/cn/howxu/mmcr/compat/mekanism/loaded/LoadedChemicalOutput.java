@@ -42,7 +42,7 @@ public record LoadedChemicalOutput(Identifier id, long amount, float chance) imp
     };
 
     @Override
-    public Object displayAggregationKey() { return List.of(TYPE, id); }
+    public Object resourceIdentity() { return id; }
 
     public LoadedChemicalOutput {
         Objects.requireNonNull(id, "id");

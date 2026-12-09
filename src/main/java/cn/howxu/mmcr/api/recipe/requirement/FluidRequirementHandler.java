@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilityRequest;
 import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
@@ -120,8 +121,8 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
         long parallelism = context.requestedParallelism();
         List<MachineCapability> plannedCapabilities = requirement.io() == RecipeModifier.IOType.OUTPUT
                 ? RequirementHandlerSupport.prioritizedOutputCapabilities(capabilities) : capabilities;
-        OutputExpectation output = requirement.io() == RecipeModifier.IOType.OUTPUT
-                ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+        FinishOutputAmount output = requirement.io() == RecipeModifier.IOType.OUTPUT
+                ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
         if (output != null && output.amount(requirement.stack().getAmount(), parallelism) == 0L) {
             return new RequirementPlan(context.requirementIndex(), parallelism, List.of(), null);
         }
@@ -173,7 +174,7 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
     }
 
     private static long fluidMaximum(FluidRequirement requirement, List<MachineCapability> capabilities,
-                                     long requested, boolean allowPartialOutputs, OutputExpectation output) {
+                                     long requested, boolean allowPartialOutputs, FinishOutputAmount output) {
         if (requirement.io() == RecipeModifier.IOType.INPUT) {
             if (requirement.fluid() == null || requirement.amount() <= 0) return 0;
             long available = matchingFluidAmount(requirement, capabilities, requirement.consumeChance() <= 0F
@@ -212,7 +213,7 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
                                                                  long parallelism,
                                                                  PlanningContext context,
                                                                  RequirementHandlerSupport.ConsumeProfile consumed,
-                                                                 OutputExpectation output,
+                                                                 FinishOutputAmount output,
                                                                  PlanningReservations reservations,
                                                                  IOType direction,
                                                                  boolean allowPartialOutputs,
@@ -345,5 +346,12 @@ public final class FluidRequirementHandler implements RequirementHandler<FluidRe
     private static Predicate<Object> outputFluidMatcher(FluidRequirement requirement) {
         if (requirement.stack().isEmpty()) return null;
         return FluidResource.of(requirement.stack())::equals;
+    }
+
+    @Override
+    public boolean hasFinishReceiver(FluidRequirement rule, List<MachineCapability> ports, PlanningContext context) {
+        var key = FluidResource.of(rule.stack());
+        return ports.stream().anyMatch(port -> RequirementHandlerSupport.hasResourceReceiver(
+                RequirementHandlerSupport.resourceStorage(port, FluidResource.class), key, context));
     }
 }

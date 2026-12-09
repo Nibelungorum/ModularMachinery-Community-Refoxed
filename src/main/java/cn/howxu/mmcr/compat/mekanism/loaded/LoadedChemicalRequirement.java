@@ -61,6 +61,11 @@ public record LoadedChemicalRequirement(RecipeModifier.IOType io, ChemicalIngred
         }
 
         @Override
+        public boolean hasFinishReceiver(LoadedChemicalRequirement rule, List<MachineCapability> ports, PlanningContext context) {
+            return delegate.hasFinishReceiver(rule, ports, context);
+        }
+
+        @Override
         public Object derivationToken() { return delegate.derivationToken(); }
 
         @Override

@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.internal.runtime;
 
+import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.api.capability.CapabilityHost;
@@ -19,7 +20,6 @@ import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.MachineControllerSpec;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.machine.PortRequirementSpec;
-import cn.howxu.mmcr.api.recipe.IntegrationTypeHelper;
 import cn.howxu.mmcr.api.recipe.MachineComponent;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
@@ -51,7 +51,9 @@ import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
 import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.registry.ModBlocks;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
@@ -196,7 +198,7 @@ class PatternStartReservationTest {
             LightningRecipeTypes.register();
             var host = RuntimeTestFixtures.itemInput(PATTERN_PORT);
             var controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"), host);
-            controller.componentRuntime().replaceLinkedPortPositions(Set.of(PATTERN_PORT));
+            formForPattern(controller, true);
             var lightning = new LongResourceStorage<>(LightningTier.class, 2, 2000L, ignored -> false, null);
             lightning.setContents(0, LightningTier.HIGH_VOLTAGE, 1000L);
             lightning.setContents(1, LightningTier.EXTREME_HIGH_VOLTAGE, 100L);
@@ -229,14 +231,13 @@ class PatternStartReservationTest {
                 runtime.load(TagValueInput.create(ProblemReporter.DISCARDING, lookup, saved.buildResult()), controller.resourceDomain());
                 assertThat(runtime.active()).isTrue();
             }
-            assertThat(runtime.installedTickRequirements()).isEmpty();
             if (saveDuringCommit) {
                 assertThat(runtime.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.ERROR_PAUSED);
-                assertThat(runtime.tick().isCrafting()).isFalse();
+                assertThat(advance(runtime).isCrafting()).isFalse();
                 assertThat(runtime.tickCount()).isZero();
                 assertThat(runtime.failure()).isNotNull();
             } else {
-                assertThat(runtime.tick().isCrafting()).isTrue();
+                assertThat(advance(runtime).isCrafting()).isTrue();
                 assertThat(runtime.tickCount()).isEqualTo(1);
                 assertThat(runtime.failure()).isNull();
             }
@@ -353,6 +354,56 @@ class PatternStartReservationTest {
         assertThat(controller.runtimeSnapshot().crafting().recipeId()).isEqualTo(recipe.id());
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void external_order_pays_for_all_copies_then_waits_for_delivery(boolean exact) throws Exception {
+        try (var ignored = ServerThreadTestScope.open()) {
+            var receiver = RuntimeTestFixtures.itemOutput(BlockPos.ZERO.east());
+            var owner = RuntimeTestFixtures.formedFactory(MMCR.id("order_finish_space"), 1, 2,
+                    RuntimeTestFixtures.itemInput(PATTERN_PORT), receiver);
+            var level = (ServerLevel) owner.getLevel();
+            try {
+                var outputs = List.<MachineOutput>of(new MachineOutput.ItemOutput(stack(Items.GOLD_NUGGET, 1), 1F));
+                var recipe = MachineRecipe.fromCanonical(MMCR.id("order_nugget"), owner.currentRecipePoolId(), 1,
+                        List.of(input(Items.IRON_INGOT, 1), output(Items.GOLD_NUGGET, 1)), outputs, List.of(),
+                        0, 1, false, true, false, Set.of());
+                RecipeRegistry.registerStatic(recipe);
+                var escrow = new LongResourceStorage<>(ItemResource.class, 1, 64L, ItemResource::isEmpty, null);
+                setItem(escrow, 0, stack(Items.IRON_INGOT, 3));
+                var inputs = List.<MachineCapability>of(new ItemBusCapability(escrow, IOType.INPUT));
+                var store = receiver.itemStorage();
+                for (int slot = 0; slot < store.size(); slot++) setItem(store, slot, stack(Items.STONE, 64));
+                assertThat(owner.probeHostedPattern(PATTERN_PORT, outputs, inputs, Set.of()).payable()).isEqualTo(2);
+                assertThat(owner.previewHostedPattern(PATTERN_PORT, outputs, inputs, Set.of(), recipe.id()).payable()).isEqualTo(2);
+                try (var order = exact ? owner.reserveExactPatternStart(PATTERN_PORT, recipe.id(), outputs, 2, inputs)
+                        : owner.reserveHostedPatternStart(PATTERN_PORT, recipe.id(), outputs, 2, inputs)) {
+                    assertThat(order.recipe()).isSameAs(recipe);
+                    assertThat(order.parallelism()).isEqualTo(2);
+                    assertThat(order.commit()).isTrue();
+                    assertThat(escrow.amount(0)).isOne();
+                    var lane = RuntimeTestFixtures.controllerRuntime(owner).factoryRuntime().activeRuntimes().getFirst();
+                    RuntimeTestFixtures.runLevelTick(level);
+                    RuntimeTestFixtures.runLevelTick(level);
+                    assertThat(lane.finishPending()).isTrue();
+                    assertThat(lane.recipe().id()).isEqualTo(recipe.id());
+                    assertThat(lane.parallelism()).isEqualTo(2);
+                    assertThat(lane.activeRecipe().effectiveOutputAmounts()).singleElement().satisfies(promised -> {
+                        assertThat(promised.output().matchesPatternResource(outputs.getFirst())).isTrue();
+                        assertThat(promised.amount()).isEqualTo(2);
+                    });
+                    assertThat(store.resource(0)).isEqualTo(ItemResource.of(Items.STONE));
+                    RuntimeTestFixtures.forceExtract(store, 0, store.amount(0), false);
+                    owner.notifyResourceAvailability(ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY, null);
+                    RuntimeTestFixtures.runLevelTick(level);
+                    RuntimeTestFixtures.endLevelTick(level);
+                    assertThat(lane.active()).isFalse();
+                    assertThat(store.resource(0)).isEqualTo(ItemResource.of(Items.GOLD_NUGGET));
+                    assertThat(store.amount(0)).isEqualTo(2);
+                    assertThat(escrow.amount(0)).isOne();
+                }
+            } finally { LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level)); }
+        }
+    }
+
     @Test
     void exactStartRejectsAvailablePrefixUntilTheCompleteRequestFits() {
         PendingStartFixture fixture = new PendingStartFixture("pending_prefix", RecipeBehavior.defaults(),
@@ -439,7 +490,7 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void exactFactoryStartReservesOneLaneAndCountsOtherReservations() {
+    void sameRecipeCannotReserveTwoFactoryLanes() {
         PendingStartFixture fixture = new PendingStartFixture("pending_factory", RecipeBehavior.defaults(),
                 List.of(input(Items.IRON_INGOT, 1), new EnergyRequirement(1L)));
         FactoryRuntime factory = new FactoryRuntime();
@@ -452,13 +503,13 @@ class PatternStartReservationTest {
         assertThat(first.preparedStart().plan().parallelism()).isEqualTo(3L);
         assertThat(factory.laneCount()).isEqualTo(1);
         var second = factory.reserveExactPatternStart(fixture.recipe, 3L, request, PATTERN_PORT);
-        assertThat(second).isNotNull();
-        assertThat(second.laneId()).isNotEqualTo(first.laneId());
-        int attempts = fixture.plannedCopies.size();
-        assertThat(factory.reserveExactPatternStart(fixture.recipe, 3L, request, PATTERN_PORT)).isNull();
-        assertThat(fixture.plannedCopies).hasSize(attempts);
+        assertThat(second).isNull();
+        assertThat(factory.laneCount()).isOne();
         factory.releasePatternStart(first);
-        factory.releasePatternStart(second);
+        var retry = factory.reserveExactPatternStart(fixture.recipe, 3L, request, PATTERN_PORT);
+        assertThat(retry).isNotNull();
+        assertThat(retry.laneId()).isEqualTo(first.laneId());
+        factory.releasePatternStart(retry);
     }
 
     @Test
@@ -477,8 +528,12 @@ class PatternStartReservationTest {
         factory.setLaneLimit(32);
         MachineRecipe warmup = MachineRecipe.fromCanonical(MMCR.id("pending_factory_warmup"), MMCR.id("test_cube"),
                 20, List.of(), List.of(), List.of(), 0, 0, false, true, false, Set.of());
-        var reservations = factory.reservePatternStarts(warmup, 160L, List.of(), PATTERN_PORT);
-        assertThat(reservations).hasSize(16);
+        var reservations = new ArrayList<FactoryRuntime.PatternLane>();
+        for (int i = 0; i < 16; i++) {
+            var held = factory.reserveExactPatternStart(warmup.withId(warmup.id().withSuffix("_" + i)), 1L, List.of(), PATTERN_PORT);
+            assertThat(held).isNotNull();
+            reservations.add(held);
+        }
         reservations.forEach(factory::releasePatternStart);
 
         assertThat(factory.reserveExactPatternStart(fixture.recipe, 10L, List.of(), PATTERN_PORT)).isNull();
@@ -817,8 +872,8 @@ class PatternStartReservationTest {
         controller.componentRuntime().replaceLinkedPortPositions(Set.of(PATTERN_PORT));
         RuntimeTestFixtures.republish(controller);
         RecipeRegistry.registerStatic(recipe("reservation_redstone_paused", List.of()));
-        RuntimeTestFixtures.setDirectSignal(controller.getLevel(), controller.getBlockPos(), 15);
-        controller.tickRuntimeWork((ServerLevel) controller.getLevel(), controller.getBlockPos());
+        controller.getLevel().setBlock(controller.getBlockPos().below(), Blocks.REDSTONE_TORCH.defaultBlockState(), 3);
+        controller.refreshDirectSignal();
 
         assertThat(controller.isRedstonePaused()).isTrue();
         assertThat(controller.reservePatternStart(PATTERN_PORT, List.of(), List.of()).status())
@@ -834,7 +889,7 @@ class PatternStartReservationTest {
 
         assertThat(prepared).isNotNull();
         assertThat(runtime.reservePatternStart()).isTrue();
-        assertThat(runtime.start(recipe, 1).isCrafting()).isFalse();
+        assertThat(RuntimeTestFixtures.submit(runtime, recipe, 1).isCrafting()).isFalse();
         assertThat(runtime.commitPatternStart(prepared)).isTrue();
     }
 
@@ -906,7 +961,7 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void factory_reserves_all_idle_lanes_for_one_pattern_batch() {
+    void exact_batch_cannot_split_one_recipe_across_factory_lanes() {
         MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
         FactoryRuntime factory = new FactoryRuntime();
         factory.ensureBaseLane(controller);
@@ -915,8 +970,11 @@ class PatternStartReservationTest {
 
         List<FactoryRuntime.PatternLane> lanes = factory.reservePatternStarts(recipe, 2L, List.of());
 
-        assertThat(lanes).extracting(FactoryRuntime.PatternLane::laneId)
-                .containsExactly("base", "factory-0");
+        assertThat(lanes).isEmpty();
+        assertThat(factory.laneCount()).isOne();
+        var single = factory.reservePatternStarts(recipe, 1L, List.of());
+        assertThat(single).extracting(FactoryRuntime.PatternLane::laneId).containsExactly("base");
+        single.forEach(factory::releasePatternStart);
     }
 
     @Test
@@ -926,8 +984,10 @@ class PatternStartReservationTest {
         factory.ensureBaseLane(controller);
         factory.setLaneLimit(2);
         MachineRecipe recipe = recipe("reservation_factory_batch_commit", List.of());
-        List<PatternStartReservation> reservations = factory.reservePatternStarts(recipe, 2L, List.of()).stream()
-                .map(lane -> reservation(recipe, factory, lane)).toList();
+        var other = recipe.withId(recipe.id().withSuffix("_other"));
+        List<PatternStartReservation> reservations = List.of(
+                reservation(recipe, factory, factory.reserveExactPatternStart(recipe, 1L, List.of(), null)),
+                reservation(other, factory, factory.reserveExactPatternStart(other, 1L, List.of(), null)));
 
         PatternStartBatchReservation batch = PatternStartBatchReservation.reserved(reservations);
 
@@ -944,7 +1004,7 @@ class PatternStartReservationTest {
         FactoryRuntime.PatternLane lane = factory.reservePatternStart(recipe, 1L, List.of());
         assertThat(lane).isNotNull();
         PatternStartReservation reservation = reservation(recipe, factory, lane);
-        factory.tick(List.of(recipe), 1, 0L);
+        controller.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(controller, recipe), ignored -> {});
 
         assertThat(factory.activeRuntimes()).isEmpty();
         assertThat(reservation.commit()).isTrue();
@@ -967,23 +1027,22 @@ class PatternStartReservationTest {
     }
 
     @Test
-    void lowering_factory_limit_keeps_existing_live_reservations() {
+    void lowering_factory_limit_cancels_only_the_removed_slots_reservation() {
         MachineControllerBlockEntity controller = RuntimeTestFixtures.controller(MMCR.id("test_cube"));
         FactoryRuntime factory = new FactoryRuntime();
         factory.ensureBaseLane(controller);
         factory.setLaneLimit(2);
         MachineRecipe recipe = recipe("reservation_factory_removal", List.of());
         FactoryRuntime.PatternLane base = factory.reservePatternStart(recipe, 1L, List.of());
-        FactoryRuntime.PatternLane removable = factory.reservePatternStart(recipe, 1L, List.of());
+        var other = recipe.withId(recipe.id().withSuffix("_tail"));
+        FactoryRuntime.PatternLane removable = factory.reserveExactPatternStart(other, 1L, List.of(), null);
         assertThat(base).isNotNull();
         assertThat(removable).isNotNull();
-        PatternStartReservation removedReservation = reservation(recipe, factory, removable);
+        PatternStartReservation removedReservation = reservation(other, factory, removable);
         PatternStartReservation baseReservation = reservation(recipe, factory, base);
         factory.setLaneLimit(1);
-        assertThat(removedReservation.commit()).isTrue();
-
-        factory.clear();
-        assertThat(baseReservation.commit()).isFalse();
+        assertThat(removedReservation.commit()).isFalse();
+        assertThat(baseReservation.commit()).isTrue();
     }
 
     @Test
@@ -1272,6 +1331,15 @@ class PatternStartReservationTest {
         }
     }
 
+    @Test
+    void exact_orders_may_regroup_guaranteed_outputs_but_not_independent_chance_rolls() {
+        var one = new MachineOutput.ItemOutput(new ItemStack(Items.GOLD_INGOT), 0.5F);
+        var two = one.withAmount(2, 0.5F);
+        assertThat(CraftingRuntime.samePromisedOutputs(List.of(one, one), List.of(two), 4)).isFalse();
+        assertThat(CraftingRuntime.samePromisedOutputs(List.of(one.withChance(1), one.withChance(1)),
+                List.of(two.withChance(1)), 4)).isTrue();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"key", "amount", "components", "chance"})
     void beforeStartChangesPromisedOutputsRejectsWithoutPayment(String change) throws Exception {
@@ -1433,14 +1501,11 @@ class PatternStartReservationTest {
                     fixture.controller.resourceDomain());
             assertThat(restored.active()).isTrue();
             restored.rebindCurrentVersions();
-            boolean validatedRequest = requestCatalysts >= 1 && !overlaps;
-            if (validatedRequest) assertThat(restored.installedTickRequirements()).isEmpty();
-            else assertThat(restored.installedTickRequirements()).isNotEmpty();
             LevelStub.setGameTime(fixture.controller.getLevel(), 1L);
-            restored.tick();
-            assertThat(restored.tickCount()).isEqualTo(validatedRequest && !saveDuringCommit ? 1 : 0);
+            restored.processTick(() -> {});
+            assertThat(restored.tickCount()).isEqualTo(saveDuringCommit ? 0 : 1);
             if (saveDuringCommit) assertThat(restored.ledger().state().phase()).isEqualTo(RecipeCommitLedger.Phase.ERROR_PAUSED);
-            if (validatedRequest && !saveDuringCommit) assertThat(restored.failure()).isNull();
+            if (!saveDuringCommit) assertThat(restored.failure()).isNull();
             else assertThat(restored.failure()).isNotNull();
         }
     }
@@ -1488,7 +1553,7 @@ class PatternStartReservationTest {
             assertThat(materials.amount(0)).isEqualTo(256L);
             for (int tick = 0; tick < fixture.recipe.tickTime(); tick++) {
                 LevelStub.setGameTime(fixture.controller.getLevel(), tick + 1L);
-                fixture.runtime.tick();
+                fixture.runtime.processTick(() -> {});
             }
             fixture.runtime.finish();
             assertThat(fixture.runtime.active()).isFalse();
@@ -1736,7 +1801,7 @@ class PatternStartReservationTest {
             assertAllocation();
             var state = payment.state();
             runtime.resume();
-            runtime.tick();
+            runtime.processTick(() -> {});
             runtime.finish();
             assertThat(payment.state()).isEqualTo(state);
             assertThat(inputs.amount(0)).isEqualTo(1L);
@@ -1901,4 +1966,9 @@ class PatternStartReservationTest {
         return controller;
     }
 
+
+    private static CraftingStatus advance(CraftingRuntime runtime) {
+        runtime.processTick(() -> {});
+        return runtime.snapshot().status();
+    }
 }

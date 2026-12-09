@@ -285,7 +285,7 @@ class MachineRecipeTest {
                 java.util.Collections.nCopies(65, LevelRequirement.input(Identifier.parse("test:coil"),
                         Identifier.parse("test:kanthal")));
 
-        assertThatThrownBy(() -> MachineRecipe.validateLevelRequirements(requirements))
+        assertThatThrownBy(() -> MachineRecipe.validateDeclarations(requirements))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("A recipe may require at most 64 machine levels");
     }

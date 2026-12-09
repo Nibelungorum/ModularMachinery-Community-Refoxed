@@ -3,7 +3,7 @@ package cn.howxu.mmcr.internal.runtime;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineOutputAmount;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeEnergyRate;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.compat.mekanism.HeatRate;
 import cn.howxu.mmcr.internal.sync.MachineRecipeSyncCodec;
@@ -62,10 +62,7 @@ public record ControllerRecipePresentation(List<MachineOutputAmount> outputs,
             long amount = MachineOutput.scaledAmount(output);
             if (amount <= 0L) continue;
             if (outputs.size() < MAX_OUTPUTS) {
-                if (output instanceof MachineOutput.ItemOutput item) {
-                    output = new MachineOutput.ItemOutput(item.resolvedStack(), item.chance(), item.components());
-                }
-                outputs.add(new MachineOutputAmount(output, SaturatingLong.multiply(amount, parallelism)));
+                outputs.add(new MachineOutputAmount(output.forPresentation(), SaturatingLong.multiply(amount, parallelism)));
             }
         }
         if (!foundHeatOutput) {
@@ -79,7 +76,7 @@ public record ControllerRecipePresentation(List<MachineOutputAmount> outputs,
         long energyInput = 0L;
         long energyOutput = 0L;
         for (MachineRequirement requirement : runtime.activeRequirements()) {
-            if (!(requirement instanceof EnergyRequirement energy)) continue;
+            if (!(requirement instanceof RecipeEnergyRate energy)) continue;
             long amount = SaturatingLong.multiply(energy.fePerTick(), parallelism);
             if (energy.io() == RecipeModifier.IOType.OUTPUT) {
                 energyOutput = SaturatingLong.add(energyOutput, amount);

@@ -547,4 +547,9 @@ public final class CraftingContext {
     private record IndexedRequirements(List<MachineRequirement> requirements, List<Integer> indexes) {
     }
 
+
+    public PlanningResult planRequirements(List<MachineRequirement> requirements, long parallelism,
+                                           Map<Integer, OutputPolicy> outputPolicies, List<Integer> requirementIndexes) {
+        return new RequirementPlanner().plan(requirements, capabilities, planningContext(parallelism, outputPolicies), requirementIndexes);
+    }
 }

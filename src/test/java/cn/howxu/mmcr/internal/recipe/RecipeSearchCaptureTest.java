@@ -91,7 +91,7 @@ class RecipeSearchCaptureTest {
             assertEquivalent(caps, recipe(List.of(new CrystalShard(RecipeModifier.IOType.INPUT, "amber", 2, 1F)), false));
             var retained = recipe(List.of(new CrystalShard(RecipeModifier.IOType.INPUT, "blue", 2, 0F)), false);
             var snapshot = capture(caps, List.of(retained));
-            assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join())
+            assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join())
                     .isInstanceOfSatisfying(RecipeSearchPlanner.NeedsProof.class, proof ->
                             assertThat(proof.request().reason()).isEqualTo(RecipeSearchProof.Reason.OPAQUE_REQUIREMENT));
             assertThat(new CraftingContext(caps).planStartResult(retained, 1L).successful()).isTrue();
@@ -120,9 +120,8 @@ class RecipeSearchCaptureTest {
                     .isGreaterThan(firstCount);
             var snapshot = capture(capabilities(), List.of(recipe));
             var callsAtCapture = count.get();
-            assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join())
-                    .isInstanceOfSatisfying(RecipeSearchPlanner.NeedsProof.class, proof ->
-                            assertThat(proof.request().reason()).isEqualTo(RecipeSearchProof.Reason.DYNAMIC_OUTPUT));
+            assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join())
+                    .isInstanceOf(RecipeSearchPlanner.Batch.class);
             assertThat(count).hasValue(callsAtCapture);
         }
     }
@@ -208,13 +207,10 @@ class RecipeSearchCaptureTest {
         var recipes = new ArrayList<MachineRecipe>();
         for (int i = 0; i < 32; i++) recipes.add(recipe(List.of(output(Items.GOLD_INGOT, 1)), false).withId(MMCR.id("capture_" + i)));
         RecipeSearchSnapshot snapshot = capture(capabilities, recipes);
-        var ports = snapshot.candidates().getFirst().rules().getFirst().ports();
-        assertThat(snapshot.candidates()).allSatisfy(candidate ->
-                assertThat(candidate.rules().getFirst().ports()).isSameAs(ports));
-        assertThat(storage.validityCalls).hasValue(1);
-        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join())
-                .isInstanceOf(RecipeSearchPlanner.Match.class);
-        assertThat(storage.validityCalls).hasValue(1);
+        assertThat(snapshot.candidates()).allSatisfy(candidate -> assertThat(candidate.rules()).isEmpty());
+        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join())
+                .isInstanceOf(RecipeSearchPlanner.Batch.class);
+        assertThat(storage.validityCalls).hasValue(0);
     }
 
     @Test
@@ -245,15 +241,15 @@ class RecipeSearchCaptureTest {
         assertThat(tested).hasSize(recipes.size() * slots.length);
         assertThat(decoded).hasSize(slots.length);
         assertThat(snapshot.candidates()).allSatisfy(candidate -> assertThat(candidate.rules().getFirst().resources()).hasSize(1));
-        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join())
-                .isInstanceOf(RecipeSearchPlanner.Match.class);
+        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join())
+                .isInstanceOf(RecipeSearchPlanner.Batch.class);
         assertThat(tested).hasSize(recipes.size() * slots.length);
 
         tested.clear();
         slots[0] = new Slot(ItemResource.of(Items.GOLD_INGOT), 8L, 64L, null);
         RecipeSearchSnapshot changed = capture(capabilities, recipes);
         assertThat(tested).noneMatch(decoded::contains);
-        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(changed).advance()).join())
+        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(changed).advance(1)).join())
                 .isInstanceOf(RecipeSearchPlanner.NoMatch.class);
     }
 
@@ -288,8 +284,8 @@ class RecipeSearchCaptureTest {
         assertThat(tested).hasSize(recipes.size());
         FluidStack decoded = tested.getFirst();
         assertThat(tested).allMatch(stack -> stack == decoded);
-        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join())
-                .isInstanceOf(RecipeSearchPlanner.Match.class);
+        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join())
+                .isInstanceOf(RecipeSearchPlanner.Batch.class);
         assertThat(tested).hasSize(recipes.size());
         tested.clear();
         capture(capabilities, recipes);
@@ -305,17 +301,17 @@ class RecipeSearchCaptureTest {
         for (int i = 0; i < 32; i++) recipes.add(recipe(List.of(output(Items.GOLD_INGOT, 1)), false)
                 .withId(MMCR.id("mapping_" + i)));
         RecipeSearchSnapshot snapshot = capture(capabilities, recipes);
-        assertThat(storage.reservationSlotCalls).hasValue(slots.length);
-        assertThat(storage.validityCalls).hasValue(slots.length);
-        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join())
-                .isInstanceOf(RecipeSearchPlanner.Match.class);
+        assertThat(storage.reservationSlotCalls).hasValue(0);
+        assertThat(storage.validityCalls).hasValue(0);
+        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join())
+                .isInstanceOf(RecipeSearchPlanner.Batch.class);
 
         slots[0] = new Slot(null, 0L, 64L, ItemResource.of(Items.IRON_INGOT));
         RecipeSearchSnapshot changed = capture(capabilities, recipes);
-        assertThat(storage.reservationSlotCalls).hasValue(2 * slots.length);
-        assertThat(storage.validityCalls).hasValue(2 * slots.length);
-        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(changed).advance()).join())
-                .isInstanceOf(RecipeSearchPlanner.NoMatch.class);
+        assertThat(storage.reservationSlotCalls).hasValue(0);
+        assertThat(storage.validityCalls).hasValue(0);
+        assertThat(CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(changed).advance(1)).join())
+                .isInstanceOf(RecipeSearchPlanner.Batch.class);
     }
 
     @Test
@@ -329,8 +325,8 @@ class RecipeSearchCaptureTest {
                 output(Items.IRON_INGOT, 1), output(Items.GOLD_INGOT, 1)), false);
         var rules = capture(capabilities, List.of(recipe)).candidates().getFirst().rules();
         assertThat(rules.get(0).ports()).isSameAs(rules.get(1).ports());
-        assertThat(rules.get(0).ports()).hasSize(6); // Both occurrences, including their empty slots.
-        assertThat(rules.get(2).ports()).isNotSameAs(rules.get(3).ports());
+        assertThat(rules.get(0).ports()).hasSize(6); // Three occupied cells per occurrence; an empty view owns no input.
+        assertThat(rules).hasSize(2);
         assertThat(rules.get(0).ports().get(0).pool()).isEqualTo(rules.get(0).ports().get(3).pool());
         assertThat(rules.get(0).ports().get(0).sourceIndex()).isNotEqualTo(rules.get(0).ports().get(3).sourceIndex());
         assertEquivalent(capabilities, recipe);
@@ -342,18 +338,18 @@ class RecipeSearchCaptureTest {
         var capabilities = capabilities(new ItemBusCapability(storage, IOType.OUTPUT), new ItemBusCapability(storage, IOType.INPUT));
         var recipe = recipe(List.of(output(Items.IRON_INGOT, 1), input(Items.IRON_INGOT, 1)), false);
         var rules = capture(capabilities, List.of(recipe)).candidates().getFirst().rules();
-        assertThat(rules.get(1).resources()).containsExactly(rules.get(0).output());
+        assertThat(rules).singleElement().satisfies(rule -> assertThat(rule.resources()).isEmpty());
         assertEquivalent(capabilities, recipe);
     }
 
     private static void assertEquivalent(CapabilitySnapshot capabilities, MachineRecipe recipe) {
-        PlanningResult expected = new CraftingContext(capabilities).planStartResult(recipe, 16L);
+        PlanningResult expected = new CraftingContext(capabilities).planRequirements(recipe.requirements().stream()
+                .filter(rule -> RecipeSearchCapture.searches(rule)).toList(), 1L, Map.of());
         RecipeSearchSnapshot snapshot = capture(capabilities, List.of(recipe));
-        var actual = CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join();
+        var actual = CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join();
         if (expected.successful()) {
-            assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> {
-                assertThat(match.parallelism()).isEqualTo(expected.plan().parallelism());
-                assertThat(match.scope()).isEqualTo(expected.plan().inputScope());
+            assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch -> {
+                assertThat(batch.candidates().getFirst().scope()).isEqualTo(expected.plan().inputScope());
             });
         } else {
             assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.NoMatch.class, failure ->

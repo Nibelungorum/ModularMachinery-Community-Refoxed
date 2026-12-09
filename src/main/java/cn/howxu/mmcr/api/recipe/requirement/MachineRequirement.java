@@ -6,6 +6,8 @@ import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.capability.status.FailureReason;
 import cn.howxu.mmcr.api.recipe.MachineIngredient;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementSpec;
 import cn.howxu.mmcr.api.recipe.RecipeIoDeclaration;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
@@ -33,6 +35,11 @@ public interface MachineRequirement extends RecipeIoDeclaration {
     RequirementType<? extends MachineRequirement> type();
 
     RecipeModifier.IOType io();
+
+    default RequirementSpec publicView() { return RequirementAdapters.view(this); }
+    default boolean validExecutionValue() { return io() != null; }
+    default boolean countsForSpecificity() { return io().isInput(); }
+    default boolean displaysIngredientSlot() { return true; }
 
     /** Whether an input must come from the selected physical port group. Independent of payment timing. */
     default boolean usesInputScope(Identifier capabilityId) {
@@ -96,23 +103,8 @@ public interface MachineRequirement extends RecipeIoDeclaration {
     }
 
     static MachineRequirement fromInput(MachineIngredient ingredient) {
-        if (ingredient instanceof MachineIngredient.ItemIngredient(
-                net.minecraft.world.item.crafting.Ingredient item1, int count, DataComponentPredicateSet components,
-                float chance
-        )) {
-            return new ItemRequirement(RecipeModifier.IOType.INPUT, item1, count, ItemStack.EMPTY,
-                    1F, List.of(), components, chance);
-        }
-        if (ingredient instanceof MachineIngredient.FluidIngredient(
-                net.neoforged.neoforge.fluids.crafting.FluidIngredient fluid1, int amount, float consumeChance
-        )) {
-            return new FluidRequirement(RecipeModifier.IOType.INPUT, fluid1, amount, FluidStack.EMPTY,
-                    1F, List.of(), consumeChance);
-        }
-        if (ingredient instanceof MachineIngredient.EnergyIngredient(RecipeModifier.IOType io, long fePerTick)) {
-            return new EnergyRequirement(io, fePerTick);
-        }
-        throw new IllegalArgumentException("Unknown machine ingredient: " + ingredient);
+        if (ingredient == null) throw new IllegalArgumentException("Unknown machine ingredient: null");
+        return ingredient.toRequirement();
     }
 
     static MachineRequirement itemOutput(ItemStack stack) {
@@ -190,4 +182,10 @@ public interface MachineRequirement extends RecipeIoDeclaration {
                                                                MachineRequirement requirement) {
         return ((RequirementType<MachineRequirement>) type).copy(requirement);
     }
+
+    /** True when worker discovery needs this value, rather than only live admission or ticking. */
+    default boolean participatesInSearch() { return io().isInput() && prefetchEnergyPerTick().isEmpty(); }
+
+    /** Check this debit at admission, but charge it only on recipe ticks. */
+    default boolean preflightInput() { return prefetchEnergyPerTick().isPresent(); }
 }

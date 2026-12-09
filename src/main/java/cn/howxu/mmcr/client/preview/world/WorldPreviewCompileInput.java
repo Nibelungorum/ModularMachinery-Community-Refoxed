@@ -38,7 +38,7 @@ public final class WorldPreviewCompileInput {
     private final BlockColors blockColors;
     private final boolean ambientOcclusion;
 
-    private WorldPreviewCompileInput(BlockAndTintGetter region, BlockStateModelSet blockModels,
+    WorldPreviewCompileInput(BlockAndTintGetter region, BlockStateModelSet blockModels,
             FluidStateModelSet fluidModels, BlockColors blockColors, boolean ambientOcclusion) {
         this.region = region;
         this.blockModels = blockModels;

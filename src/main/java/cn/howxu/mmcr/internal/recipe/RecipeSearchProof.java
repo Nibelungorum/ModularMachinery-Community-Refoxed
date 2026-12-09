@@ -14,26 +14,17 @@ import java.util.Objects;
 public final class RecipeSearchProof {
     private RecipeSearchProof() {}
 
-    public enum Kind { CANDIDATE, OVERLAP }
-    public enum Reason { OPAQUE_REQUIREMENT, DYNAMIC_OUTPUT, LIVE_CAPABILITY, INCOMPLETE_ROUTING, UNSAFE_OVERLAP }
+    public enum Reason { OPAQUE_REQUIREMENT, LIVE_CAPABILITY, INCOMPLETE_ROUTING }
 
-    public record Request(long sequence, Kind kind, Reason reason, int candidateIndex, int relatedCandidateIndex,
-                          int requirementIndex, long maximumParallelism, List<InputScope> scopes) {
+    public record Request(long sequence, Reason reason, int candidateIndex, int requirementIndex, List<InputScope> scopes) {
         public Request {
-            Objects.requireNonNull(kind, "kind");
-            Objects.requireNonNull(reason, "reason");
+            Objects.requireNonNull(reason);
             scopes = List.copyOf(scopes);
-            if (sequence < 1L || candidateIndex < 0 || maximumParallelism < 1L
-                    || kind == Kind.CANDIDATE && (scopes.isEmpty() || relatedCandidateIndex != -1
-                    || reason == Reason.UNSAFE_OVERLAP)
-                    || kind == Kind.OVERLAP && (!scopes.isEmpty() || relatedCandidateIndex < 0
-                    || reason != Reason.UNSAFE_OVERLAP)) throw new IllegalArgumentException("Invalid search proof");
+            if (sequence < 1 || candidateIndex < 0 || scopes.isEmpty()) throw new IllegalArgumentException("Invalid material proof");
         }
     }
 
-    public sealed interface Result permits CandidateResult, OverlapResult, Failure {
-        long sequence();
-    }
+    public sealed interface Result permits CandidateResult, Failure { long sequence(); }
 
     public record CandidateResult(long sequence, int candidateIndex, boolean feasible, long parallelism,
                                   @Nullable InputScope scope,
@@ -46,8 +37,6 @@ public final class RecipeSearchProof {
         }
     }
 
-    public record OverlapResult(long sequence, int candidateIndex, int relatedCandidateIndex,
-                                boolean overlaps) implements Result {}
     public record Failure(long sequence, Throwable cause) implements Result {
         public Failure { Objects.requireNonNull(cause, "cause"); }
     }

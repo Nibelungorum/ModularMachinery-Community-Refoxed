@@ -295,4 +295,6 @@ public final class EnergyRequirementHandler implements RequirementHandler<Energy
 
     private record EnergyAction(MachineCapability capability, long amount, boolean admissionOperation) {
     }
+
+    @Override public boolean supportsInputDebit(EnergyRequirement value) { return value.io().isInput(); }
 }

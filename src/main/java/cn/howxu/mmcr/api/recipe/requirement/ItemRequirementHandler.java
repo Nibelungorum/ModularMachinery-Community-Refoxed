@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.api.capability.async.AsyncCapabilityRequest;
 import cn.howxu.mmcr.api.capability.async.AsyncResourceValue;
 import cn.howxu.mmcr.internal.capability.NativeAsyncResourceValues;
@@ -143,8 +144,8 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
         long parallelism = context.requestedParallelism();
         List<MachineCapability> plannedCapabilities = requirement.io() == RecipeModifier.IOType.OUTPUT
                 ? RequirementHandlerSupport.prioritizedOutputCapabilities(capabilities) : capabilities;
-        OutputExpectation output = requirement.io() == RecipeModifier.IOType.OUTPUT
-                ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+        FinishOutputAmount output = requirement.io() == RecipeModifier.IOType.OUTPUT
+                ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
         if (output != null && output.amount(requirement.stack(null).getCount(), parallelism) == 0L) {
             return new RequirementPlan(context.requirementIndex(), parallelism, List.of(), null);
         }
@@ -198,7 +199,7 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
     }
 
     private static long itemMaximum(ItemRequirement requirement, List<MachineCapability> capabilities,
-                                    long requested, boolean allowPartialOutputs, OutputExpectation output) {
+                                    long requested, boolean allowPartialOutputs, FinishOutputAmount output) {
         if (requirement.io() == RecipeModifier.IOType.INPUT) {
             long available = matchingItemAmount(requirement, capabilities, requirement.consumeChance() <= 0F
                     ? requirement.count() : RequirementHandlerSupport.scaled(requirement.count(), requested));
@@ -242,7 +243,7 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
                                                                  long parallelism,
                                                                  PlanningContext context,
                                                                   RequirementHandlerSupport.ConsumeProfile consumed,
-                                                                OutputExpectation output,
+                                                                FinishOutputAmount output,
                                                                 PlanningReservations reservations,
                                                                 IOType direction,
                                                                 boolean allowPartialOutputs,
@@ -385,4 +386,14 @@ public final class ItemRequirementHandler implements RequirementHandler<ItemRequ
         if (stack.isEmpty()) return null;
         return ItemResource.of(stack)::equals;
     }
+
+    @Override
+    public boolean hasFinishReceiver(ItemRequirement rule, List<MachineCapability> ports, PlanningContext context) {
+        var key = ItemResource.of(rule.stack(null));
+        return ports.stream().anyMatch(port -> RequirementHandlerSupport.hasResourceReceiver(
+                RequirementHandlerSupport.resourceStorage(port, ItemResource.class), key, context));
+    }
+
+    @Override
+    public boolean supportsInputDebit(ItemRequirement value) { return value.io().isInput() && value.consumeChance() == 1F && value.item() != null; }
 }

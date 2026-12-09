@@ -43,7 +43,12 @@ public final class HostedPatternLifecycleGameTest {
             f.controller.requestImmediateStructureCheck();
         }).thenWaitUntil(() -> helper.assertTrue(f.host.getMainNode().getNode() != null && !f.host.hostedOnline()
                 && f.returnAmount(f.output) == 2 && f.host.hostedPatterns().groups().getFirst().materials().get(f.input) == 1,
-                "Paid threads finish offline; the remaining iron is not spent or refunded"))
+                "Paid threads finish offline; the remaining iron is not spent or refunded: node="
+                        + (f.host.getMainNode().getNode() != null) + ", online=" + f.host.hostedOnline()
+                        + ", returns=" + f.returnAmount(f.output) + ", remaining="
+                        + f.host.hostedPatterns().groups().stream().map(group -> group.materials().get(f.input)).toList()
+                        + ", factory=" + (f.controller.currentStructureSnapshot().formed()
+                        ? f.controller.runtimeSnapshot().factory() : "unformed")))
                 .thenExecute(() -> {
                     var next = new KeyCounter();
                     next.add(f.input, 1);
@@ -98,7 +103,7 @@ public final class HostedPatternLifecycleGameTest {
 
     private static NativePatternCpuFixture fixture(GameTestHelper helper, String name) {
         var f = new NativePatternCpuFixture(helper, name, false, 1, 2, ParallelTier.NORMAL);
-        helper.getBlockEntity(new BlockPos(0, 0, 1), ParallelControllerBlockEntity.class).setCurrentParallelism(1);
+        helper.getBlockEntity(new BlockPos(0, 0, 1), ParallelControllerBlockEntity.class).setCurrentParallelism(2);
         return f;
     }
 
@@ -111,14 +116,14 @@ public final class HostedPatternLifecycleGameTest {
         }).thenWaitUntil(() -> {
             var pattern = f.host.getLogic().getAvailablePatterns().getFirst();
             var group = f.host.hostedPatterns().group(pattern.getDefinition());
-            helper.assertTrue(f.controller.runtimeSnapshot().factory().activeLaneCount() == 2 && group != null
+            helper.assertTrue(f.controller.runtimeSnapshot().factory().activeLaneCount() == 1 && group != null
                             && group.materials().get(f.input) == amount - 2,
-                    "The two running lanes have paid for one unit each; remaining inputs still belong to the interface");
+                    "One running lane has paid for two units; remaining inputs still belong to the interface");
         }).thenExecute(() -> {
             var input = new KeyCounter();
             input.add(f.input, 1);
             helper.assertTrue(!f.host.getLogic().pushPattern(f.host.getLogic().getAvailablePatterns().getFirst(), new KeyCounter[]{input})
-                    && input.get(f.input) == 1, "Recipe thread quota stops new deliveries, not existing paid threads");
+                    && input.get(f.input) == 1, "The occupied recipe ID cannot acquire a second slot");
         });
     }
 }

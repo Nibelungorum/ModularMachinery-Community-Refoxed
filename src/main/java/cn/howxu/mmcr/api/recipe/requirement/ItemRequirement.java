@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.ItemRequirementSpec;
 
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
@@ -13,7 +14,9 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JsonOps;
+import net.minecraft.core.HolderSet;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import org.jetbrains.annotations.Nullable;
@@ -27,7 +30,25 @@ import java.util.Optional;
  * @author howxu <dev@howxu.cn>
  */
 public record ItemRequirement(RecipeModifier.IOType io, @Nullable Ingredient item, int count, ItemStack stack, float chance, List<String> tags,
-                              DataComponentPredicateSet components, float consumeChance) implements StartMaterial {
+                              DataComponentPredicateSet components, float consumeChance) implements StartMaterial, RecipeItemInput {
+    @Override public ItemRequirementSpec publicView() { return RequirementAdapters.view(this); }
+    @Override public @Nullable Item exactIndexItem() {
+        if (item == null || item.isCustom() || !components.isEmpty()) return null;
+        HolderSet<Item> values;
+        try { values = item.getValues(); }
+        catch (IllegalStateException | UnsupportedOperationException ignored) { return null; }
+        return values.isBound() && values.unwrapKey().isEmpty() && values.size() == 1 ? values.get(0).value() : null;
+    }
+
+    @Override public @Nullable ItemRequirement replaceExactCount(Item expectedItem, int expected, int replacement) {
+        if (!io.isInput() || item == null || count != expected) return null;
+        var items = item.items().limit(2).toList();
+        return items.size() == 1 && items.getFirst().value() == expectedItem
+                ? new ItemRequirement(io, item, replacement, stack, chance, tags, components, consumeChance) : null;
+    }
+
+    @Override public boolean validExecutionValue() { return io.isInput() ? item != null && count >= 0 : !resolvedStack().isEmpty(); }
+
     @Override
     public ItemRequirement retainedInput() {
         return consumeChance == 0F ? this : new ItemRequirement(io, item, count, stack, chance, tags, components, 0F);

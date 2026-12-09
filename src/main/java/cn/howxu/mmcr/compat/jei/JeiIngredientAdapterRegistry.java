@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.compat.jei;
 
+import cn.howxu.mmcr.api.recipe.MachineOutput;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import mezz.jei.api.constants.VanillaTypes;
@@ -70,6 +72,18 @@ public final class JeiIngredientAdapterRegistry {
 
 
     private static final class ItemAdapter implements JeiIngredientAdapter {
+        @Override public void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {
+            if (!(requirement instanceof ItemRequirement item)) return;
+            if (item.io().isInput()) {
+                var stacks = safeItems(item.item()).map(holder -> new ItemStack(holder.value(), item.count())).toList();
+                parts.itemInputs.add(new MachineRecipeDisplay.ItemInputDisplay(item.item(), stacks, item.count(),
+                        item.consumeChance(), item.components(), parts.componentOps));
+            } else {
+                var stack = item.stack(parts.componentOps);
+                parts.itemOutputs.add(new MachineRecipeDisplay.ItemOutputDisplay(stack, item.chance()));
+                parts.outputs.add(new MachineOutput.ItemOutput(stack, item.chance()));
+            }
+        }
         @Override public boolean nativePatternSlot(JeiDisplayEntry entry) {
             return entry.count() > 0L && entry.count() <= Integer.MAX_VALUE;
         }
@@ -108,6 +122,16 @@ public final class JeiIngredientAdapterRegistry {
     }
 
     private static final class FluidAdapter implements JeiIngredientAdapter {
+        @Override public void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {
+            if (!(requirement instanceof FluidRequirement fluid)) return;
+            if (fluid.io().isInput()) {
+                parts.fluidInputs.add(new MachineRecipeDisplay.FluidInputDisplay(fluid.fluid(), fluid.amount(), fluid.consumeChance()));
+            } else {
+                var stack = fluid.stack().copy();
+                parts.fluidOutputs.add(new MachineRecipeDisplay.FluidOutputDisplay(stack, fluid.chance()));
+                parts.outputs.add(new MachineOutput.FluidOutput(stack, fluid.chance()));
+            }
+        }
         @Override public boolean nativePatternSlot(JeiDisplayEntry entry) {
             return entry.count() > 0L && entry.count() <= Integer.MAX_VALUE;
         }

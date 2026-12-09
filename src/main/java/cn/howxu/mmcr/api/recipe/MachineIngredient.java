@@ -1,6 +1,13 @@
 package cn.howxu.mmcr.api.recipe;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
+import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.fluids.FluidStack;
+
+import java.util.List;
 
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
@@ -16,6 +23,7 @@ public sealed interface MachineIngredient {
     Codec<MachineIngredient> CODEC = Codec.of(MachineIngredient::encode, MachineIngredient::decode);
 
     String type();
+    MachineRequirement toRequirement();
 
     private static <T> DataResult<T> encode(MachineIngredient ingredient, DynamicOps<T> ops, T prefix) {
         var builder = ops.mapBuilder().add("type", ops.createString(ingredient.type()));
@@ -106,6 +114,10 @@ public sealed interface MachineIngredient {
             consumeChance = MachineOutput.clampChance(consumeChance);
         }
 
+        @Override public MachineRequirement toRequirement() {
+            return new ItemRequirement(RecipeModifier.IOType.INPUT, item, count, ItemStack.EMPTY, 1F, List.of(), components, consumeChance);
+        }
+
         @Override public String type() {
             return "item";
         }
@@ -118,6 +130,10 @@ public sealed interface MachineIngredient {
 
         public FluidIngredient {
             consumeChance = MachineOutput.clampChance(consumeChance);
+        }
+
+        @Override public MachineRequirement toRequirement() {
+            return new FluidRequirement(RecipeModifier.IOType.INPUT, fluid, amount, FluidStack.EMPTY, 1F, List.of(), consumeChance);
         }
 
         @Override public String type() {
@@ -133,6 +149,8 @@ public sealed interface MachineIngredient {
         public EnergyIngredient {
             if (io == null) io = RecipeModifier.IOType.INPUT;
         }
+
+        @Override public MachineRequirement toRequirement() { return new EnergyRequirement(io, fePerTick); }
 
         @Override public String type() {
             return "energy";

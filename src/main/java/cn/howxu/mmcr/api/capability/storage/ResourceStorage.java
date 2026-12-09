@@ -1,5 +1,11 @@
 package cn.howxu.mmcr.api.capability.storage;
 
+import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot.CapabilityPresentation;
+import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot.StorageSlot;
+import cn.howxu.mmcr.util.IOType;
+import cn.howxu.mmcr.util.SaturatingLong;
+import net.minecraft.resources.Identifier;
+import net.neoforged.neoforge.transfer.resource.Resource;
 import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 import org.jetbrains.annotations.Nullable;
 
@@ -12,7 +18,7 @@ import java.util.List;
  * @param <R> stored resource type
  * @author howxu <dev@howxu.cn>
  */
-public interface ResourceStorage<R> extends CapabilityStorage {
+public interface ResourceStorage<R> extends CapabilityStorage.View {
     Class<R> resourceType();
     int size();
 
@@ -41,6 +47,9 @@ public interface ResourceStorage<R> extends CapabilityStorage {
 
     boolean isValid(int slot, R resource);
 
+    /** Structural insertion route, independent of free space. Extract-only views return false. */
+    default boolean acceptsOutputs() { return true; }
+
     long insert(int slot, R resource, long amount, TransactionContext transaction);
 
     long extract(int slot, R resource, long amount, TransactionContext transaction);
@@ -49,6 +58,22 @@ public interface ResourceStorage<R> extends CapabilityStorage {
         return resource == null
                 ? capacity(slot, null)
                 : resourceType().isInstance(resource) ? capacity(slot, resourceType().cast(resource)) : 0;
+    }
+
+    @Override
+    default CapabilityPresentation describe(Identifier type, IOType direction) {
+        int size = size();
+        List<StorageSlot> slots = new ArrayList<>(size);
+        long amount = 0L, capacity = 0L;
+        for (int slot = 0; slot < size; slot++) {
+            R resource = resource(slot);
+            String id = resource == null || resource instanceof Resource empty && empty.isEmpty() ? "" : resource.toString();
+            var row = new StorageSlot(id, amount(slot), capacityResource(slot, resource));
+            slots.add(row);
+            amount = SaturatingLong.add(amount, row.amount());
+            capacity = SaturatingLong.add(capacity, row.capacity());
+        }
+        return new CapabilityPresentation(type, direction, amount, capacity, slots);
     }
 
     @Override

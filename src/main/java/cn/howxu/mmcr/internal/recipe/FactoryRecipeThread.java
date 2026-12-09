@@ -1,30 +1,13 @@
 package cn.howxu.mmcr.internal.recipe;
 
-import cn.howxu.mmcr.MMCR;
-
-import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
-import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
-import cn.howxu.mmcr.api.capability.status.FailureReport;
-import cn.howxu.mmcr.api.capability.status.FailureReason;
 import cn.howxu.mmcr.api.machine.Machine;
-import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineRecipeCatalog;
-import cn.howxu.mmcr.api.recipe.RecipeSearchResult;
-import cn.howxu.mmcr.api.recipe.RecipeSearchTask;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
-import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
-import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
-import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.multiblock.ModuleConnectionStatus;
 import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import cn.howxu.mmcr.internal.runtime.ControllerScreenTextState;
-import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier;
-import cn.howxu.mmcr.internal.sync.FailureStatusMigration;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
-import java.util.stream.Collectors;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.storage.ValueInput;
@@ -33,9 +16,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -56,28 +37,10 @@ public final class FactoryRecipeThread extends RecipeThread {
     private final String laneId;
     private final ControllerScreenTextState laneText;
     private final Set<MachineRecipe> recipeSet = new LinkedHashSet<>();
-    private Runnable searchScheduleChanged = () -> { };
-    private int idleTicks;
-    private long lastIdleGameTime = Long.MIN_VALUE;
     private @Nullable MachineRecipe lastRecipe;
     private long lastRecipeCatalogVersion = Long.MIN_VALUE;
-    private boolean lastRecipeRequiresPatternRequest;
-    private boolean restartPending;
     private Predicate<MachineRecipe> startEligibility = recipe -> true;
-    private Runnable finishContinuation = () -> { };
-    private int failureStreak;
-    private long nextSearchTick = Long.MIN_VALUE;
-    private @Nullable RecipeSearchContextKey lastSearchFailureKey;
-    private @Nullable Identifier lastSearchFailureReason;
-    private @Nullable Identifier searchFailureRecipePoolId;
-    private @Nullable RecipeSearchContextKey currentSearchContextKey;
-    private boolean resourceWakePending;
-    private volatile long recipeSetVersion;
-    private long currentSearchGameTime;
-    private boolean searchGameTimeSet;
-    private Map<ResourceAvailabilityNotifier.Reason, List<Predicate<Object>>> failureResourceMatchers = Map.of();
-    private List<MachineRecipe> failureCandidates = List.of();
-    private final FailureRequirementCache failureRequirements = new FailureRequirementCache();
+    private long recipeSetVersion;
     private List<MachineRecipe> filteredCandidateSource = List.of();
     private long filteredCandidateCatalogVersion = Long.MIN_VALUE;
     private long filteredCandidateRecipeSetVersion = Long.MIN_VALUE;
@@ -109,7 +72,6 @@ public final class FactoryRecipeThread extends RecipeThread {
         this.runtime.setScreenText(laneText);
         suppliedCandidatePool = currentRecipePoolId();
         suppliedCandidateCatalogVersion = currentRecipeCatalog().version();
-        bindInstalledLane();
     }
 
     public static FactoryRecipeThread simple(MachineControllerBlockEntity controller) {
@@ -218,17 +180,11 @@ public final class FactoryRecipeThread extends RecipeThread {
         recipeSet.clear();
         recipeSet.addAll(replacement);
         recipeSetVersion++;
-        clearSearchFailure();
-        requestFullSearch();
-        if (lastRecipe != null && resolveCurrentLastRecipe(List.copyOf(replacement)) == null) {
-            clearLastRecipe();
-            restartPending = false;
-        }
+        if (lastRecipe != null && resolveCurrentLastRecipe(List.copyOf(replacement)) == null) clearLastRecipe();
     }
 
     public boolean isCoreThread() { return coreThread; }
     public @Nullable Identifier lastRecipeId() { return lastRecipe == null ? null : lastRecipe.id(); }
-    public long searchGameTime() { return currentSearchGameTime; }
     public boolean isBaseThread() { return baseThread; }
     public String threadName() { return threadName; }
     @Override protected void clearLaneScreenText() { laneText.clearLane(); }
@@ -264,416 +220,12 @@ public final class FactoryRecipeThread extends RecipeThread {
     /** External starts use the same memory and installed program as ordinary starts. */
     public void rememberPatternStartedRecipe() {
         onStarted();
-        installStartedProgram();
-    }
-
-    public void setSearchScheduleChanged(Runnable listener) {
-        searchScheduleChanged = Objects.requireNonNull(listener);
-    }
-
-    @Override
-    protected void onSearchScheduleChanged() {
-        searchScheduleChanged.run();
-    }
-
-    public long nextSearchTick() {
-        return hasFullSearchPending() || lastSearchFailureKey == null ? Long.MIN_VALUE : nextSearchTick;
-    }
-
-    public long idleTimeoutTick(long gameTime) {
-        if (baseThread || coreThread || !isIdle()) return Long.MAX_VALUE;
-        if (lastIdleGameTime == Long.MIN_VALUE) lastIdleGameTime = gameTime;
-        long elapsed = effectiveIdleTicks(gameTime);
-        return gameTime + Math.max(0L, ServerConfig.factoryIdleTimeoutTicks() - elapsed);
-    }
-
-    public boolean canSearch(long gameTime, RecipeSearchContextKey current) {
-        return hasFullSearchPending() || searchFailureRecipePoolId == null || !searchFailureRecipePoolId.equals(currentRecipePoolId())
-                || lastSearchFailureKey == null
-                || !lastSearchFailureKey.equals(current)
-                || gameTime >= nextSearchTick;
-    }
-
-    public boolean needsSearch(RecipeSearchContextKey currentKey, long gameTime) {
-        return isIdle() && canSearch(gameTime, currentKey);
-    }
-
-    public void recordSearchFailure(RecipeSearchContextKey key, long gameTime) {
-        if (key == null) throw new IllegalArgumentException("key must not be null");
-        failureStreak = Math.min(Integer.MAX_VALUE, failureStreak + 1);
-        lastSearchFailureKey = key;
-        searchFailureRecipePoolId = currentRecipePoolId();
-        nextSearchTick = gameTime + retryDelay(failureStreak);
-        lastSearchFailureReason = failureReason();
-        resourceWakePending = false;
-        onSearchScheduleChanged();
-    }
-
-    public void wakeSearch() {
-        nextSearchTick = Long.MIN_VALUE;
-        resourceWakePending = true;
-        onSearchScheduleChanged();
-    }
-
-    public boolean matchesAvailability(ResourceAvailabilityNotifier.Reason reason, @Nullable Object resource) {
-        if (reason == null) return false;
-        if (resource == null) {
-            return reason == ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY
-                    && (BuiltinFailureReasons.MISSING_OUTPUT.id().equals(lastSearchFailureReason)
-                    || BuiltinFailureReasons.FINISH.id().equals(lastSearchFailureReason)
-                    || !failureResourceMatchers.getOrDefault(reason, List.of()).isEmpty());
-        }
-        return failureResourceMatchers.getOrDefault(reason, List.of()).stream().anyMatch(matcher -> matcher.test(resource));
-    }
-
-    public void clearSearchFailure() {
-        failureStreak = 0;
-        lastSearchFailureKey = null;
-        searchFailureRecipePoolId = null;
-        lastSearchFailureReason = null;
-        nextSearchTick = Long.MIN_VALUE;
-        resourceWakePending = false;
-        failureResourceMatchers = Map.of();
-        failureCandidates = List.of();
-        failureRequirements.clear();
-        onSearchScheduleChanged();
-    }
-
-    public @Nullable Identifier searchFailureReason() {
-        return lastSearchFailureReason;
-    }
-
-    public @Nullable RecipeSearchContextKey searchFailureKey() {
-        return lastSearchFailureKey;
-    }
-
-    public long searchResourceEpoch(long currentEpoch) {
-        return resourceWakePending || lastSearchFailureKey == null
-                ? currentEpoch : lastSearchFailureKey.resourceAvailabilityEpoch();
-    }
-
-    public void setSearchContextKey(@Nullable RecipeSearchContextKey key) {
-        currentSearchContextKey = key;
-    }
-
-    public void setSearchGameTime(long gameTime) {
-        currentSearchGameTime = gameTime;
-        searchGameTimeSet = true;
-    }
-
-    private void clearSearchGameTime() { searchGameTimeSet = false; }
-
-    private static int retryDelay(int failureStreak) {
-        return Math.min(100, 5 << Math.min(5, Math.max(0, failureStreak - 1)));
-    }
-
-    public boolean isTimedOut() {
-        return !baseThread && !coreThread && isIdle()
-                && idleTicks >= ServerConfig.factoryIdleTimeoutTicks();
-    }
-
-    public boolean idleTimeoutDue(long gameTime) {
-        if (baseThread || coreThread || !isIdle()) return false;
-        if (lastIdleGameTime == Long.MIN_VALUE) lastIdleGameTime = gameTime;
-        return effectiveIdleTicks(gameTime) >= ServerConfig.factoryIdleTimeoutTicks();
-    }
-
-    public void tickIdle(long gameTime) {
-        if (!isIdle()) {
-            idleTicks = 0;
-            lastIdleGameTime = Long.MIN_VALUE;
-            return;
-        }
-        if (lastIdleGameTime == Long.MIN_VALUE) {
-            idleTicks = Math.min(Integer.MAX_VALUE, idleTicks + 1);
-        } else if (gameTime > lastIdleGameTime) {
-            idleTicks = (int) Math.min(Integer.MAX_VALUE, idleTicks + gameTime - lastIdleGameTime);
-        }
-        lastIdleGameTime = gameTime;
-    }
-
-    private int effectiveIdleTicks(long gameTime) {
-        if (lastIdleGameTime == Long.MIN_VALUE || gameTime <= lastIdleGameTime) return idleTicks;
-        return (int) Math.min(Integer.MAX_VALUE, idleTicks + gameTime - lastIdleGameTime);
     }
 
     @Override protected void onStarted() {
-        restartPending = false;
-        clearFullSearchRequest();
-        idleTicks = 0;
-        lastIdleGameTime = Long.MIN_VALUE;
-        clearSearchFailure();
-        currentSearchContextKey = null;
-        searchGameTimeSet = false;
-        failureResourceMatchers = Map.of();
-        failureCandidates = List.of();
-        MachineRecipe recipe = runtime.recipe();
-        if (recipe != null) {
-            MachineRecipeCatalog catalog = currentRecipeCatalog();
-            if (catalog.version() != suppliedCandidateCatalogVersion) suppliedCandidateCatalogCurrent = false;
-            lastRecipe = recipe;
-            lastRecipeCatalogVersion = catalog.version();
-            lastRecipeRequiresPatternRequest = runtime.requiresPatternRequest();
-        }
-    }
-    @Override
-    protected void onFinished() {
-        idleTicks = 0;
-        lastIdleGameTime = Long.MIN_VALUE;
-        // The continuation may already own the next execution; validate at its next opportunity.
-    }
-
-    @Override
-    protected void onPendingStartCatalogChanged() {
-        clearSearchFailure();
-    }
-
-    @Override
-    protected void onStartSearchFailed(@Nullable ExecutionStatus failure) {
-        super.onStartSearchFailed(failure);
-        armSearchFailure();
-        updateFailureResourceMatchers(failureCandidates);
-    }
-
-    @Override
-    protected void onRecipeSearchFailed(RecipeSearchResult result) {
-        super.onStartSearchFailed(result.failure());
-        armSearchFailure();
-        updateFailureResourceMatchers(failureCandidates, result.failureReport());
-    }
-
-    @Override
-    protected void onStartAttemptResult(StartOrigin origin, StartResult result,
-                                        @Nullable RecipeSearchContextKey key) {
-        if (key != null && key.coreRecipeSetVersion() != recipeSetVersion) return;
-        if (origin == StartOrigin.LAST_RECIPE) reportLastRecipeStartResult(result);
-        else {
-            onFullSearchResult(result);
-            if (result == StartResult.FAILED) onStartFailed(key);
-        }
-    }
-
-    @Override
-    protected void onLastRecipeStartResult(StartResult result) {
-        switch (result) {
-            case STARTED -> restartPending = false;
-            case PENDING, DEFERRED -> { }
-            case NO_MATCH, FAILED -> {
-                restartPending = false;
-                clearSearchFailure();
-                requestFullSearch();
-            }
-            case CANCELLED -> restartPending = false;
-        }
-    }
-
-    public void setFinishContinuation(Runnable finishContinuation) {
-        this.finishContinuation = finishContinuation == null ? () -> { } : finishContinuation;
-    }
-
-    public StartResult prepareAsyncFinishRestart(FactorySearchContext context, List<MachineRecipe> candidates,
-                                              long availableParallelism, long structureVersion, long capabilityVersion,
-                                              long modifierVersion, long componentStateVersion) {
-        if (!restartPending || hasFullSearchPending()) return StartResult.NO_MATCH;
-        if (runtime.active() || isStartPending()) return StartResult.DEFERRED;
-        setSearchContextKey(contextSearchContextKey(context));
-        setSearchGameTime(context.gameTime());
-        MachineRecipe candidate = restartCandidate(candidates, availableParallelism, context.catalogVersion());
-        if (candidate == null) {
-            reportLastRecipeStartResult(StartResult.NO_MATCH);
-            return StartResult.NO_MATCH;
-        }
-        return enqueueAsyncFinishRestart(candidate, availableParallelism, controller.currentStructureVersion(), context,
-                StartOrigin.LAST_RECIPE);
-    }
-
-    @Override public void onRecipeFinished() {
-        restartPending = true;
-        finishContinuation.run();
-    }
-
-    @Override
-    public StartResult searchAndStartRecipe(List<MachineRecipe> candidates, long availableParallelism, long structureVersion) {
-        FactorySearchContext context = new FactorySearchContext(controller.currentRuntimeSnapshot(), List.of(),
-                controller.componentRuntime().capabilitySnapshot(), controller.componentRuntime().modifierList(),
-                currentRecipeCatalog().version(), controller.resourceAvailabilityEpoch(), availableParallelism,
-                controller.getLevel() == null ? 0L : controller.getLevel().getGameTime());
-        return searchAndStartRecipe(context, candidates, structureVersion);
-    }
-
-    public StartResult searchAndStartRecipe(FactorySearchContext context, long structureVersion) {
-        return searchAndStartRecipe(context, context == null ? null : context.orderedCandidates(),
-                structureVersion);
-    }
-
-    public StartResult searchAndStartRecipe(FactorySearchContext context, List<MachineRecipe> candidates,
-                                         long structureVersion) {
-        return searchAndStartRecipeDetailed(context, candidates, structureVersion).startResult();
-    }
-
-    public SearchStartOutcome searchAndStartRecipeDetailed(FactorySearchContext context,
-                                                           List<MachineRecipe> candidates, long structureVersion) {
-        if (context == null) return new SearchStartOutcome(StartResult.NO_MATCH, null);
-        if (runtime.active() || isStartPending()) return new SearchStartOutcome(StartResult.DEFERRED, null);
-        if (context.maxParallelism() <= 0L) return new SearchStartOutcome(StartResult.NO_MATCH, null);
-        setSearchContextKey(contextSearchContextKey(context));
-        setSearchGameTime(context.gameTime());
-        List<MachineRecipe> filtered = candidatesFor(candidates, context.catalogVersion());
-        failureCandidates = filtered.stream().filter(Objects::nonNull).toList();
-        long epoch = controller.lifecycleEpoch();
-        long coreVersion = recipeSetVersion;
-        SearchResult result = search(context, filtered, structureVersion);
-        StartResult started = epoch == controller.lifecycleEpoch() && coreVersion == recipeSetVersion
-                ? startSearchResult(context, filtered, structureVersion, result)
-                : StartResult.CANCELLED;
-        return new SearchStartOutcome(started, result);
-    }
-
-    public record SearchStartOutcome(StartResult startResult, @Nullable SearchResult searchResult) {
-    }
-
-    /** Computes an immutable factory-lane search result without accessing the lane runtime. */
-    public static SearchResult search(FactorySearchContext context, List<MachineRecipe> candidates,
-                                      long structureVersion) {
-        if (context == null) return new SearchResult(null, null, false);
-        Machine machine = context.snapshot().structure().machine() == null
-                ? context.snapshot().structure().configuredMachine() : context.snapshot().structure().machine();
-        Identifier machineId = machine == null ? null : machine.registryName();
-        if (machineId == null || context.maxParallelism() <= 0) return new SearchResult(null, null, false);
-        Identifier recipePoolId = candidates == null ? null : candidates.stream()
-                .filter(Objects::nonNull).map(MachineRecipe::recipePoolId).findFirst().orElse(null);
-        try {
-            List<MachineRecipe> eligible = new ArrayList<>();
-            List<MachineRecipe> rejected = new ArrayList<>();
-            List<RecipeSearchTask.PlanningValue> failures = new ArrayList<>();
-            for (MachineRecipe candidate : candidates == null ? List.<MachineRecipe>of() : candidates) {
-                int stage = Math.max(1, context.snapshot().structure().matchedStage());
-                FailureReason failure = candidate.stageRequirements().stream()
-                        .anyMatch(requirement -> stage < requirement.minStage())
-                        ? BuiltinFailureReasons.STAGE_INSUFFICIENT : null;
-                if (failure == null) eligible.add(candidate);
-                else {
-                    rejected.add(candidate);
-                    failures.add(RecipeSearchTask.PlanningValue.failure(candidate.id(), failure, 0, false));
-                }
-            }
-            RecipeSearchResult result = new RecipeSearchTask(context.snapshot(), machineId, recipePoolId, structureVersion,
-                    context.maxParallelism(), eligible, context.capabilitySnapshot(),
-                    MachineModifier.recipeModifiers(context.modifiers())).compute();
-            if (!result.success() && !rejected.isEmpty()) {
-                FailureReport report = result.failureReport();
-                RecipeSearchResult staticResult = RecipeSearchTask.forPlanningValues(context.snapshot(), machineId,
-                        structureVersion, context.maxParallelism(), rejected, failures).compute();
-                for (FailureReport.Candidate failure : staticResult.failureReport().candidates()) {
-                    report = report.plus(failure.status(), failure.validity());
-                }
-                ExecutionStatus primary = report.primary();
-                float validity = 0F;
-                for (FailureReport.Candidate failure : report.candidates()) {
-                    if (failure.status() == primary) validity = failure.validity();
-                }
-                result = RecipeSearchResult.failure(machineId, structureVersion, context.snapshot().capabilityVersion(),
-                        context.snapshot().modifierVersion(), report, validity);
-            }
-            return new SearchResult(result, null, false);
-        } catch (RuntimeException exception) {
-            return new SearchResult(null, exception, false);
-        }
-    }
-
-    /** Applies a worker search result on the main thread and begins the normal lane start lifecycle. */
-    public StartResult startSearchResult(FactorySearchContext context, List<MachineRecipe> candidates,
-                                     long structureVersion, SearchResult searchResult) {
-        if (context == null || searchResult == null) return StartResult.NO_MATCH;
-        if (runtime.active() || isStartPending()) return StartResult.DEFERRED;
-        if (!searchSnapshotCurrent(context.snapshot())) return StartResult.DEFERRED;
-        setSearchContextKey(contextSearchContextKey(context));
-        setSearchGameTime(context.gameTime());
-        List<MachineRecipe> filtered = candidatesFor(candidates, context.catalogVersion());
-        failureCandidates = filtered;
-        long epoch = controller.lifecycleEpoch();
-        long coreVersion = recipeSetVersion;
-        // Unresolved legacy handles are not permission to traverse the pool on the server thread.
-        if (searchResult.requiresMainThreadReplan()) return StartResult.DEFERRED;
-        SearchResult resolved = searchResult;
-        if (epoch != controller.lifecycleEpoch() || coreVersion != recipeSetVersion) return StartResult.CANCELLED;
-        RecipeSearchResult result = resolved.result();
-        if (resolved.failure() != null || result == null || !result.success()) {
-            controller.clearPendingConflictStart();
-            if (result == null) {
-                if (resolved.failure() != null) {
-                    MMCR.LOG.warn("Async factory recipe search failed: controller={} lane={}",
-                            controller.getBlockPos(), laneId(), resolved.failure());
-                }
-                onStartSearchFailed(null);
-            } else onRecipeSearchFailed(result);
-            StartResult failure = resolved.failure() != null || result == null ? StartResult.FAILED : StartResult.NO_MATCH;
-            onFullSearchResult(failure);
-            return failure;
-        }
-        if (!filtered.contains(result.recipe())) {
-            onFullSearchResult(StartResult.NO_MATCH);
-            return StartResult.NO_MATCH;
-        }
-        if (controller.shouldDelayConflictProneStart(result)) return StartResult.DEFERRED;
-        StartResult started = startRecipe(result.recipe(), context.maxParallelism(), structureVersion, context);
-        if (epoch == controller.lifecycleEpoch() && coreVersion == recipeSetVersion) onFullSearchResult(started);
-        return started;
-    }
-
-    /** Immutable outcome of a worker-side factory recipe search. */
-    public record SearchResult(@Nullable RecipeSearchResult result, @Nullable RuntimeException failure,
-                               boolean requiresMainThreadReplan) {
-    }
-
-    public StartResult tryRestartLastRecipe(List<MachineRecipe> candidates, long availableParallelism,
-                                        long structureVersion, long capabilityVersion,
-                                        long modifierVersion, long componentStateVersion) {
-        setSearchContextKey(null);
-        clearSearchGameTime();
-        return tryRestartLastRecipe(candidates, availableParallelism, structureVersion, capabilityVersion,
-                modifierVersion, componentStateVersion, Long.MIN_VALUE, null);
-    }
-
-    public StartResult tryRestartLastRecipe(FactorySearchContext context, List<MachineRecipe> candidates,
-                                         long availableParallelism, long structureVersion, long capabilityVersion,
-                                        long modifierVersion, long componentStateVersion) {
-        if (context != null) {
-            setSearchContextKey(contextSearchContextKey(context));
-            setSearchGameTime(context.gameTime());
-        } else {
-            setSearchContextKey(null);
-            clearSearchGameTime();
-        }
-        return tryRestartLastRecipe(candidates, availableParallelism, structureVersion, capabilityVersion,
-                modifierVersion, componentStateVersion,
-                context == null ? Long.MIN_VALUE : context.catalogVersion(), context);
-    }
-
-    private StartResult tryRestartLastRecipe(List<MachineRecipe> candidates, long availableParallelism,
-                                          long structureVersion, long capabilityVersion,
-                                          long modifierVersion, long componentStateVersion,
-                                          long catalogVersion, @Nullable FactorySearchContext context) {
-        if (!restartPending || hasFullSearchPending()) return StartResult.NO_MATCH;
-        if (runtime.active() || isStartPending()) return StartResult.DEFERRED;
-        MachineRecipe candidate = restartCandidate(candidates, availableParallelism, catalogVersion);
-        if (candidate == null) {
-            reportLastRecipeStartResult(StartResult.NO_MATCH);
-            return StartResult.NO_MATCH;
-        }
-        return startRecipe(candidate, availableParallelism, controller.currentStructureVersion(),
-                context, StartOrigin.LAST_RECIPE);
-    }
-
-    private @Nullable MachineRecipe restartCandidate(List<MachineRecipe> candidates, long availableParallelism,
-                                                      long catalogVersion) {
-        if (lastRecipeRequiresPatternRequest) return null;
-        MachineRecipe candidate = resolveCurrentLastRecipe(candidatesFor(candidates, catalogVersion));
-        ControllerRuntimeSnapshot current = controller.executionRuntimeSnapshot();
-        return candidate != null && availableParallelism > 0L
-                && current.structure().formed() && current.structure().structureAreaLoaded()
-                && current.moduleConnectionStatus().canRunRecipe(candidate.requiredHostIds())
-                && AsyncRequirementPlanner.capturedRequirementFailure(current, candidate) == null ? candidate : null;
+        lastRecipe = runtime.recipe();
+        lastRecipeCatalogVersion = currentRecipeCatalog().version();
+        if (lastRecipeCatalogVersion != suppliedCandidateCatalogVersion) suppliedCandidateCatalogCurrent = false;
     }
 
     private @Nullable MachineRecipe resolveCurrentLastRecipe(List<MachineRecipe> candidates) {
@@ -696,219 +248,27 @@ public final class FactoryRecipeThread extends RecipeThread {
         return candidates.contains(lastRecipe) ? lastRecipe : null;
     }
 
-    @Override
-    protected void onStartFailed() {
-        onStartFailed(null);
-    }
-
-    @Override
-    protected void onStartFailed(@Nullable RecipeSearchContextKey contextKey) {
-        List<MachineRecipe> candidates = failureCandidates.isEmpty() && lastRecipe != null
-                ? List.of(lastRecipe) : failureCandidates;
-        armSearchFailure(contextKey);
-        updateFailureResourceMatchers(candidates);
-    }
-
     private void clearLastRecipe() {
         lastRecipe = null;
         lastRecipeCatalogVersion = Long.MIN_VALUE;
-        lastRecipeRequiresPatternRequest = false;
-    }
-
-    @Override
-    protected void onRecipeFailure() {
-        restartPending = false;
-        List<MachineRecipe> candidates = lastRecipe == null ? failureCandidates : List.of(lastRecipe);
-        armSearchFailureFromLiveContext();
-        updateFailureResourceMatchers(candidates);
-    }
-
-    private void armSearchFailure() {
-        armSearchFailure(null);
-    }
-
-    private void armSearchFailure(@Nullable RecipeSearchContextKey preferredKey) {
-        RecipeSearchContextKey key = preferredKey != null ? preferredKey
-                : currentSearchContextKey != null ? currentSearchContextKey : currentSearchContextKey();
-        long gameTime = searchGameTimeSet ? currentSearchGameTime
-                : controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
-        recordSearchFailure(key, gameTime);
-    }
-
-    private void armSearchFailureFromLiveContext() {
-        RecipeSearchContextKey key = currentSearchContextKey();
-        long gameTime = searchGameTimeSet ? currentSearchGameTime
-                : controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
-        recordSearchFailure(key, gameTime);
-    }
-
-    private @Nullable Identifier failureReason() {
-        return runtime.failure() == null || runtime.failure().reason() == null
-                ? null : runtime.failure().reason().id();
-    }
-
-    private void updateFailureResourceMatchers(List<MachineRecipe> candidates) {
-        updateFailureResourceMatchers(candidates, null);
-    }
-
-    private void updateFailureResourceMatchers(List<MachineRecipe> candidates, @Nullable FailureReport report) {
-        EnumMap<ResourceAvailabilityNotifier.Reason, List<Predicate<Object>>> matchers =
-                new EnumMap<>(ResourceAvailabilityNotifier.Reason.class);
-        failureRequirements.prepare(candidates, currentRecipeCatalog().version());
-        if (report == null) {
-            if (lastSearchFailureReason == null || BuiltinFailureReasons.RECIPE_SEARCH.id().equals(lastSearchFailureReason)
-                    || BuiltinFailureReasons.UNKNOWN.id().equals(lastSearchFailureReason)) {
-                // A failed capture has no precise resource evidence. Preserve domain-local wakeups without
-                // invoking the handler which may itself have failed during capture.
-                for (ResourceAvailabilityNotifier.Reason reason : ResourceAvailabilityNotifier.Reason.values()) {
-                    matchers.put(reason, List.of(ignored -> true));
-                }
-            } else {
-                Set<Identifier> reasons = Set.of(lastSearchFailureReason);
-                for (MachineRecipe recipe : candidates) addRecipeMatchers(matchers, recipe, reasons);
-            }
-        } else {
-            Map<Identifier, Set<Identifier>> reasonsByRecipe = new HashMap<>();
-            for (FailureReport.Candidate failure : report.candidates()) {
-                ExecutionStatus status = failure.status();
-                if (status.reason() == null || status.failure() == null) continue;
-                for (var frame : status.failure().trace().frames()) {
-                    if (frame.recipeId() != null) reasonsByRecipe
-                            .computeIfAbsent(frame.recipeId(), ignored -> new HashSet<>())
-                            .add(status.reason().id());
-                }
-            }
-            for (MachineRecipe recipe : candidates) {
-                Set<Identifier> reasons = reasonsByRecipe.get(recipe.id());
-                if (reasons != null) addRecipeMatchers(matchers, recipe, reasons);
-            }
-        }
-        failureResourceMatchers = matchers.entrySet().stream()
-                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
-                        entry -> List.copyOf(entry.getValue())));
-    }
-
-    private void addRecipeMatchers(EnumMap<ResourceAvailabilityNotifier.Reason, List<Predicate<Object>>> matchers,
-                                   MachineRecipe recipe, Set<Identifier> reasons) {
-        if (reasons.contains(BuiltinFailureReasons.MODULE_CONNECTION.id())) {
-            addMatcher(matchers, ResourceAvailabilityNotifier.Reason.MODULE_CONNECTION,
-                    resource -> resource instanceof ModuleConnectionStatus);
-        }
-        for (MachineRequirement requirement : failureRequirements.resolve(recipe)) {
-            addRequirementMatchers(matchers, requirement, reasons);
-        }
-    }
-
-    static void addRequirementMatchers(EnumMap<ResourceAvailabilityNotifier.Reason, List<Predicate<Object>>> matchers,
-                                       MachineRequirement requirement, Identifier failureReason) {
-        addRequirementMatchers(matchers, requirement, Set.of(failureReason));
-    }
-
-    private static void addRequirementMatchers(EnumMap<ResourceAvailabilityNotifier.Reason, List<Predicate<Object>>> matchers,
-                                               MachineRequirement requirement, Set<Identifier> failureReasons) {
-        for (RequirementHandler.ResourceWakeup wakeup : RequirementHandlerRegistry.resourceWakeupsFor(requirement)) {
-            if (Collections.disjoint(wakeup.failureReasonIds(), failureReasons)) continue;
-            ResourceAvailabilityNotifier.Reason reason = ResourceAvailabilityNotifier.Reason.valueOf(
-                    wakeup.reason().name());
-            addMatcher(matchers, reason, wakeup.matcher());
-        }
-    }
-
-    private static void addMatcher(Map<ResourceAvailabilityNotifier.Reason, List<Predicate<Object>>> matchers,
-                                   ResourceAvailabilityNotifier.Reason reason, Predicate<Object> matcher) {
-        matchers.computeIfAbsent(reason, ignored -> new ArrayList<>()).add(matcher);
-    }
-
-    private RecipeSearchContextKey currentSearchContextKey() {
-        ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
-        MachineRecipeCatalog catalog = currentRecipeCatalog();
-        return new RecipeSearchContextKey(snapshot.structure().version(), snapshot.capabilityVersion(),
-                snapshot.modifierVersion(), snapshot.stateVersion(), catalog.version(),
-                controller.resourceAvailabilityEpoch(), recipeSetVersion);
-    }
-
-    private RecipeSearchContextKey contextSearchContextKey(FactorySearchContext context) {
-        return new RecipeSearchContextKey(context.snapshot().structure().version(),
-                context.snapshot().capabilityVersion(), context.snapshot().modifierVersion(),
-                context.snapshot().stateVersion(), context.catalogVersion(),
-                searchResourceEpoch(context.resourceAvailabilityEpoch()), recipeSetVersion);
-    }
-
-    @Override
-    protected @Nullable RecipeSearchContextKey searchContextKeyForStart() {
-        return currentSearchContextKey;
-    }
-
-    public void setActiveRecipeForTesting(@Nullable ActiveMachineRecipe activeRecipe) {
-        if (activeRecipe == null) runtime.invalidate();
-        else {
-            ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
-            runtime.restore(activeRecipe, controller.resourceDomain(), snapshot.structure().version(),
-                    snapshot.capabilityVersion(), snapshot.modifierVersion(), snapshot.stateVersion());
-        }
     }
 
     public void rebindCurrentVersions() {
-        if (lastRecipe != null && !recipeBelongsToCurrentMachine(lastRecipe)) {
-            clearLastRecipe();
-            restartPending = false;
-            clearFullSearchRequest();
-            clearSearchFailure();
-        }
-        if (searchFailureRecipePoolId != null && !searchFailureRecipePoolId.equals(currentRecipePoolId())) {
-            clearSearchFailure();
-        }
+        if (lastRecipe != null && !recipeBelongsToCurrentMachine(lastRecipe)) clearLastRecipe();
         runtime.rebindCurrentVersions();
     }
 
-    @Override
-    protected void onDiscardedForRecipePoolChange() {
-        clearLastRecipe();
-        restartPending = false;
-        clearSearchFailure();
-        clearFullSearchRequest();
-    }
-
-    @Override
-    public void invalidate() {
-        super.invalidate();
-        onDiscardedForRecipePoolChange();
-    }
+    @Override protected void onDiscardedForRecipePoolChange() { clearLastRecipe(); }
 
     public void save(ValueOutput output) {
         output.putBoolean("core", coreThread);
         output.putBoolean("base", baseThread);
         output.putString("name", threadName);
         output.putString("lane_id", laneId);
-        long gameTime = controller.getLevel() == null ? 0L : controller.getLevel().getGameTime();
-        output.putInt("idle_ticks", effectiveIdleTicks(gameTime));
         output.putBoolean("has_last", lastRecipe != null);
-        output.putBoolean("requires_pattern_request", lastRecipeRequiresPatternRequest);
         if (lastRecipe != null) {
             output.putString("last_recipe", lastRecipe.id().toString());
             output.store("last_recipe_definition", MachineRecipe.CODEC.codec(), lastRecipe);
-        }
-        output.putInt("search_failure_streak", failureStreak);
-        long remaining = lastSearchFailureKey == null || nextSearchTick == Long.MIN_VALUE
-                ? 0L : Math.max(0L, nextSearchTick - gameTime);
-        output.putInt("search_retry_remaining", (int) Math.min(100L, remaining));
-        output.putString("search_failure_reason_id",
-                lastSearchFailureReason == null ? "" : lastSearchFailureReason.toString());
-        output.putString("search_failure_reason_id",
-                lastSearchFailureReason == null ? "" : lastSearchFailureReason.toString());
-        if (searchFailureRecipePoolId != null) {
-            output.putString("search_failure_pool", searchFailureRecipePoolId.toString());
-        }
-        if (lastSearchFailureKey != null) {
-            output.putBoolean("has_search_failure_key", true);
-            ValueOutput key = output.child("search_failure_key");
-            key.putLong("structure_version", lastSearchFailureKey.structureVersion());
-            key.putLong("capability_version", lastSearchFailureKey.capabilityVersion());
-            key.putLong("modifier_version", lastSearchFailureKey.modifierVersion());
-            key.putLong("component_state_version", lastSearchFailureKey.componentStateVersion());
-            key.putLong("catalog_version", lastSearchFailureKey.catalogVersion());
-            key.putLong("resource_availability_epoch", lastSearchFailureKey.resourceAvailabilityEpoch());
-            key.putLong("core_recipe_set_version", lastSearchFailureKey.coreRecipeSetVersion());
         }
         runtime.save(output.child("runtime"));
     }
@@ -930,9 +290,7 @@ public final class FactoryRecipeThread extends RecipeThread {
         FactoryRecipeThread thread = new FactoryRecipeThread(controller,
                 input.getBooleanOr("core", false), input.getBooleanOr("base", false), input.getStringOr("name", ""), laneId);
         List<MachineRecipe> availableCandidates = candidatesForMachine(controller, candidates);
-        RecipeSearchContextKey restoredKey = readSearchFailureKey(input);
         if (thread.coreThread) thread.recipeSet.addAll(availableCandidates);
-        thread.idleTicks = input.getIntOr("idle_ticks", 0);
         if (input.getBooleanOr("has_last", false)) {
             String recipeName = input.getStringOr("last_recipe", "");
             Identifier recipeId = recipeName.isEmpty() ? null : Identifier.parse(recipeName);
@@ -946,11 +304,9 @@ public final class FactoryRecipeThread extends RecipeThread {
             }
             if (thread.lastRecipe != null) {
                 thread.lastRecipeCatalogVersion = thread.currentRecipeCatalog().version();
-            } else thread.requestFullSearch();
+            }
         }
         thread.runtime.load(input.childOrEmpty("runtime"), controller.resourceDomain());
-        thread.lastRecipeRequiresPatternRequest = input.getBooleanOr("requires_pattern_request",
-                thread.runtime.requiresPatternRequest());
         MachineRecipe activeRecipe = thread.runtime.recipe();
         if (activeRecipe != null) {
             MachineRecipe current = availableCandidates.stream()
@@ -962,42 +318,9 @@ public final class FactoryRecipeThread extends RecipeThread {
             } else {
                 thread.lastRecipe = current;
                 thread.lastRecipeCatalogVersion = thread.currentRecipeCatalog().version();
-                thread.lastRecipeRequiresPatternRequest = thread.runtime.requiresPatternRequest();
             }
         }
-        int restoredStreak = Math.max(0, input.getIntOr("search_failure_streak", 0));
-        int restoredRemaining = Math.max(0, Math.min(100, input.getIntOr("search_retry_remaining", 0)));
-        Identifier restoredReason = readSearchFailureReason(input);
-        String restoredPoolName = input.getStringOr("search_failure_pool", "");
-        Identifier restoredPool = restoredPoolName.isEmpty()
-                ? thread.currentRecipePoolId() : Identifier.parse(restoredPoolName);
-        if (restoredStreak > 0 && Objects.equals(restoredPool, thread.currentRecipePoolId())
-                && thread.candidatesFor(availableCandidates).size() != 1) {
-            thread.clearSearchFailure();
-            thread.requestFullSearch();
-        } else if (restoredStreak > 0 && restoredKey != null
-                && restoredKey.equals(thread.currentSearchContextKey())
-                && Objects.equals(restoredPool, thread.currentRecipePoolId()) && restoredReason != null) {
-            thread.failureStreak = restoredStreak;
-            thread.nextSearchTick = (controller.getLevel() == null ? 0L : controller.getLevel().getGameTime())
-                    + restoredRemaining;
-            thread.lastSearchFailureReason = restoredReason;
-            thread.lastSearchFailureKey = restoredKey;
-            thread.searchFailureRecipePoolId = restoredPool;
-            thread.failureCandidates = thread.candidatesFor(availableCandidates);
-            thread.updateFailureResourceMatchers(thread.failureCandidates);
-        } else {
-            thread.clearSearchFailure();
-        }
-        thread.restartPending = thread.lastRecipe != null && thread.isIdle()
-                && thread.searchFailureKey() == null && !thread.hasFullSearchPending();
         return thread;
-    }
-
-    private static @Nullable Identifier readSearchFailureReason(ValueInput input) {
-        var typedReason = input.getString("search_failure_reason_id");
-        if (typedReason.isPresent()) return FailureStatusMigration.factoryReasonId(typedReason.get());
-        return FailureStatusMigration.factoryReasonId(input.getStringOr("search_failure_reason", ""));
     }
 
     private static List<MachineRecipe> candidatesForMachine(MachineControllerBlockEntity controller,
@@ -1024,24 +347,12 @@ public final class FactoryRecipeThread extends RecipeThread {
     }
 
     private @Nullable Machine currentMachine() {
-        ControllerRuntimeSnapshot snapshot = controller.currentRuntimeSnapshot();
+        ControllerRuntimeSnapshot snapshot = controller.executionRuntimeSnapshot();
         return snapshot.structure().machine() == null
                 ? snapshot.structure().configuredMachine() : snapshot.structure().machine();
     }
 
     private @Nullable HolderLookup.Provider registryAccess() {
         return controller.getLevel() == null ? null : controller.getLevel().registryAccess();
-    }
-
-    private static @Nullable RecipeSearchContextKey readSearchFailureKey(ValueInput input) {
-        if (!input.getBooleanOr("has_search_failure_key", false)) return null;
-        ValueInput key = input.childOrEmpty("search_failure_key");
-        return new RecipeSearchContextKey(key.getLongOr("structure_version", Long.MIN_VALUE),
-                key.getLongOr("capability_version", Long.MIN_VALUE),
-                key.getLongOr("modifier_version", Long.MIN_VALUE),
-                key.getLongOr("component_state_version", Long.MIN_VALUE),
-                key.getLongOr("catalog_version", Long.MIN_VALUE),
-                key.getLongOr("resource_availability_epoch", Long.MIN_VALUE),
-                key.getLongOr("core_recipe_set_version", Long.MIN_VALUE));
     }
 }

@@ -407,20 +407,16 @@ public class AE2PatternInterfaceGameTest {
                 } else {
                     availablePower[0] = singlePower;
                     helper.assertTrue(cpu.executeCrafting(1, (CraftingService) grid.getCraftingService(),
-                                    limitedEnergy, helper.getLevel()) == 1
-                                    && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 2L
-                                    && cpu.getStored(AEItemKey.of(Items.IRON_INGOT)) == 0L
-                                    && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 0L
-                                     && !patternPort.hostedPatterns().isEmpty()
-                                     && controller.runtimeSnapshot().factory().activeLaneCount() == 1,
-                            "A second standard dispatch independently accounts for the second request");
-                    helper.assertTrue(Math.abs(spentPower[0] - singlePower * 2D) < 0.0001D,
-                            "Two standard requests charge exactly twice the single-request power");
-                    patternPort.dispatchHostedPatterns();
+                                    limitedEnergy, helper.getLevel()) == 0
+                                    && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 1L
+                                    && cpu.getStored(AEItemKey.of(Items.IRON_INGOT)) == 1L
+                                    && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 1L
+                                    && Math.abs(spentPower[0] - singlePower) < 0.0001D,
+                            "A busy recipe does not charge power or steal the CPU's second request");
                 }
-                 helper.assertTrue(controller.runtimeSnapshot().factory().activeLaneCount() == (cancel ? 1 : 2)
-                                 && patternPort.hostedPatterns().isEmpty(),
-                         "Only committed payments own active lanes, including after cancellation");
+                helper.assertTrue(controller.runtimeSnapshot().factory().activeLaneCount() == 1
+                                && patternPort.hostedPatterns().isEmpty(),
+                        "Only the first dispatch owns a paid lane; the CPU can dispatch again after completion");
         }).thenWaitUntil(() -> {
             long expected = cancel ? 1L : 2L;
              helper.assertTrue(meChest.getInventory().extract(AEItemKey.of(Items.GOLD_INGOT), expected + 1L,

@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.internal.runtime;
 
+import cn.howxu.mmcr.api.port.MachineCapacityPort;
+import cn.howxu.mmcr.internal.recipe.RecipeInputPorts;
 import cn.howxu.mmcr.api.capability.CapabilityHost;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.MachineCapability;
@@ -18,7 +20,6 @@ import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.capability.status.StatusSeverity;
 import cn.howxu.mmcr.api.capability.tick.CapabilityTickContext;
 import cn.howxu.mmcr.api.capability.tick.CapabilityTickResult;
-import cn.howxu.mmcr.api.capability.storage.LongValueStorage;
 import cn.howxu.mmcr.api.capability.storage.ResourceStorage;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
@@ -28,23 +29,17 @@ import cn.howxu.mmcr.api.machine.modifier.ModifierStacking;
 import cn.howxu.mmcr.api.machine.definition.ModifierDefinition;
 import cn.howxu.mmcr.internal.capability.CapabilityFactories;
 import cn.howxu.mmcr.internal.capability.FixedExecutionFacets;
-import cn.howxu.mmcr.internal.capability.EnergyHatchCapability;
-import cn.howxu.mmcr.internal.capability.FluidHatchCapability;
-import cn.howxu.mmcr.internal.capability.ItemBusCapability;
 import cn.howxu.mmcr.api.recipe.MachineComponent;
 import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
 import cn.howxu.mmcr.api.recipe.modifier.ModifierRegistry;
 import cn.howxu.mmcr.internal.multiblock.ModuleConnectionStatus;
 import cn.howxu.mmcr.api.port.InputIsolationHost;
-import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
-import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
 import cn.howxu.mmcr.util.IOType;
 import cn.howxu.mmcr.MMCR;
 import java.util.stream.Collectors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
-import net.neoforged.neoforge.transfer.resource.Resource;
 import net.neoforged.neoforge.transfer.transaction.Transaction;
 import org.jetbrains.annotations.Nullable;
 
@@ -76,9 +71,8 @@ public final class ComponentRuntime {
                     FailurePhase.CAPABILITY_COMMIT, null, null,
                     Map.of("raw_reason_id", "operation_failed_without_status")));
     private List<ProcessingComponent> components = List.of();
-    private List<FactorySchedulerBlockEntity> factorySchedulers = List.of();
-    private List<ParallelControllerBlockEntity> parallelControllers = List.of();
-    private boolean simpleFactoryCapacity;
+    private List<MachineCapacityPort.Slots> factorySchedulers = List.of();
+    private List<MachineCapacityPort.Parallelism> parallelControllers = List.of();
     private List<MachineCapability> capabilities = List.of();
     private List<MachineCapability> inputRoutingCandidates = List.of();
     private List<MachineCapability> tickFacetCandidates = List.of();
@@ -131,11 +125,11 @@ public final class ComponentRuntime {
         boolean capabilitiesChanged = !capabilityIdentity.equals(nextIdentity);
         Map<BlockPos, InputIsolationHost> nextInputPorts = new LinkedHashMap<>();
         Set<BlockPos> nextLegacySources = new LinkedHashSet<>();
-        List<FactorySchedulerBlockEntity> schedulers = new ArrayList<>();
-        List<ParallelControllerBlockEntity> parallel = new ArrayList<>();
+        List<MachineCapacityPort.Slots> schedulers = new ArrayList<>();
+        List<MachineCapacityPort.Parallelism> parallel = new ArrayList<>();
         for (ProcessingComponent component : nextComponents) {
-            if (component.getContainer() instanceof FactorySchedulerBlockEntity scheduler) schedulers.add(scheduler);
-            if (component.getContainer() instanceof ParallelControllerBlockEntity port) parallel.add(port);
+            if (component.getContainer() instanceof MachineCapacityPort.Slots scheduler) schedulers.add(scheduler);
+            if (component.getContainer() instanceof MachineCapacityPort.Parallelism port) parallel.add(port);
             BlockPos position = component.getPos().immutable();
             if (component.getContainer() instanceof InputIsolationHost port) {
                 if (port.supportsInputIsolation()) nextInputPorts.put(position, port);
@@ -171,8 +165,8 @@ public final class ComponentRuntime {
         this.components = nextComponents;
         factorySchedulers = List.copyOf(schedulers);
         parallelControllers = List.copyOf(parallel);
-        simpleFactoryCapacity = schedulers.size() == 1 && schedulers.getFirst().getClass() == FactorySchedulerBlockEntity.class
-                && (parallel.isEmpty() || parallel.size() == 1 && parallel.getFirst().getClass() == ParallelControllerBlockEntity.class);
+        if (!capabilities.equals(nextCapabilities) || !capabilitySourceIndices.equals(nextSources))
+            recipeInputPorts = new RecipeInputPorts(nextCapabilities, nextSegments.stream().map(s -> s.sourcePos).toList());
         if (componentsChanged) {
             stateVersion++;
             componentPresentationEpoch++;
@@ -212,14 +206,7 @@ public final class ComponentRuntime {
 
     public boolean hasFactoryScheduler() { return !factorySchedulers.isEmpty(); }
 
-    public List<FactorySchedulerBlockEntity> factorySchedulers() { return factorySchedulers; }
-
-    /** Lossless pair of live port settings; custom or multi-port layouts must use the general calculation. */
-    long simpleFactoryCapacitySettings() {
-        if (!simpleFactoryCapacity) return -1L;
-        int parallel = parallelControllers.isEmpty() ? 0 : parallelControllers.getFirst().currentParallelism();
-        return (long) factorySchedulers.getFirst().threadCount() << 32 | Integer.toUnsignedLong(parallel);
-    }
+    public List<MachineCapacityPort.Slots> factorySchedulers() { return factorySchedulers; }
 
     public List<ProcessingComponent> components() {
         return components;
@@ -238,7 +225,7 @@ public final class ComponentRuntime {
     }
 
     /** Resolves the same first facet as a snapshot without collecting all matches. */
-    InputRoutingFacet inputRouting() {
+    public InputRoutingFacet inputRouting() {
         for (int index = 0; index < inputRoutingCandidates.size(); index++) {
             InputRoutingFacet routing = inputRoutingCandidates.get(index).facet(InputRoutingFacet.class).orElse(null);
             if (routing != null) return routing;
@@ -301,9 +288,7 @@ public final class ComponentRuntime {
     }
 
     private static boolean mayExposeExecutionFacet(MachineCapability capability, Class<? extends CapabilityFacet> facet) {
-        boolean fixed = capability instanceof FixedExecutionFacets || capability.getClass() == ItemBusCapability.class
-                || capability.getClass() == FluidHatchCapability.class || capability.getClass() == EnergyHatchCapability.class;
-        return !fixed || capability.view().facets().contains(facet);
+        return !(capability instanceof FixedExecutionFacets) || capability.view().facets().contains(facet);
     }
 
     /** Only verified fixed providers can guarantee that later live queries cannot expose a tick facet. */
@@ -679,7 +664,7 @@ public final class ComponentRuntime {
             return 1L;
         }
         long max = 0L;
-        for (ParallelControllerBlockEntity parallel : parallelControllers) {
+        for (var parallel : parallelControllers) {
             max = saturatingAdd(max, parallel.currentParallelism());
         }
         long effective = boundedLong(MachineModifier.apply(flattenedModifiers, ModifierTarget.PARALLELISM,
@@ -836,29 +821,6 @@ public final class ComponentRuntime {
         }
     }
 
-    private static ControllerRuntimeSnapshot.CapabilityPresentation resourcePresentation(
-            MachineCapability capability, ResourceStorage<?> storage, IOType direction) {
-        List<ControllerRuntimeSnapshot.StorageSlot> slots = new ArrayList<>(storage.size());
-        long amount = 0L;
-        long capacity = 0L;
-        for (int slot = 0; slot < storage.size(); slot++) {
-            Object resource = storage.resource(slot);
-            long slotAmount = storage.amount(slot);
-            long slotCapacity = storage.capacityResource(slot, resource);
-            String resourceId = resource == null || (resource instanceof Resource empty && empty.isEmpty())
-                    ? "" : String.valueOf(resource);
-            slots.add(new ControllerRuntimeSnapshot.StorageSlot(resourceId, slotAmount, slotCapacity));
-            amount = saturatedAdd(amount, slotAmount);
-            capacity = saturatedAdd(capacity, slotCapacity);
-        }
-        return new ControllerRuntimeSnapshot.CapabilityPresentation(
-                capability.type() == null ? null : capability.type().id(), direction, amount, capacity, slots);
-    }
-
-    private static long saturatedAdd(long current, long value) {
-        return value > 0L && current > Long.MAX_VALUE - value ? Long.MAX_VALUE : current + value;
-    }
-
     /**
      * Owns immutable rows for one capability occurrence in the current component order.
      *
@@ -889,22 +851,16 @@ public final class ComponentRuntime {
 
         private void refresh() {
             CapabilityStorage currentStorage = CapabilityFactories.valueStorage(capability, CapabilityStorage.class);
-            LongValueStorage currentValue = currentStorage instanceof LongValueStorage value ? value : null;
             ResourceStorage<?> currentResourceStorage = CapabilityFactories.resourceStorage(capability);
+            CapabilityStorage.View view = currentStorage instanceof CapabilityStorage.View value && !(value instanceof ResourceStorage<?>)
+                    ? value : currentResourceStorage;
             List<ControllerRuntimeSnapshot.CapabilityPresentation> snapshots = new ArrayList<>(identity.size());
             List<CapabilityIdentity> currentIdentity = new ArrayList<>(identity.size());
             for (IOType direction : capability.view().directions().values()) {
                 currentIdentity.add(CapabilityIdentity.of(sourcePos, capability, direction));
-                if (currentValue != null) {
-                    snapshots.add(new ControllerRuntimeSnapshot.CapabilityPresentation(
-                            capability.type() == null ? null : capability.type().id(), direction,
-                            currentValue.amount(), currentValue.capacity(), List.of()));
-                } else if (currentResourceStorage != null) {
-                    snapshots.add(resourcePresentation(capability, currentResourceStorage, direction));
-                } else {
-                    snapshots.add(new ControllerRuntimeSnapshot.CapabilityPresentation(
-                            capability.type() == null ? null : capability.type().id(), direction, 0L, 0L, List.of()));
-                }
+                var type = capability.type().id();
+                snapshots.add(view != null ? view.describe(type, direction)
+                        : new ControllerRuntimeSnapshot.CapabilityPresentation(type, direction, 0L, 0L, List.of()));
             }
             rows = List.copyOf(snapshots);
             storage = currentStorage;
@@ -935,4 +891,10 @@ public final class ComponentRuntime {
             return storage;
         }
     }
+
+    private RecipeInputPorts recipeInputPorts = new RecipeInputPorts(List.of(), List.of());
+
+    public RecipeInputPorts recipeInputPorts() { return recipeInputPorts; }
+
+    public int parallelControllerCount() { return parallelControllers.size(); }
 }

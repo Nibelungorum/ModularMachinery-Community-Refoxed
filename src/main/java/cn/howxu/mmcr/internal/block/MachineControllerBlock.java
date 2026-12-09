@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.internal.block;
 
+import net.minecraft.world.level.redstone.Orientation;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.machine.MachineDefinitions;
 import cn.howxu.mmcr.api.machine.MachineRegistration;
@@ -139,8 +140,11 @@ public class MachineControllerBlock extends Block implements EntityBlock {
     }
 
     @Override
-    public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean moving) {
-        super.onPlace(state, level, pos, oldState, moving);
+    protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
+                                   @Nullable Orientation orientation, boolean movedByPiston) {
+        if (!level.isClientSide() && level.getBlockEntity(pos) instanceof MachineControllerBlockEntity controller) {
+            controller.refreshDirectSignal();
+        }
     }
 
     @Override

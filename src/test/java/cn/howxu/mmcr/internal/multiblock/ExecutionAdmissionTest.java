@@ -1,25 +1,18 @@
 package cn.howxu.mmcr.internal.multiblock;
 
 import cn.howxu.mmcr.MMCR;
-import cn.howxu.mmcr.config.ServerConfig;
-import com.electronwill.nightconfig.core.CommentedConfig;
-import net.neoforged.fml.config.IConfigSpec;
-import cn.howxu.mmcr.api.machine.BlockArray;
+import cn.howxu.mmcr.internal.storage.LongResourceStorage;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
-import cn.howxu.mmcr.api.recipe.MachineComponent;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
-import cn.howxu.mmcr.api.recipe.RecipeRegistry;
-import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
+import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
-import cn.howxu.mmcr.internal.recipe.MachineRecipeThread;
-import cn.howxu.mmcr.internal.recipe.RecipeThread.StartResult;
-import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
-import cn.howxu.mmcr.internal.runtime.RecipeCommitLedger;
-import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Receipt;
-import cn.howxu.mmcr.internal.runtime.RecipeExecutionState.Acknowledgement;
+import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
+import cn.howxu.mmcr.internal.runtime.PatternStartReservation;
 import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
+import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.RecipeTestSupport;
@@ -28,374 +21,204 @@ import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
-import net.neoforged.neoforge.transfer.transaction.Transaction;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
+import static cn.howxu.mmcr.test.RuntimeTestFixtures.craftingRuntime;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/**
- * Accepted-start receipts and retired-lane backpressure with deliberately stopped workers.
- *
+/** Paid and pending admission identities, observed through actual receipts and native stores.
  * @author howxu <dev@howxu.cn>
  */
 class ExecutionAdmissionTest {
-    private ServerThreadTestScope serverThreadScope;
+    private ServerThreadTestScope thread;
     private ServerLevel level;
-    private MachineControllerBlockEntity controller;
-    private EnergyInputHatchBlockEntity input;
-    private SharedIoCoordinator shared;
-    private MachineAsyncCoordinator async;
-    private MachineRecipe recipe;
-    private final ArrayDeque<Runnable> workers = new ArrayDeque<>();
+    private MachineControllerBlockEntity first, second;
+    private ItemInputBusBlockEntity iron;
+    private EnergyInputHatchBlockEntity energy;
 
-    @BeforeAll
-    static void bootstrap() throws Exception {
+    @BeforeAll static void bootstrap() throws Exception {
         TestBootstrap.bootstrap();
-        CommentedConfig config = CommentedConfig.inMemory();
-        ServerConfig.SPEC.correct(config);
-        var constructor = Class.forName("net.neoforged.fml.config.LoadedConfig").getDeclaredConstructors()[0];
-        constructor.setAccessible(true);
-        ServerConfig.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) constructor.newInstance(config, null, null));
-    }
-
-    @BeforeEach
-    void setup() throws Exception {
         TestBootstrap.bootstrapCapabilities();
-        serverThreadScope = ServerThreadTestScope.open();
-        RecipeRegistry.clearForTesting();
-        ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
-        input = RuntimeTestFixtures.energyInput(new BlockPos(1, 0, 0));
-        controller = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        RuntimeTestFixtures.formStructureWithComponents(controller, new DynamicMachine(MMCR.id("test_cube"),
-                "execution admission", new BlockArray(Map.of())), input);
-        controller.componentRuntime().replaceComponents(List.of(new ProcessingComponent(
-                new MachineComponent(input.kind(), input.ioType()), input, input.getBlockPos(), input.getBlockPos(), (String) null)));
-        RuntimeTestFixtures.republish(controller);
-        level = (ServerLevel) controller.getLevel();
-        assertThat(StructureClaimRegistry.get(level).claim(controller.getBlockPos(), List.of()).accepted()).isTrue();
-        shared = new SharedIoCoordinator(16, 2);
-        async = MachineAsyncCoordinator.forTesting(workers::addLast);
-        installCoordinator(SharedIoCoordinator.class, shared);
-        installCoordinator(MachineAsyncCoordinator.class, async);
+        ConfigTestSupport.ensureServerConfigLoaded();
+    }
+
+    @BeforeEach void form() throws Exception {
+        thread = ServerThreadTestScope.open();
+        iron = RuntimeTestFixtures.itemInput(BlockPos.ZERO.east());
+        energy = RuntimeTestFixtures.energyInput(BlockPos.ZERO.south());
+        first = RuntimeTestFixtures.formedController(new DynamicMachine(MMCR.id("admission_first"), "admission",
+                RuntimeTestFixtures.portPattern(iron, energy)), iron, energy);
+        level = (ServerLevel) first.getLevel();
+        second = RuntimeTestFixtures.formNeighbor(first, MMCR.id("admission_second"), BlockPos.ZERO.east(2), iron, energy);
+        RuntimeTestFixtures.setItem(iron.itemStorage(), 0, new ItemStack(Items.IRON_INGOT), 32);
+        energy.energyStorage().setAmount(1_000L);
+    }
+
+    @AfterEach void close() throws Exception {
+        try { if (level != null) LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level)); }
+        finally { thread.close(); }
+    }
+
+    private MachineRecipe recipe(MachineControllerBlockEntity owner, int duration) {
+        return RecipeTestSupport.create(owner.currentRecipePoolId().withSuffix("_recipe"), owner.currentRecipePoolId(), duration,
+                List.of(new ItemRequirement(IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY), new EnergyRequirement(7)), List.of());
+    }
+
+    private void tick() {
         RuntimeTestFixtures.beginLevelTick(level, true);
-        controller.serverTick();
-        input.getEnergyStorage().setAmount(1_000L);
-        recipe = RecipeTestSupport.create(MMCR.id("execution_admission"), MMCR.id("test_cube"), 40,
-                List.of(new EnergyRequirement(7L)), List.of());
+        RuntimeTestFixtures.endLevelTick(level);
+        RuntimeTestFixtures.endLevelTick(level);
     }
 
-    @AfterEach
-    void cleanup() throws Exception {
-        try {
-            if (level != null) {
-                SharedIoCoordinator.discard(level);
-                MachineAsyncCoordinator.discard(level);
-                StructureClaimRegistry.discard(level);
-            }
-            RecipeRegistry.clearForTesting();
-            ConfigTestSupport.setMachineWorkMode(MachineWorkMode.ASYNC);
-        } finally {
-            if (serverThreadScope != null) serverThreadScope.close();
-        }
+    @Test void one_candidate_claims_the_slot_but_is_not_active_until_its_own_debit_succeeds() {
+        var match = RuntimeTestFixtures.materialMatch(first, recipe(first, 10));
+        var accepted = new ArrayList<Boolean>();
+        var duplicates = new ArrayList<Boolean>();
+        first.submitRecipeCandidate(match, accepted::add);
+        first.submitRecipeCandidate(match, duplicates::add);
+        assertThat(first.recipeRuntime().freeSlots()).isZero();
+        assertThat(first.recipeRuntime().occupied(match.recipe().id())).isTrue();
+        assertThat(accepted).isEmpty();
+        assertThat(duplicates).containsExactly(false);
+        assertThat(craftingRuntime(first).active()).isFalse();
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(32);
+        assertThat(SharedIoCoordinator.get(level).settle(level)).isOne();
+        assertThat(accepted).containsExactly(true);
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(31);
+        var paid = craftingRuntime(first).activeRecipe();
+        assertThat(paid).isNotNull();
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
+        first.submitRecipeCandidate(match, duplicates::add);
+        tick();
+        assertThat(duplicates).containsExactly(false, false);
+        assertThat(craftingRuntime(first).activeRecipe()).isSameAs(paid);
+        assertThat(craftingRuntime(first).tickCount()).isOne();
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(993L);
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(31);
     }
 
-    @Test
-    void cancel_before_compilation_keeps_both_paid_starts_until_receipt_ack() throws Exception {
-        CraftingRuntime runtime = RuntimeTestFixtures.craftingRuntime(controller);
-        MachineRecipeThread thread = new MachineRecipeThread(controller, runtime);
-        for (int attempt = 0; attempt < 2; attempt++) {
-            assertThat(thread.searchAndStartRecipe(List.of(recipe), 1L,
-                    controller.currentStructureSnapshot().version())).isEqualTo(StartResult.PENDING);
-            // Drive only start work. Stop immediately when the input commit queues compilation.
-            for (int step = 0; step < 32 && !runtime.active(); step++) {
-                if (!workers.isEmpty()) workers.removeFirst().run();
-                async.pumpMainThreadSteps();
-                shared.resolve(level);
-            }
-            assertThat(runtime.active()).isTrue();
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(1_000L);
-            assertThat(runtime.installedProgram()).isNull();
-            assertThat(workers).isNotEmpty();
-            Field tasksField = MachineAsyncCoordinator.class.getDeclaredField("tasks");
-            tasksField.setAccessible(true);
-            assertThat(((Map<?, ?>) tasksField.get(async)).containsKey(new MachineAsyncCoordinator.TaskKey(
-                    controller.getBlockPos(), level.getGameTime(), MachineWorkMode.ASYNC, "program/base",
-                    controller.lifecycleEpoch()))).isTrue();
-            Receipt admitted = shared.receiptsForTesting(runtime, "base").stream()
-                    .filter(receipt -> !receipt.terminal()).findFirst().orElseThrow();
-            thread.invalidate();
-            // Input commit resumes the start continuation, but its TaskKey is still live
-            // while workers are stopped. Cancel/drain that task before reusing this tick's
-            // key; do not run compilation or receipt workers or acknowledge paid terminals.
-            async.cancel(controller.getBlockPos());
-            async.pumpMainThreadSteps();
-            assertThat(shared.receiptsForTesting(runtime, "base")).anySatisfy(receipt -> {
-                assertThat(receipt.identity()).isEqualTo(admitted.identity());
-                assertThat(receipt.terminal()).isTrue();
-                assertThat(receipt.sequence()).isGreaterThan(admitted.sequence());
-                assertThat(receipt.paidAttempts()).isEqualTo(1L);
-            });
-        }
-        assertThat(shared.receiptsForTesting(runtime, "base")).hasSize(2).allSatisfy(receipt ->
-                assertThat(receipt.terminal()).isTrue());
-        assertThat(shared.reserveExecution(runtime, "base")).isFalse();
-        long paid = input.getEnergyStorage().amount();
-        drainWorkersAndAcks();
-        assertThat(runtime.installedProgram()).isNull();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(paid);
-        assertThat(shared.receiptsForTesting(runtime, "base")).isEmpty();
-        assertThat(shared.reserveExecution(runtime, "base")).isTrue();
+    @Test void rejected_payment_releases_just_that_start_without_a_worker_acknowledgement() {
+        var match = RuntimeTestFixtures.materialMatch(first, recipe(first, 3));
+        var receipts = new ArrayList<Boolean>();
+        first.submitRecipeCandidate(match, receipts::add);
+        RuntimeTestFixtures.extractItem(iron.itemStorage(), 0, 32, false);
+        SharedIoCoordinator.get(level).settle(level);
+        assertThat(receipts).containsExactly(false);
+        assertThat(first.recipeRuntime().freeSlots()).isOne();
+        assertThat(first.recipeRuntime().occupied(match.recipe().id())).isFalse();
+        assertThat(craftingRuntime(first).active()).isFalse();
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
+        RuntimeTestFixtures.setItem(iron.itemStorage(), 0, new ItemStack(Items.IRON_INGOT), 1);
+        first.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(first, match.recipe()), receipts::add);
+        SharedIoCoordinator.get(level).settle(level);
+        assertThat(receipts).containsExactly(false, true);
+        assertThat(iron.itemStorage().amount(0)).isZero();
     }
 
-    @Test
-    void accepted_identity_is_reused_when_compilation_installs() {
-        CraftingRuntime runtime = RuntimeTestFixtures.craftingRuntime(controller);
-        assertThat(runtime.start(recipe, 1L).isCrafting()).isTrue();
-        Receipt admitted = shared.receiptsForTesting(runtime, "base").getFirst();
-        var program = runtime.ensureInstalledProgram();
-        assertThat(program.identity()).isEqualTo(admitted.identity());
-        assertThat(shared.install(program, shared.controllerPermit(controller.getBlockPos()))).isTrue();
-        assertThat(shared.receiptsForTesting(runtime, "base")).singleElement().satisfies(receipt -> {
-            assertThat(receipt.identity()).isEqualTo(admitted.identity());
-            assertThat(receipt.sequence()).isGreaterThan(admitted.sequence());
-        });
+    @Test void retiring_paid_slots_reuses_real_capacity_without_an_ever_growing_terminal_backlog() {
+        var recipe = recipe(first, 1);
+        var receipts = new ArrayList<Boolean>();
+        for (int i = 0; i < 32; i++) {
+            assertThat(first.recipeRuntime().freeSlots()).isOne();
+            first.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(first, recipe), receipts::add);
+            SharedIoCoordinator.get(level).settle(level);
+            assertThat(craftingRuntime(first).active()).isTrue();
+            tick(); // pay the one working tick
+            tick(); // deliver and release this admission identity
+            assertThat(craftingRuntime(first).active()).isFalse();
+            assertThat(craftingRuntime(first).ledger().state().outputPaid()).isTrue();
+            assertThat(first.recipeRuntime().occupied(recipe.id())).isFalse();
+            assertThat(iron.itemStorage().amount(0)).isEqualTo(31 - i);
+            assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(1_000L - 7L * (i + 1));
+        }
+        assertThat(receipts).hasSize(32).containsOnly(true);
     }
 
-    @Test
-    void retiring_new_lane_ids_reuses_logical_capacity_and_ack_restores_admission() throws Exception {
-        List<CraftingRuntime> retired = new ArrayList<>();
-        for (int lane = 0; lane < 2; lane++) {
-            CraftingRuntime runtime = lane("factory-" + lane);
-            assertThat(runtime.start(recipe, 1L).isCrafting()).isTrue();
-            shared.forgetExecutionLane(runtime, "factory-" + lane);
-            runtime.invalidate();
-            retired.add(runtime);
-        }
-        long paid = input.getEnergyStorage().amount();
-        for (int lane = 2; lane < 32; lane++) {
-            CraftingRuntime replacement = lane("factory-" + lane);
-            assertThat(shared.reserveExecution(replacement, "factory-" + lane)).isFalse();
-            replacement.start(recipe, 1L);
-            assertThat(replacement.active()).isFalse();
-            shared.forgetExecutionLane(replacement, "factory-" + lane);
-            assertThat(recordCount()).isEqualTo(1);
-        }
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(paid);
-        for (int lane = 0; lane < 2; lane++) {
-            assertThat(shared.receiptsForTesting(retired.get(lane), "factory-" + lane))
-                    .singleElement().satisfies(receipt -> assertThat(receipt.terminal()).isTrue());
-        }
-        drainWorkersAndAcks();
-        assertThat(recordCount()).isZero();
-        CraftingRuntime replacement = lane("factory-32");
-        assertThat(replacement.start(recipe, 1L).isCrafting()).isTrue();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(paid);
+    @Test void stale_unpaid_request_cannot_spend_or_occupy_the_replacement_at_the_same_position() {
+        var stale = new ArrayList<Boolean>();
+        first.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(first, recipe(first, 2)), stale::add);
+        assertThat(stale).isEmpty();
+        first.setRemoved();
+        var replacement = RuntimeTestFixtures.formNeighbor(second, MMCR.id("admission_replacement"), first.getBlockPos(), iron, energy);
+        var fresh = new ArrayList<Boolean>();
+        replacement.submitRecipeCandidate(RuntimeTestFixtures.materialMatch(replacement, recipe(replacement, 2)), fresh::add);
+        SharedIoCoordinator.get(level).settle(level);
+        assertThat(stale).containsExactly(false);
+        assertThat(fresh).containsExactly(true);
+        tick();
+        assertThat(craftingRuntime(first).active()).isFalse();
+        assertThat(craftingRuntime(replacement).tickCount()).isOne();
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(31);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(993L);
     }
 
-    @Test
-    void replacing_the_be_at_the_same_position_cannot_bypass_unacknowledged_lane_capacity() throws Exception {
-        CraftingRuntime old = lane("factory-0");
-        assertThat(old.start(recipe, 1L).isCrafting()).isTrue();
-        shared.forgetExecutionLane(old, "factory-0");
-        old.invalidate();
-        MachineControllerBlockEntity replacement = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), BlockPos.ZERO);
-        RuntimeTestFixtures.formStructure(replacement, new DynamicMachine(MMCR.id("test_cube"),
-                "replacement admission", new BlockArray(Map.of())));
-        ServerLevel temporaryLevel = (ServerLevel) replacement.getLevel();
-        RuntimeTestFixtures.attachLevel(replacement, level);
-        RuntimeTestFixtures.replaceBlockEntity(replacement, replacement);
-        replacement.componentRuntime().replaceComponents(controller.componentRuntime().components());
-        RuntimeTestFixtures.republish(replacement);
-        shared.markControllerEligible(replacement, level.getGameTime());
-        try {
-            CraftingRuntime next = new CraftingRuntime(replacement, replacement.componentRuntime());
-            next.bindRecipeLane("factory-100", () -> { });
-            assertThat(next.start(recipe, 1L).isCrafting()).isTrue();
-            Receipt nextReceipt = shared.receiptsForTesting(next, "factory-100").getFirst();
-            Receipt oldReceipt = shared.receiptsForTesting(old, "factory-0").getFirst();
-            assertThat(nextReceipt.identity().controllerInstance()).isNotEqualTo(oldReceipt.identity().controllerInstance());
-            shared.forgetExecutionLane(next, "factory-100");
-            next.invalidate();
-            CraftingRuntime blocked = new CraftingRuntime(replacement, replacement.componentRuntime());
-            blocked.bindRecipeLane("factory-200", () -> { });
-            long paid = input.getEnergyStorage().amount();
-            assertThat(blocked.start(recipe, 1L).isCrafting()).isFalse();
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(paid);
-            assertThat(recordCount()).isEqualTo(1);
-            drainWorkersAndAcks();
-            assertThat(blocked.start(recipe, 1L).isCrafting()).isTrue();
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(paid);
-        } finally {
-            SharedIoCoordinator.discard(temporaryLevel);
-            MachineAsyncCoordinator.discard(temporaryLevel);
-            StructureClaimRegistry.discard(temporaryLevel);
-        }
+    @Test void cancelling_one_paid_controller_does_not_touch_the_other_controllers_payment_or_clock() {
+        var receipts = new ArrayList<Boolean>();
+        for (var owner : List.of(second, first)) owner.submitRecipeCandidate(
+                RuntimeTestFixtures.materialMatch(owner, recipe(owner, 5)), receipts::add);
+        SharedIoCoordinator.get(level).settle(level);
+        assertThat(receipts).containsExactly(true, true);
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(30);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
+        var retained = craftingRuntime(second).activeRecipe();
+        first.invalidateFormedStructure();
+        tick();
+        assertThat(craftingRuntime(first).active()).isFalse();
+        assertThat(craftingRuntime(second).activeRecipe()).isSameAs(retained);
+        assertThat(craftingRuntime(second).tickCount()).isOne();
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(30);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(993L);
     }
 
-    @Test
-    void cancelled_input_transaction_rolls_back_and_releases_unpaid_proposal() {
-        CraftingRuntime runtime = lane("rollback");
-        var prepared = runtime.preparePatternStart(recipe, 1L, List.of());
+    @Test void a_failed_caller_transaction_rolls_back_payment_and_allows_a_fresh_proposal() {
+        var runtime = craftingRuntime(first);
+        var prepared = runtime.preparePatternStart(recipe(first, 4), 1L, List.of());
         assertThat(prepared).isNotNull();
         assertThat(runtime.reservePatternStart()).isTrue();
-        RecipeCommitLedger payment = runtime.ledger();
-        assertThatThrownBy(() -> runtime.commitPatternStart(prepared, transaction -> {
-            assertThat(payment.state().paidAttempts()).isEqualTo(1L);
-            shared.cancel(controller.getBlockPos());
-            assertThat(shared.receiptsForTesting(runtime, "rollback")).isEmpty();
-            throw new IllegalStateException("abort input transaction");
-        })).isInstanceOf(IllegalStateException.class);
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(1_000L);
-        assertThat(payment.state().paidAttempts()).isZero();
-        assertThat(shared.receiptsForTesting(runtime, "rollback")).isEmpty();
-        assertThat(runtime.active()).isFalse();
-        assertThat(shared.reserveExecution(runtime, "rollback")).isTrue();
+        assertThatThrownBy(() -> runtime.commitPatternStart(prepared,
+                tx -> { throw new IllegalStateException("failed caller write"); })).isInstanceOf(IllegalStateException.class);
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(32);
+        assertThat(runtime.ledger().state().paidAttempts()).isZero();
+        var retry = runtime.preparePatternStart(recipe(first, 4), 1L, List.of());
+        assertThat(runtime.reservePatternStart()).isTrue();
+        assertThat(runtime.commitPatternStart(retry)).isTrue();
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(31);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
     }
 
-    @Test
-    void acknowledging_one_position_does_not_remove_the_same_lane_binding_at_another_position() {
-        CraftingRuntime first = RuntimeTestFixtures.craftingRuntime(controller);
-        assertThat(first.start(recipe, 1L).isCrafting()).isTrue();
-        assertThat(shared.install(first.ensureInstalledProgram(), shared.controllerPermit(controller.getBlockPos()))).isTrue();
-        var other = RuntimeTestFixtures.controllerEntity(MMCR.id("test_cube"), new BlockPos(31, -1, 0));
-        RuntimeTestFixtures.formStructure(other, new DynamicMachine(MMCR.id("test_cube"),
-                "position admission", new BlockArray(Map.of())));
-        ServerLevel temporaryLevel = (ServerLevel) other.getLevel();
-        RuntimeTestFixtures.attachLevel(other, level);
-        RuntimeTestFixtures.replaceBlockEntity(other, other);
-        other.componentRuntime().replaceComponents(controller.componentRuntime().components());
-        RuntimeTestFixtures.republish(other);
-        assertThat(StructureClaimRegistry.get(level).claim(other.getBlockPos(), List.of()).accepted()).isTrue();
-        shared.markControllerEligible(other, level.getGameTime());
+    @Test void cancelling_inside_a_native_material_write_never_replays_the_accepted_ownership() throws Exception {
+        var runtime = craftingRuntime(first);
+        var prepared = runtime.preparePatternStart(recipe(first, 4), 1L, List.of());
+        assertThat(prepared).isNotNull();
+        assertThat(runtime.reservePatternStart()).isTrue();
+        var slots = iron.itemStorage();
+        Field notification = LongResourceStorage.class.getDeclaredField("onChange");
+        notification.setAccessible(true);
+        Runnable original = (Runnable) notification.get(slots);
+        var ownership = new ArrayList<Boolean>();
+        var order = PatternStartReservation.reserved(prepared.recipe().source(), "", runtime, prepared,
+                () -> runtime.releasePatternStart(prepared));
+        notification.set(slots, (Runnable) () -> { original.run(); runtime.invalidate(); });
         try {
-            CraftingRuntime second = new CraftingRuntime(other, other.componentRuntime());
-            assertThat(second.start(recipe, 1L).isCrafting()).isTrue();
-            var program = second.ensureInstalledProgram();
-            assertThat(shared.install(program, shared.controllerPermit(other.getBlockPos()))).isTrue();
-            long revision = shared.installedRevision(second, "base");
-            shared.forgetExecutionLane(first, "base");
-            first.invalidate();
-            Receipt terminal = shared.receiptsForTesting(first, "base").getFirst();
-            assertThat(shared.acknowledgeReceipt(new Acknowledgement(terminal.identity(), terminal.installedRevision(),
-                    terminal.sequence()))).isTrue();
-
-            assertThat(shared.reserveExecution(second, "base")).isTrue();
-            assertThat(shared.install(program, shared.controllerPermit(other.getBlockPos()))).isTrue();
-            assertThat(shared.installedRevision(second, "base")).isEqualTo(revision);
-            RuntimeTestFixtures.advanceGameTime(level);
-            RuntimeTestFixtures.beginLevelTick(level, true);
-            shared.markControllerEligible(other, level.getGameTime());
-            assertThat(second.prepareInstalledTick(shared.executionRoundId())).isTrue();
-            long before = input.getEnergyStorage().amount();
-            assertThat(shared.resolvePost(level)).isEqualTo(1);
-            assertThat(second.tickCount()).isEqualTo(1);
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(before - 7L);
-        } finally {
-            SharedIoCoordinator.discard(temporaryLevel);
-            MachineAsyncCoordinator.discard(temporaryLevel);
-            StructureClaimRegistry.discard(temporaryLevel);
-        }
-    }
-
-    @Test
-    void cancel_before_root_commit_rolls_back_provisional_payment_without_terminal_receipt() {
-        CraftingRuntime runtime = lane("unpaid-cancel");
-        var prepared = runtime.preparePatternStart(recipe, 1L, List.of());
-        assertThat(prepared).isNotNull();
-        assertThat(runtime.reservePatternStart()).isTrue();
-        RecipeCommitLedger payment = runtime.ledger();
-        assertThat(runtime.commitPatternStart(prepared, transaction -> {
-            assertThat(Transaction.getLifecycle()).isEqualTo(Transaction.Lifecycle.OPEN);
-            assertThat(payment.state().paidAttempts()).isEqualTo(1L);
-            assertThat(input.getEnergyStorage().amount()).isEqualTo(1_000L);
-            shared.cancel(controller.getBlockPos());
-            runtime.invalidate();
-            assertThat(shared.receiptsForTesting(runtime, "unpaid-cancel")).isEmpty();
-        })).isFalse();
+            assertThat(order.commit(tx -> ownership.add(true))).isTrue();
+        } finally { notification.set(slots, original); }
+        assertThat(order.status()).isEqualTo(PatternStartReservation.Status.COMMITTED);
+        assertThat(order.commit(tx -> ownership.add(true))).isFalse();
+        tick();
+        assertThat(ownership).containsExactly(true);
         assertThat(runtime.active()).isFalse();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(1_000L);
-        assertThat(payment.state().paidAttempts()).isZero();
-        assertThat(payment.state().sequence()).isZero();
-        assertThat(runtime.ledger()).isNotSameAs(payment);
-        assertThat(shared.receiptsForTesting(runtime, "unpaid-cancel")).isEmpty();
-        drainWorkersAndAcks();
-        assertThat(shared.receiptsForTesting(runtime, "unpaid-cancel")).isEmpty();
-        assertThat(shared.reserveExecution(runtime, "unpaid-cancel")).isTrue();
-    }
-
-    @Test
-    void cancel_in_root_commit_notification_keeps_paid_terminal_even_before_runtime_activation() {
-        CraftingRuntime runtime = lane("commit-cancel");
-        var prepared = runtime.preparePatternStart(recipe, 1L, List.of());
-        assertThat(prepared).isNotNull();
-        assertThat(runtime.reservePatternStart()).isTrue();
-        RecipeCommitLedger payment = runtime.ledger();
-        AtomicInteger notifications = new AtomicInteger();
-        // This journal notifies only after the root has successfully closed, before runtime activation.
-        assertThat(runtime.commitPatternStart(prepared, transaction -> new SnapshotJournal<Boolean>() {
-            @Override protected Boolean createSnapshot() { return Boolean.TRUE; }
-            @Override protected void revertToSnapshot(Boolean snapshot) { }
-            @Override protected void onRootCommit(Boolean snapshot) {
-                notifications.incrementAndGet();
-                assertThat(Transaction.getLifecycle()).isEqualTo(Transaction.Lifecycle.ROOT_CLOSING);
-                assertThat(runtime.active()).isFalse();
-                assertThat(input.getEnergyStorage().amount()).isEqualTo(1_000L);
-                assertThat(payment.state().paidAttempts()).isEqualTo(1L);
-                assertThat(shared.receiptsForTesting(runtime, "commit-cancel")).singleElement().satisfies(receipt -> {
-                    assertThat(receipt.terminal()).isFalse();
-                    assertThat(receipt.paidAttempts()).isEqualTo(1L);
-                });
-                shared.cancel(controller.getBlockPos());
-                runtime.invalidate();
-            }
-        }.updateSnapshots(transaction))).isFalse();
-        assertThat(notifications).hasValue(1);
-        assertThat(runtime.active()).isFalse();
-        assertThat(input.getEnergyStorage().amount()).isEqualTo(1_000L);
-        assertThat(payment.state().paidAttempts()).isEqualTo(1L);
-        assertThat(shared.receiptsForTesting(runtime, "commit-cancel")).singleElement().satisfies(receipt -> {
-            assertThat(receipt.terminal()).isTrue();
-            assertThat(receipt.paidAttempts()).isEqualTo(1L);
-        });
-        drainWorkersAndAcks();
-        assertThat(shared.receiptsForTesting(runtime, "commit-cancel")).isEmpty();
-    }
-
-    private CraftingRuntime lane(String laneId) {
-        CraftingRuntime runtime = new CraftingRuntime(controller, controller.componentRuntime());
-        runtime.bindRecipeLane(laneId, () -> { });
-        return runtime;
-    }
-
-    private void drainWorkersAndAcks() {
-        async.pumpReceiptDrains();
-        while (!workers.isEmpty()) workers.removeFirst().run();
-        async.pumpMainThreadSteps();
-        shared.drainReceiptAcknowledgements(level);
-    }
-
-    private int recordCount() throws Exception {
-        Field field = SharedIoCoordinator.class.getDeclaredField("executionRecords");
-        field.setAccessible(true);
-        return ((Map<?, ?>) field.get(shared)).size();
-    }
-
-    @SuppressWarnings("unchecked")
-    private void installCoordinator(Class<?> type, Object coordinator) throws Exception {
-        Field field = type.getDeclaredField("COORDINATORS");
-        field.setAccessible(true);
-        ((Map<ServerLevel, Object>) field.get(null)).put(level, coordinator);
+        assertThat(iron.itemStorage().amount(0)).isEqualTo(31);
+        assertThat(energy.energyStorage().getAmountAsLong()).isEqualTo(1_000L);
     }
 }

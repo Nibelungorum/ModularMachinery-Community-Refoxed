@@ -98,6 +98,8 @@ public final class PatternRequestResourceStorage<R> extends SnapshotJournal<Patt
         return keys.get(checkSlot(slot)).equals(keyOf(resource));
     }
 
+    @Override public boolean acceptsOutputs() { return false; }
+
     @Override
     public long insert(int slot, R resource, long amount, TransactionContext transaction) {
         checkedKey(slot, resource, amount);

@@ -1,8 +1,6 @@
 package cn.howxu.mmcr;
 
 import cn.howxu.mmcr.api.data.DataValue;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.BlockPredicate;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
@@ -251,8 +249,6 @@ public final class DataStorageGameTest {
     }
 
     public void recipeSnapshotLoadsWithoutStartCallbackRerun(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
         Identifier machineId = MMCR.id("task7_recipe_snapshot");
         BlockPos controllerPos = new BlockPos(3, 1, 3);
         BlockPos inputPos = controllerPos.west();
@@ -272,8 +268,6 @@ public final class DataStorageGameTest {
             input.itemStorage().insert(1, ItemResource.of(Items.IRON_INGOT), 2L, transaction);
             transaction.commit();
         }
-        // input.getItemHandler(null).insertItem(0, new ItemStack(Items.DIAMOND), false);
-        // input.getItemHandler(null).insertItem(1, new ItemStack(Items.IRON_INGOT, 2), false);
 
         DynamicMachine registeredMachine = (DynamicMachine) MachineRegistry.getMachine(machineId);
         AtomicInteger starts = new AtomicInteger();
@@ -343,42 +337,41 @@ public final class DataStorageGameTest {
                                     && starts.get() == 1,
                             "Recipe Start runs once before serialization"))
                     .thenExecute(() -> {
-
-            CompoundTag saved = saveController(controller, helper.getLevel().registryAccess());
-            loadController(controller, helper.getLevel().registryAccess(), saved);
-            helper.assertTrue(recipe.id().equals(controller.runtimeSnapshot().crafting().recipeId())
-                            && controller.runtimeSnapshot().crafting().totalTick() == 2
-                            && starts.get() == 1,
-                    "Controller load restores the effective recipe without rerunning Start");
-            helper.assertTrue(input.itemStorage().amount(1) == 0L,
-                    "Load preserves the effective input already consumed at Start");
-            try (Transaction transaction = Transaction.openRoot()) {
-                ItemResource resource = input.itemStorage().resource(0);
-                if (resource != null && !resource.isEmpty()) {
-                    input.itemStorage().extract(0, resource, 1L, transaction);
-                    transaction.commit();
-                }
-            }
-
+                        CompoundTag saved = saveController(controller, helper.getLevel().registryAccess());
+                        loadController(controller, helper.getLevel().registryAccess(), saved);
+                    })
+                    .thenWaitUntil(() -> helper.assertTrue(recipe.id().equals(controller.runtimeSnapshot().crafting().recipeId())
+                                    && controller.runtimeSnapshot().crafting().totalTick() == 2 && starts.get() == 1,
+                            "Checked topology restores the effective recipe without rerunning Start: " + callbackTrace))
+                    .thenExecute(() -> {
+                        helper.assertTrue(input.itemStorage().amount(1) == 0L,
+                                "Load preserves the effective input already consumed at Start");
+                        try (Transaction transaction = Transaction.openRoot()) {
+                            var diamond = ItemResource.of(Items.DIAMOND);
+                            helper.assertTrue(input.itemStorage().extract(0, diamond, 1L, transaction) == 1,
+                                    "Remove the discovery ingredient before a second start can be requested");
+                            transaction.commit();
+                        }
                     })
                     // Real level ticks supply fresh execution rounds/gameTime and the controller permit.
-                    .thenWaitUntil(() -> helper.assertTrue(controller.runtimeSnapshot().crafting().recipeId() == null,
-                            "Loaded recipe completes through the real controller ticker"))
+                    .thenWaitUntil(() -> helper.assertTrue(output.itemStorage().amount(0) != 0L,
+                            "Loaded recipe completes through the Level deadline and delivers its output; callbacks=" + callbackTrace))
                     .thenExecute(() -> {
-            String callbackError = callbackFailure.get();
-            helper.assertTrue(callbackError == null,
-                    callbackError == null ? "Recipe callbacks use the loaded effective snapshot" : callbackError);
-            helper.assertTrue(starts.get() == 1 && ticks.get() == 2 && finishes.get() == 1,
-                    "Loaded recipe continues through Tick and Finish callbacks");
-            helper.assertTrue(callbackTrace.equals(List.of("Start", "Tick", "Tick", "Finish")),
-                    "Reload preserves the callback order without replaying Start");
-            helper.assertTrue(controller.runtimeSnapshot().crafting().recipeId() == null
-                            && output.itemStorage().resource(0).toStack(1).is(Items.GOLD_NUGGET)
-                            && output.itemStorage().amount(0) == 2L,
-                    "Loaded effective output finishes through the real output bus");
-            helper.assertTrue(input.itemStorage().amount(1) == 0L,
-                    "Loaded continuation does not restore or repay the consumed Start input");
-            helper.succeed();
+                        String callbackError = callbackFailure.get();
+                        helper.assertTrue(callbackError == null,
+                                callbackError == null ? "Recipe callbacks use the loaded effective snapshot" : callbackError);
+                        // Delivery can immediately price a new, unfunded last-recipe attempt. It is not a reload callback.
+                        var throughDelivery = callbackTrace.subList(0, callbackTrace.indexOf("Finish") + 1);
+                        helper.assertTrue(throughDelivery.equals(List.of("Start", "Tick", "Tick", "Finish"))
+                                        && ticks.get() == 2 && finishes.get() == 1,
+                                "Reload preserves the paid order's callback sequence without replaying Start: " + callbackTrace);
+                        helper.assertTrue(controller.runtimeSnapshot().crafting().recipeId() == null
+                                        && output.itemStorage().resource(0).toStack(1).is(Items.GOLD_NUGGET)
+                                        && output.itemStorage().amount(0) == 2L,
+                                "Loaded effective output finishes through the real output bus");
+                        helper.assertTrue(input.itemStorage().amount(1) == 0L,
+                                "Loaded continuation does not restore or repay the consumed Start input");
+                        helper.succeed();
                     });
         });
     }

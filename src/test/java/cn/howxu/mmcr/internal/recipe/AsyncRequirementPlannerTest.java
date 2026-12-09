@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.recipe;
 
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.api.capability.status.FailurePhase;
 import cn.howxu.mmcr.api.capability.status.FailureReason;
 import cn.howxu.mmcr.api.capability.status.StatusSeverity;
 import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
@@ -205,12 +206,12 @@ class AsyncRequirementPlannerTest {
         MachineRecipe recipe = searchRecipe("isolated", List.of(searchInput(Ingredient.of(Items.IRON_INGOT), 2, 1F)));
         CapabilitySnapshot capabilities = searchCapabilities(true);
         var request = captureSearch(recipe, capabilities);
-        var result = CompletableFuture.supplyAsync(request::search).join();
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
 
         assertThat(request.inputRouting()).isSameAs(capabilities.facets(InputRoutingFacet.class).getFirst());
         assertThat(result.failure()).isNull();
-        assertThat(result.result().success()).isFalse();
-        assertThat(result.result().failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_INPUT);
+        assertThat(result.matches()).isEmpty();
+        assertThat(result.missed().failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_INPUT);
         assertThat(result.requiresMainThreadReplan()).isFalse();
         assertThat(new CraftingContext(capabilities).planStartResult(recipe, 1).successful()).isFalse();
     }
@@ -219,10 +220,10 @@ class AsyncRequirementPlannerTest {
     void snapshot_search_retains_the_ordinary_single_group_worker_fast_path() throws Exception {
         MachineRecipe recipe = searchRecipe("ordinary", List.of(searchInput(Ingredient.of(Items.IRON_INGOT), 2, 1F)));
         var request = captureSearch(recipe, searchCapabilities(false));
-        var result = CompletableFuture.supplyAsync(request::search).join();
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
 
         assertThat(result.failure()).isNull();
-        assertThat(result.result().recipe()).isSameAs(recipe);
+        assertThat(result.matches().getFirst().recipe()).isSameAs(recipe);
         assertThat(result.requiresMainThreadReplan()).isFalse();
     }
 
@@ -233,7 +234,8 @@ class AsyncRequirementPlannerTest {
         InputRoutingFacet routing = source.facets(InputRoutingFacet.class).getFirst();
         CapabilitySnapshot unmapped = new CapabilitySnapshot(source.capabilities(),
                 List.of(new InputRoutingFacet(3, List.of(), routing.inputPorts())));
-        var result = CompletableFuture.supplyAsync(captureSearch(recipe, unmapped)::search).join();
+        var request = captureSearch(recipe, unmapped);
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
         assertThat(result.failure()).isNull();
         assertThat(result.requiresMainThreadReplan()).isTrue();
     }
@@ -246,9 +248,10 @@ class AsyncRequirementPlannerTest {
         storage.setAmount(10);
         CapabilitySnapshot capabilities = new CapabilitySnapshot(List.of(materials.capabilities().get(0),
                 materials.capabilities().get(1), new EnergyHatchCapability(storage, IOType.INPUT)), materials.additionalFacets());
-        var result = CompletableFuture.supplyAsync(captureSearch(recipe, capabilities)::search).join();
+        var request = captureSearch(recipe, capabilities);
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
         assertThat(result.failure()).isNull();
-        assertThat(result.result().recipe()).isSameAs(recipe);
+        assertThat(result.matches().getFirst().recipe()).isSameAs(recipe);
         assertThat(result.requiresMainThreadReplan()).isFalse();
     }
 
@@ -264,26 +267,27 @@ class AsyncRequirementPlannerTest {
         } finally {
             clearCurrentServerForTesting();
         }
-        var result = CompletableFuture.supplyAsync(request::search).join();
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
         assertThat(result.failure()).isNull();
         assertThat(result.requiresMainThreadReplan()).isTrue();
         var planner = request.newPlanner();
-        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(planner::advance).join()).request();
+        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).request();
         installCurrentServerForTesting();
         try {
             var evidence = request.prove(proof);
             assertThat(evidence).isInstanceOf(RecipeSearchProof.Failure.class);
             planner.acceptProof(evidence);
         } finally { clearCurrentServerForTesting(); }
-        assertThat(CompletableFuture.supplyAsync(planner::advance).join()).isInstanceOf(RecipeSearchPlanner.Failed.class);
+        assertThat(CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).isInstanceOf(RecipeSearchPlanner.Failed.class);
     }
 
     @Test
     void probabilistic_inputs_are_planned_without_main_thread_proof() throws Exception {
         MachineRecipe recipe = searchRecipe("probability", List.of(searchInput(Ingredient.of(Items.IRON_INGOT), 1, 0.5F)));
-        var result = CompletableFuture.supplyAsync(captureSearch(recipe, searchCapabilities(false))::search).join();
+        var request = captureSearch(recipe, searchCapabilities(false));
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
         assertThat(result.failure()).isNull();
-        assertThat(result.result().success()).isTrue();
+        assertThat(result.matches()).hasSize(1);
         assertThat(result.requiresMainThreadReplan()).isFalse();
     }
 
@@ -295,14 +299,15 @@ class AsyncRequirementPlannerTest {
         CapabilitySnapshot capabilities = new CapabilitySnapshot(List.of(materials.capabilities().get(0),
                 materials.capabilities().get(1), new ItemBusCapability(new BulkItemStorage(64, null), IOType.OUTPUT)),
                 materials.additionalFacets());
-        var result = CompletableFuture.supplyAsync(captureSearch(recipe, capabilities)::search).join();
+        var request = captureSearch(recipe, capabilities);
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
         assertThat(result.failure()).isNull();
-        assertThat(result.result().success()).isTrue();
+        assertThat(result.matches()).hasSize(1);
         assertThat(result.requiresMainThreadReplan()).isFalse();
     }
 
     @Test
-    void prefetch_on_a_non_energy_capability_still_requires_one_live_candidate_proof() throws Exception {
+    void material_discovery_does_not_activate_energy_prefetch() throws Exception {
         AtomicInteger prefetchCalls = new AtomicInteger();
         RecipeEnergyPrefetchFacet prefetch = new RecipeEnergyPrefetchFacet() {
             @Override public String reservationKey() { return "unrelated-prefetch"; }
@@ -323,9 +328,9 @@ class AsyncRequirementPlannerTest {
         var recipe = searchRecipe("unrelated_prefetch", List.of(new EnergyRequirement(5L)));
         var request = captureSearch(recipe, new CapabilitySnapshot(List.of(unrelated,
                 new EnergyHatchCapability(new LongValueStorage(20L, 20L, null), IOType.INPUT))));
-        var outcome = CompletableFuture.supplyAsync(request.newPlanner()::advance).join();
-        assertThat(outcome).isInstanceOfSatisfying(RecipeSearchPlanner.NeedsProof.class, proof ->
-                assertThat(proof.request().reason()).isEqualTo(RecipeSearchProof.Reason.LIVE_CAPABILITY));
+        var outcome = CompletableFuture.supplyAsync(() -> request.newPlanner().advance(1)).join();
+        assertThat(outcome).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch ->
+                assertThat(batch.candidates()).extracting(RecipeSearchPlanner.BaseCandidate::recipeId).containsExactly(recipe.id()));
         assertThat(prefetchCalls).hasValue(0);
     }
 
@@ -361,29 +366,28 @@ class AsyncRequirementPlannerTest {
         var request = captureSearch(List.of(earlier, recipe), searchCapabilities(false));
         int capturedMatches = matches.get();
         int capturedItemQueries = itemQueries.get();
-        assertThat(capturedItemQueries).isPositive();
-        var result = CompletableFuture.supplyAsync(request::search).join();
+        assertThat(capturedMatches).isPositive();
+        var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
         assertThat(result.failure()).isNull();
-        assertThat(result.result().recipe()).isSameAs(recipe);
+        assertThat(result.matches().getFirst().recipe()).isSameAs(recipe);
         assertThat(result.requiresMainThreadReplan()).isFalse();
         assertThat(matches).hasValue(capturedMatches);
         assertThat(itemQueries).hasValue(capturedItemQueries);
     }
 
     @Test
-    void level_failure_does_not_hide_the_actual_missing_input_failure() throws Exception {
+    void ineligible_structure_is_rejected_before_material_search() throws Exception {
         TestBootstrap.registerType(new LevelType(MMCR.id("unavailable_type"), Component.literal("Search Test Level")));
         TestBootstrap.registerLevel(new MachineLevel(MMCR.id("unavailable_level"), MMCR.id("unavailable_type"), 1,
                 new BlockPredicate.OfBlockState(Blocks.IRON_BLOCK.defaultBlockState()), ItemStack.EMPTY, ModifierDefinition.EMPTY));
         var recipe = searchRecipe("level_and_missing_input", List.of(searchInput(Ingredient.of(Items.GOLD_INGOT), 1, 1F),
                 LevelRequirement.input(MMCR.id("unavailable_type"), MMCR.id("unavailable_level"))));
         CapabilitySnapshot capabilities = searchCapabilities(false);
-        var expected = new RecipeSearchTask(searchSnapshot(), MMCR.id("async_search_machine"), recipe.recipePoolId(),
-                1L, 1L, List.of(recipe), capabilities).compute();
-        var actual = CompletableFuture.supplyAsync(captureSearch(recipe, capabilities)::search).join().result();
+        var request = captureSearch(recipe, capabilities);
+        var actual = CompletableFuture.supplyAsync(() -> request.search(1)).join().missed();
         assertThat(actual.success()).isFalse();
-        assertThat(actual.failure().reason()).isEqualTo(expected.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_INPUT);
-        assertThat(actual.validity()).isEqualTo(expected.validity());
+        assertThat(actual.failure().reason()).isEqualTo(BuiltinFailureReasons.LEVEL_INSUFFICIENT);
+        assertThat(actual.failure().failure().trace().frames().getFirst().phase()).isEqualTo(FailurePhase.LEVEL_CHECK);
     }
 
     @Test
@@ -391,13 +395,14 @@ class AsyncRequirementPlannerTest {
         var shallow = searchRecipe("shallow_failure", List.of(searchInput(Ingredient.of(Items.GOLD_INGOT), 1, 1F),
                 searchInput(Ingredient.of(Items.IRON_INGOT), 1, 1F)));
         var deep = searchRecipe("deep_failure", List.of(searchInput(Ingredient.of(Items.IRON_INGOT), 1, 1F),
-                new ItemRequirement(RecipeModifier.IOType.OUTPUT, null, 0, new ItemStack(Items.GOLD_INGOT))));
+                searchInput(Ingredient.of(Items.GOLD_INGOT), 1, 1F)));
         CapabilitySnapshot capabilities = searchCapabilities(false);
         var recipes = List.of(shallow, deep);
         var expected = new RecipeSearchTask(searchSnapshot(), MMCR.id("async_search_machine"), deep.recipePoolId(),
                 1L, 1L, recipes, capabilities).compute();
-        var actual = CompletableFuture.supplyAsync(captureSearch(recipes, capabilities)::search).join().result();
-        assertThat(actual.failure().reason()).isEqualTo(expected.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_OUTPUT);
+        var request = captureSearch(recipes, capabilities);
+        var actual = CompletableFuture.supplyAsync(() -> request.search(1)).join().missed();
+        assertThat(actual.failure().reason()).isEqualTo(expected.failure().reason()).isEqualTo(BuiltinFailureReasons.MISSING_INPUT);
         assertThat(actual.validity()).isEqualTo(expected.validity());
     }
 
@@ -412,7 +417,7 @@ class AsyncRequirementPlannerTest {
         assertThat(plans).hasValue(0);
         assertThat(overlaps).hasValue(0);
         var planner = request.newPlanner();
-        var candidateProof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(planner::advance).join()).request();
+        var candidateProof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).request();
         assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> request.prove(candidateProof)).join())
                 .hasRootCauseInstanceOf(IllegalStateException.class);
         installCurrentServerForTesting();
@@ -420,19 +425,9 @@ class AsyncRequirementPlannerTest {
         finally { clearCurrentServerForTesting(); }
         int planned = plans.get();
         assertThat(planned).isPositive();
-        var overlapProof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(planner::advance).join()).request();
-        assertThat(overlapProof.kind()).isEqualTo(RecipeSearchProof.Kind.OVERLAP);
-        assertThat(plans).hasValue(planned);
+        var outcome = CompletableFuture.supplyAsync(() -> planner.advance(1)).join();
+        assertThat(request.result(outcome).matches()).extracting(match -> match.recipe()).containsExactly(nativeRecipe);
         assertThat(overlaps).hasValue(0);
-        installCurrentServerForTesting();
-        try { planner.acceptProof(request.prove(overlapProof)); }
-        finally { clearCurrentServerForTesting(); }
-        assertThat(overlaps).hasValue(1);
-        var outcome = CompletableFuture.supplyAsync(planner::advance).join();
-        assertThat(outcome).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> {
-            assertThat(match.candidateIndex()).isEqualTo(1);
-            assertThat(match.conflictProne()).isTrue();
-        });
         assertThat(plans).hasValue(planned);
     }
 
@@ -444,12 +439,12 @@ class AsyncRequirementPlannerTest {
         CapabilitySnapshot capabilities = searchCapabilities(true);
         var request = captureSearch(recipe, capabilities);
         var planner = request.newPlanner();
-        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(planner::advance).join()).request();
+        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).request();
         assertThat(proof.scopes()).containsExactlyElementsOf(capabilities.facets(InputRoutingFacet.class).getFirst().scopes(true));
         installCurrentServerForTesting();
         try {
             for (InputScope scope : proof.scopes()) {
-                new CraftingContext(capabilities, List.of(), scope).planStartResult(recipe, proof.maximumParallelism());
+                new CraftingContext(capabilities, List.of(), scope).planStartResult(recipe, 1L);
             }
             int expectedPlans = probe.plans().getAndSet(0);
             assertThat(expectedPlans).isPositive();
@@ -458,7 +453,7 @@ class AsyncRequirementPlannerTest {
         } finally {
             clearCurrentServerForTesting();
         }
-        var result = request.result(CompletableFuture.supplyAsync(planner::advance).join()).result();
+        var result = request.result(CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).missed();
         assertThat(result.failure().reason()).isEqualTo(ProbeRequirement.REASON);
     }
 
@@ -468,11 +463,11 @@ class AsyncRequirementPlannerTest {
         var probe = new ProbeRequirement(new AtomicInteger(), new AtomicInteger(), Thread.currentThread());
         var request = captureSearch(searchRecipe("opaque_diagnostic", List.of(probe)), searchCapabilities(false));
         var planner = request.newPlanner();
-        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(planner::advance).join()).request();
+        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).request();
         installCurrentServerForTesting();
         try { planner.acceptProof(request.prove(proof)); }
         finally { clearCurrentServerForTesting(); }
-        var result = request.result(CompletableFuture.supplyAsync(planner::advance).join()).result();
+        var result = request.result(CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).missed();
         assertThat(result.failure().reason()).isEqualTo(ProbeRequirement.REASON);
         assertThat(result.failure().details()).containsEntry("proof", "candidate");
     }
@@ -487,11 +482,11 @@ class AsyncRequirementPlannerTest {
                 1L, 1L, List.of(recipe), capabilities).compute();
         var request = captureSearch(recipe, capabilities);
         var planner = request.newPlanner();
-        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(planner::advance).join()).request();
+        var proof = ((RecipeSearchPlanner.NeedsProof) CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).request();
         installCurrentServerForTesting();
         try { planner.acceptProof(request.prove(proof)); }
         finally { clearCurrentServerForTesting(); }
-        var result = request.result(CompletableFuture.supplyAsync(planner::advance).join()).result();
+        var result = request.result(CompletableFuture.supplyAsync(() -> planner.advance(1)).join()).missed();
         assertThat(result.failure().severity()).isEqualTo(expected.failure().severity()).isEqualTo(StatusSeverity.FAILURE);
         assertThat(result.validity()).isEqualTo(expected.validity());
     }

@@ -3,6 +3,7 @@ package cn.howxu.mmcr.compat.appliedenergistics2.loaded.storage;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.helpers.externalstorage.GenericStackInv;
+import appeng.helpers.patternprovider.PatternProviderReturnInventory;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.adapter.AE2KeyAdapter;
 import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 import org.jetbrains.annotations.Nullable;
@@ -66,6 +67,12 @@ public abstract class ResourceStorage<R> implements cn.howxu.mmcr.api.capability
         AEKey key = keyOf(resource);
         AEKey current = inventory.getKey(slot);
         return inventory.isAllowedIn(slot, key) && (current == null || current.equals(key));
+    }
+
+    @Override
+    public boolean acceptsOutputs() {
+        // AE2 locks its return slots while injecting. It is still the destination for this order.
+        return inventory.canInsert() || inventory instanceof PatternProviderReturnInventory;
     }
 
     @Override

@@ -98,8 +98,8 @@ public final class HostedPatternBulkQuoteGameTest {
             var returns = provider.getReturnInv();
             int last = returns.size() - 1;
             returns.setStack(last, new GenericStack(f.output, Long.MAX_VALUE));
-            helper.assertTrue(quote.suggestPatternCopies(pattern, unit, wanted) == 0 && returns.getAmount(last) == Long.MAX_VALUE,
-                    "A full output return cache blocks the quote without draining or changing it");
+            helper.assertTrue(quote.suggestPatternCopies(pattern, unit, wanted) == wanted && returns.getAmount(last) == Long.MAX_VALUE,
+                    "A full return cache does not shrink the material quote or change stored outputs");
             returns.setStack(last, null);
             if (!fluid) {
                 var bus = helper.getBlockEntity(NativePatternCpuFixture.BUS, ItemInputBusBlockEntity.class);

@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.mekanism.loaded;
 
+import cn.howxu.mmcr.internal.recipe.FinishOutputAmount;
 import cn.howxu.mmcr.api.recipe.requirement.SearchDemand;
 import cn.howxu.mmcr.api.recipe.requirement.SearchOverlap;
 import cn.howxu.mmcr.api.recipe.requirement.TickCapture;
@@ -38,7 +39,6 @@ import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.OutputType;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.OutputExpectation;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler.ResourceWakeup;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler.WakeupReason;
@@ -594,6 +594,20 @@ public final class LoadedMekanismBridge implements MekanismBridge {
 
         @Override public Object derivationToken() { return this; }
 
+        @Override
+        public boolean hasFinishReceiver(LoadedChemicalRequirement rule, List<MachineCapability> ports, PlanningContext context) {
+            ChemicalMatcher matcher = ChemicalMatcher.resolve(rule.ingredient());
+            if (matcher == null || matcher.exactHolder() == null) return false;
+            var key = ChemicalResource.of(matcher.exactHolder());
+            for (var port : chemicalPorts(ports, IOType.OUTPUT)) {
+                var tank = port.chemicalTank();
+                if (port.radioactive() == key.isRadioactive() && tank.getAttributeValidator().process(key.typeHolder())
+                        && tank.isValidForInsertion(key, AutomationType.INTERNAL)
+                        && RequirementHandlerSupport.hasResourceReceiver(storage(port), key, context)) return true;
+            }
+            return false;
+        }
+
         private final Map<ChemicalPort, ResourceStorage<ChemicalResource>> storages = new IdentityHashMap<>();
 
         @Override
@@ -601,8 +615,8 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                                     PlanningContext context) {
             long requestedParallelism = context.requestedParallelism();
             boolean output = requirement.io() == RecipeModifier.IOType.OUTPUT;
-            OutputExpectation expectation = output
-                    ? RequirementHandlerSupport.outputExpectation(requirement.chance(), context) : null;
+            FinishOutputAmount expectation = output
+                    ? FinishOutputAmount.forRequirement(requirement.chance(), context) : null;
             if (output && expectation.amount(requirement.ingredient().amount(), requestedParallelism) == 0L) {
                 return new RequirementPlan(context.requirementIndex(), requestedParallelism, List.of(), null);
             }
@@ -707,7 +721,7 @@ public final class LoadedMekanismBridge implements MekanismBridge {
                                                               ChemicalMatcher matcher, List<ChemicalPort> ports,
                                                               long rawParallelism,
                                                               RequirementHandlerSupport.ConsumeProfile consumed,
-                                                              OutputExpectation expectation,
+                                                              FinishOutputAmount expectation,
                                                               PlanningReservations reservations,
                                                               IOType direction,
                                                               boolean allowPartialOutput, boolean materialize) {

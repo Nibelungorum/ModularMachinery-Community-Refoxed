@@ -63,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author howxu <dev@howxu.cn>
  */
 class LightningSearchCaptureTest {
+    private AutoCloseable reasons;
     private static final LightningTier HIGH = LightningTier.HIGH_VOLTAGE;
     private static final LightningTier EXTREME = LightningTier.EXTREME_HIGH_VOLTAGE;
     private ServerThreadTestScope server;
@@ -75,6 +76,7 @@ class LightningSearchCaptureTest {
     @BeforeEach
     void setup() throws Exception {
         server = ServerThreadTestScope.open();
+        reasons = TestBootstrap.openFailureReasons(LightningFailureReasons::register);
         requirements = RequirementHandlerRegistry.openTestScope();
         outputs = OutputRegistry.openTestScope();
         LightningBridgeBootstrap.installForTesting(LightningBridgeBootstrap.selectForTesting(true));
@@ -85,6 +87,7 @@ class LightningSearchCaptureTest {
     void cleanup() throws Exception {
         outputs.close();
         requirements.close();
+        reasons.close();
         LightningBridgeBootstrap.resetForTesting();
         server.close();
     }
@@ -175,19 +178,22 @@ class LightningSearchCaptureTest {
         var fallback = recipe("fallback", List.of(LightningRequirement.input(HIGH, 1L)), false);
         assertThat(specific.hasOverlappingInputs(fallback)).isTrue();
         assertThat(advance(capture(capabilities, List.of(specific, fallback))))
-                .isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> assertThat(match.conflictProne()).isTrue());
+                .isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch -> assertThat(batch.candidates())
+                        .extracting(RecipeSearchPlanner.BaseCandidate::recipeId).containsExactly(fallback.id()));
         var unrelated = recipe("unrelated", List.of(LightningRequirement.input(EXTREME, 1L),
                 LightningRequirement.input(EXTREME, 1L)), false);
         assertThat(advance(capture(capabilities, List.of(unrelated, fallback))))
-                .isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> assertThat(match.conflictProne()).isFalse());
+                .isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch -> assertThat(batch.candidates())
+                        .extracting(RecipeSearchPlanner.BaseCandidate::recipeId).containsExactly(fallback.id()));
     }
 
     @Test
-    void dynamic_output_and_unavailable_bridge_keep_the_proof_boundary() {
+    void only_inputs_need_a_proof_when_discovering_a_candidate() {
         var dynamic = new DynamicStorage(storage(100L));
         var output = recipe("dynamic", List.of(LightningRequirement.output(HIGH, 1L, 1F)), false);
         var snapshot = capture(capabilities(new LightningCapability(dynamic, IOType.OUTPUT)), List.of(output));
-        assertThat(snapshot.candidates().getFirst().proofReason()).isEqualTo(RecipeSearchProof.Reason.LIVE_CAPABILITY);
+        assertThat(advance(snapshot)).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch ->
+                assertThat(batch.candidates()).extracting(RecipeSearchPlanner.BaseCandidate::recipeId).containsExactly(output.id()));
         LightningBridgeBootstrap.installForTesting(LightningBridgeBootstrap.selectForTesting(false));
         var unavailable = capture(capabilities(lightning(storage(100L), IOType.INPUT)),
                 List.of(recipe("unavailable", List.of(LightningRequirement.input(HIGH, 1L)), false)));
@@ -203,28 +209,33 @@ class LightningSearchCaptureTest {
                 storage.setContents(0, HIGH, 100L);
                 storage.setContents(1, HIGH, 100L);
             }
+            var recipe = recipe("failure_conversion", List.of(requirement), false);
             var request = AsyncRequirementPlanner.captureRecipeSearch(runtime(),
-                    List.of(recipe("failure_conversion", List.of(requirement), false)), 16L,
+                    List.of(recipe), 16L,
                     capabilities(lightning(storage, input ? IOType.INPUT : IOType.OUTPUT)), List.of(), 0L,
                     new EffectiveRecipeSet.Cache());
-            var result = request.result(CompletableFuture.supplyAsync(() -> request.newPlanner().advance()).join());
+            var result = request.result(CompletableFuture.supplyAsync(() -> request.newPlanner().advance(1)).join());
             assertThat(result.failure()).isNull();
-            assertThat(result.result().success()).isFalse();
-            var failure = result.result().failureReport().primary();
+            if (!input) {
+                assertThat(result.matches()).extracting(match -> match.recipe()).containsExactly(recipe);
+                continue;
+            }
+            assertThat(result.matches()).isEmpty();
+            var failure = result.missed().failureReport().primary();
             assertThat(failure.reason()).isSameAs(input ? LightningFailureReasons.INPUT_MISSING : LightningFailureReasons.OUTPUT_BLOCKED);
             assertThat(failure.source()).isEqualTo(requirement.type().id());
         }
     }
 
     private static void assertEquivalent(CapabilitySnapshot capabilities, MachineRecipe recipe) {
-        var expected = new CraftingContext(capabilities).planStartResult(recipe, 16L);
+        var expected = new CraftingContext(capabilities).planRequirements(recipe.requirements().stream()
+                .filter(rule -> RecipeSearchCapture.searches(rule)).toList(), 1L, Map.of());
         var snapshot = capture(capabilities, List.of(recipe));
         assertThat(snapshot.candidates().getFirst().proofReason()).isNull();
         var actual = advance(snapshot);
         if (expected.successful()) {
-            assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.Match.class, match -> {
-                assertThat(match.parallelism()).isEqualTo(expected.plan().parallelism());
-                assertThat(match.scope()).isEqualTo(expected.plan().inputScope());
+            assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.Batch.class, batch -> {
+                assertThat(batch.candidates().getFirst().scope()).isEqualTo(expected.plan().inputScope());
             });
         } else {
             assertThat(actual).isInstanceOfSatisfying(RecipeSearchPlanner.NoMatch.class, result ->
@@ -234,7 +245,7 @@ class LightningSearchCaptureTest {
     }
 
     private static RecipeSearchPlanner.Outcome advance(RecipeSearchSnapshot snapshot) {
-        return CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance()).join();
+        return CompletableFuture.supplyAsync(() -> new RecipeSearchPlanner(snapshot).advance(1)).join();
     }
 
     private static RecipeSearchSnapshot capture(CapabilitySnapshot capabilities, List<MachineRecipe> recipes) {

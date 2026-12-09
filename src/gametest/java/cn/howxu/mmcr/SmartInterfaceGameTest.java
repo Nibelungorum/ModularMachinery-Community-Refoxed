@@ -1,8 +1,6 @@
 package cn.howxu.mmcr;
 
 import cn.howxu.mmcr.api.machine.BlockArray;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.api.machine.BlockPredicate;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
@@ -28,8 +26,6 @@ import java.util.Set;
 public class SmartInterfaceGameTest {
 
     public void bindsDefaultValueAndWritesRecipeOutput(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
         BlockPos controllerPos = new BlockPos(1, 1, 1);
         BlockPos interfacePos = controllerPos.offset(1, 0, 0);
         helper.setBlock(controllerPos, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState()
@@ -46,7 +42,8 @@ public class SmartInterfaceGameTest {
         BlockPos controllerWorldPos = controller.getBlockPos();
         controller.setMachine(machine);
 
-        controller.serverTick();
+        controller.requestImmediateStructureCheck();
+        StructureGameTestFixture.dispatch(controller);
         helper.assertTrue(controller.structureSnapshot().formed(), "Structure formed with smart interface");
         helper.assertTrue(smartInterface.bindingFor(controllerWorldPos).map(binding -> binding.value() == 12F).orElse(false),
                 "Smart interface received its default binding");

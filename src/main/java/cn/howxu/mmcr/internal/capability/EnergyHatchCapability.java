@@ -46,7 +46,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class EnergyHatchCapability implements FixedPlanningRoute, MachineCapability, ScalarFacet, ValueFacet<LongValueStorage>,
+public final class EnergyHatchCapability implements FixedPlanningRoute, FixedExecutionFacets, MachineCapability, ScalarFacet, ValueFacet<LongValueStorage>,
         TransferFacet, OperationFacet, PresentationFacet, SyncFacet {
     private final IOPortBlockEntity port;
     private final IOType ioType;

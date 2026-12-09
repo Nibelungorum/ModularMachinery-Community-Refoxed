@@ -76,8 +76,7 @@ public final class ServerConfig {
         builder.translation("mmcr.configuration.server.machine").push("machine");
         MACHINE_WORK_MODE = builder
                 .translation("mmcr.configuration.server.machine.work_mode")
-                .comment("Machine execution mode")
-                .worldRestart()
+                .comment("Legacy setting retained for compatibility. All values use the same controller runtime.")
                 .defineEnum("work_mode", MachineWorkMode.ASYNC);
         builder.pop();
 
@@ -303,14 +302,6 @@ public final class ServerConfig {
 
     public static int exportMaxVolume() {
         return valueOrDefault(EXPORT_MAX_VOLUME, DEFAULT_EXPORT_MAX_VOLUME);
-    }
-
-    public static MachineWorkMode machineWorkMode() {
-        try {
-            return MACHINE_WORK_MODE.get();
-        } catch (IllegalStateException ignored) {
-            return MachineWorkMode.ASYNC;
-        }
     }
 
     public static int asyncWorkerCount() {

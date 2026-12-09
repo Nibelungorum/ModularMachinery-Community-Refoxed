@@ -1,5 +1,6 @@
 package cn.howxu.mmcr;
 
+import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import appeng.api.AECapabilities;
 import appeng.api.behaviors.GenericSlotCapacities;
 import appeng.api.behaviors.GenericInternalInventory;
@@ -41,8 +42,6 @@ import cn.howxu.mmcr.compat.extendedae.loaded.menu.ExtendedAEMenuTypes;
 import com.glodblock.github.extendedae.client.ExSemantics;
 import com.glodblock.github.extendedae.config.EAEConfig;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.facet.TransferFacet;
 import cn.howxu.mmcr.api.machine.BlockArray;
@@ -129,8 +128,6 @@ public class AE2InterfaceGameTest {
     private static final long MANUAL_ITEM_AMOUNT = 4L;
 
     public void interfaceFeedsMmcrInputs(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
         helper.assertTrue(AE2Bridge.get().available(),
                 "AE2 must be loaded for this integration test");
 
@@ -214,7 +211,6 @@ public class AE2InterfaceGameTest {
 
             genericInv.insert(0, AEItemKey.of(Items.IRON_INGOT), INITIAL_ITEM_COUNT, Actionable.MODULATE);
             genericInv.insert(1, AEFluidKey.of(Fluids.WATER), INITIAL_FLUID_AMOUNT, Actionable.MODULATE);
-            GenericStackInv storageInv = entity.getInterfaceLogic().getStorage();
             entity.getInterfaceLogic().getConfig().setStack(0,
                     new GenericStack(AEItemKey.of(Items.IRON_INGOT), 8L));
             entity.getInterfaceLogic().getConfig().setStack(1,
@@ -229,9 +225,9 @@ public class AE2InterfaceGameTest {
                             && Objects.requireNonNull(entity.getInterfaceLogic().getConfig().getStack(1)).what()
                                     .equals(AEFluidKey.of(Fluids.WATER)),
                     "AE2 config slot 1 holds the water filter");
-            helper.assertTrue(entity.itemStorage().reservationIdentity() == storageInv,
+            helper.assertTrue(entity.itemStorage().reservationIdentity() == entity.getInterfaceLogic().getStorage(),
                     "MMCR item storage view shares the AE2 GenericStackInv identity");
-            helper.assertTrue(entity.fluidStorage().reservationIdentity() == storageInv,
+            helper.assertTrue(entity.fluidStorage().reservationIdentity() == entity.getInterfaceLogic().getStorage(),
                     "MMCR fluid storage view shares the AE2 GenericStackInv identity");
 
             AE2Bridge bridge = AE2Bridge.get();
@@ -284,6 +280,12 @@ public class AE2InterfaceGameTest {
                                 + entity.fluidStorage().amount(1));
                 helper.assertTrue(controller.runtimeSnapshot().crafting().recipeId() == null,
                         "MMCR controller reports the recipe has completed");
+                ItemOutputBusBlockEntity output = helper.getBlockEntity(outputPos, ItemOutputBusBlockEntity.class);
+                long delivered = output.itemStorage().amount(0);
+                helper.assertTrue(output.itemStorage().resource(0).is(Items.IRON_NUGGET) && delivered > 0
+                                && delivered + entity.itemStorage().amount(0) == INITIAL_ITEM_COUNT
+                                && delivered * 1_000L + entity.fluidStorage().amount(1) == INITIAL_FLUID_AMOUNT,
+                        "Every delivered nugget has one real iron and 1000 mB of water paid through the controller: nuggets=" + delivered);
                 helper.assertTrue(controller.runtimeSnapshot().linkedPortPositions().contains(portWorldPos),
                         "MMCR controller links the AE2 input interface as an input port");
 

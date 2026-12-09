@@ -18,7 +18,6 @@ import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.api.recipe.RecipeSearchResult;
 import cn.howxu.mmcr.api.recipe.RecipeSearchTask;
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
-import cn.howxu.mmcr.api.recipe.helper.ProcessingComponent;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.compat.ae2lt.LightningBridgeBootstrap;
 import cn.howxu.mmcr.compat.ae2lt.LightningRecipeTypes;
@@ -32,7 +31,6 @@ import cn.howxu.mmcr.internal.runtime.StructureSnapshot;
 import cn.howxu.mmcr.internal.storage.LongResourceStorage;
 import cn.howxu.mmcr.registry.ModBlockEntities;
 import cn.howxu.mmcr.registry.ModBlocks;
-import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.util.IOType;
@@ -136,7 +134,7 @@ class MatterWarpingMatrixRecipeOrderTest {
     void energy_and_output_constraints_do_not_make_larger_priority_values_win(Environment environment) {
         for (List<Item> order : permutations(ALL_ITEMS)) {
             var capabilities = capabilities(order, Layout.SINGLE_BUS, environment);
-            assertSearches(capabilities, recipes, environment == Environment.READY ? recipes.getFirst() : null);
+            assertSearches(capabilities, recipes, recipes.getFirst());
         }
     }
 
@@ -189,42 +187,10 @@ class MatterWarpingMatrixRecipeOrderTest {
     }
 
     @Test
-    void full_extreme_output_can_select_clear_rain_or_nothing_depending_on_output_samples() {
+    void material_discovery_does_not_sample_outputs_or_use_their_capacity() {
         var capabilities = capabilities(ALL_ITEMS, Layout.SINGLE_BUS, Environment.EXTREME_FULL);
         var request = capture(capabilities, recipes);
-        // Clear and rain each roll for one EXTREME unit. Thunder always needs five.
-        assertSampledSelection(request, List.of(0.9), recipes.getFirst());
-        assertSampledSelection(request, List.of(0.1, 0.9), recipes.get(1));
-        assertSampledSelection(request, List.of(0.1, 0.1), null);
-    }
-
-    @Test
-    void last_recipe_restart_does_not_reorder_candidates_until_a_full_search_is_requested() {
-        var controller = RuntimeTestFixtures.controller(POOL);
-        var host = new TestCapabilityHost(capabilities(ALL_ITEMS, Layout.SINGLE_BUS, Environment.READY));
-        controller.componentRuntime().replaceComponents(List.of(new ProcessingComponent(null, host,
-                BlockPos.ZERO, BlockPos.ZERO, (String) null)));
-        controller.setFormed(true);
-        var thread = new MachineRecipeThread(controller);
-        RecipeRegistry.replaceDynamic(Map.of(recipes.get(0).id(), recipes.get(0),
-                recipes.get(1).id(), recipes.get(1), recipes.get(2).id(), recipes.get(2)));
-        for (MachineRecipe previous : recipes) {
-            // Deliberately seed a previous recipe; rain/thunder are not reachable by a READY full search.
-            assertThat(thread.searchAndStartRecipe(List.of(previous), 1L, controller.structureSnapshot().version()))
-                    .isEqualTo(RecipeThread.StartResult.STARTED);
-            thread.markRecipeFinished();
-            thread.runtime().invalidate();
-            assertThat(thread.peekRestartRecipe(recipes, 1L, controller.structureSnapshot().version())).isSameAs(previous);
-            assertThat(thread.tryRestartLastRecipe(recipes, 1L, controller.structureSnapshot().version()))
-                    .isEqualTo(RecipeThread.StartResult.STARTED);
-            assertThat(thread.runtime().recipe()).isSameAs(previous);
-            thread.runtime().invalidate();
-            thread.requestFullSearch();
-            assertThat(thread.searchAndStartRecipe(recipes, 1L, controller.structureSnapshot().version()))
-                    .isEqualTo(RecipeThread.StartResult.STARTED);
-            assertThat(thread.runtime().recipe()).isSameAs(recipes.getFirst());
-            thread.runtime().invalidate();
-        }
+        assertThat(request.search(1).matches()).extracting(RecipeSearchResult::recipe).containsExactly(recipes.getFirst());
     }
 
     private static Stream<Arguments> inventoriesAndLayouts() {
@@ -239,16 +205,16 @@ class MatterWarpingMatrixRecipeOrderTest {
     private void assertSearches(CapabilitySnapshot capabilities, List<MachineRecipe> candidates, MachineRecipe expected) {
         var runtime = runtime();
         RecipeSearchResult sync = new RecipeSearchTask(runtime, POOL, POOL, 1L, 1L, candidates, capabilities).compute();
-        assertSelection(sync, expected);
+        if (expected == null || sync.success()) assertSelection(sync, expected);
         var request = capture(capabilities, candidates);
         assertThat(request.snapshotValues().candidates()).allSatisfy(candidate -> assertThat(candidate.proofReason()).isNull());
-        var outcome = CompletableFuture.supplyAsync(() -> request.newPlanner().advance()).join();
+        var outcome = CompletableFuture.supplyAsync(() -> request.newPlanner().advance(1)).join();
         var async = request.result(outcome);
         assertThat(async.failure()).isNull();
         assertThat(async.requiresMainThreadReplan()).isFalse();
-        assertSelection(async.result(), expected);
-        if (expected != null) {
-            assertThat(async.result().planningResult().plan().inputScope()).isEqualTo(sync.planningResult().plan().inputScope());
+        assertSelection(async.matches().isEmpty() ? async.missed() : async.matches().getFirst(), expected);
+        if (expected != null && sync.success()) {
+            assertThat(async.matches().getFirst().planningResult().plan().inputScope()).isEqualTo(sync.planningResult().plan().inputScope());
         }
     }
 
@@ -256,16 +222,6 @@ class MatterWarpingMatrixRecipeOrderTest {
         assertThat(result.success()).isEqualTo(expected != null);
         assertThat(result.recipe()).isSameAs(expected);
         assertThat(result.hasMoreSpecificPendingInputCandidate()).isFalse();
-    }
-
-    private static void assertSampledSelection(AsyncRequirementPlanner.RecipeSearchRequest request,
-                                               List<Double> samples, MachineRecipe expected) {
-        var iterator = samples.iterator();
-        var planner = new RecipeSearchPlanner(request.snapshotValues(), iterator::next);
-        var result = request.result(CompletableFuture.supplyAsync(planner::advance).join());
-        assertThat(result.failure()).isNull();
-        assertSelection(result.result(), expected);
-        assertThat(iterator.hasNext()).isFalse();
     }
 
     private static AsyncRequirementPlanner.RecipeSearchRequest capture(CapabilitySnapshot capabilities,

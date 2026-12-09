@@ -68,7 +68,8 @@ public class MultiFactoryControllerGameTest {
         BlockPos secondPos = controllerPos.offset(2, 0, 0);
         placeFactory(helper, firstPos);
         placeFactory(helper, secondPos);
-        controller.serverTick();
+        controller.requestImmediateStructureCheck();
+        StructureGameTestFixture.dispatch(controller);
 
         helper.assertTrue(controller.structureSnapshot().formed(), "two factory controllers should form");
         helper.assertTrue(factoryComponentCount(controller) == 2, "both factory capacities should be aggregated");
@@ -76,13 +77,18 @@ public class MultiFactoryControllerGameTest {
 
         helper.setBlock(secondPos, Blocks.AIR.defaultBlockState());
         controller.onStructureBlockChanged(helper.absolutePos(secondPos));
-        for (int tick = 0; tick < 25; tick++) controller.serverTick();
+        helper.startSequence().thenWaitUntil(() -> helper.assertFalse(controller.structureSnapshot().formed(),
+                "Controller observes the released structure")).thenExecute(() -> {
         helper.assertTrue(!controller.structureSnapshot().formed(), "breaking a factory controller should release the structure");
         helper.assertTrue(factoryComponentCount(controller) == 0, "released structure should have no stale capacities");
 
         placeFactory(helper, secondPos);
         controller.onStructureBlockChanged(helper.absolutePos(secondPos));
-        for (int tick = 0; tick < 25; tick++) controller.serverTick();
+        }).thenWaitUntil(() -> helper.assertTrue(controller.structureSnapshot().formed(), "Controller reforms after replacement"))
+                .thenExecute(() -> verifyReformedMenus(helper, controller));
+    }
+
+    private static void verifyReformedMenus(GameTestHelper helper, MachineControllerBlockEntity controller) {
         helper.assertTrue(controller.structureSnapshot().formed(), "replacing the factory controller should reform");
         helper.assertTrue(factoryComponentCount(controller) == 2, "reformed structure should reacquire both capacities");
 

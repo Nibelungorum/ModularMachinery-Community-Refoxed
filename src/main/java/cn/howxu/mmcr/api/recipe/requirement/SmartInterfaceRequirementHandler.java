@@ -19,6 +19,16 @@ import java.util.List;
  */
 public final class SmartInterfaceRequirementHandler implements RequirementHandler<SmartInterfaceRequirement> {
     @Override
+    public boolean hasFinishReceiver(SmartInterfaceRequirement rule, List<MachineCapability> ports, PlanningContext context) {
+        for (var port : ports) {
+            var facet = port.facet(ValueFacet.class).orElse(null);
+            if (facet != null && facet.storage() instanceof FloatValueStorage storage
+                    && storage.value(rule.interfaceType()).isPresent()) return true;
+        }
+        return false;
+    }
+
+    @Override
     public RequirementPlan plan(SmartInterfaceRequirement requirement, List<MachineCapability> capabilities,
                                 PlanningContext context) {
         IOType direction = IOType.valueOf(requirement.io().name());

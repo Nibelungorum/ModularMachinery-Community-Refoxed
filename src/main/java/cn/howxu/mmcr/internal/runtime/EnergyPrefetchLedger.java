@@ -111,7 +111,7 @@ final class EnergyPrefetchLedger {
         }
         long perTick = prefetchedEnergyPerTick(requirements, restored.getParallelism());
         long total = SaturatingLong.multiply(perTick, restored.getTotalTick());
-        int committedTicks = restored.getTick() + (restored.isFinishPending() ? 1 : 0);
+        int committedTicks = restored.getTick();
         long remaining = Math.max(0L, total - SaturatingLong.multiply(perTick, committedTicks));
         long allocationTotal = 0L;
         List<ActivePrefetch> restoredPrefetches = new ArrayList<>(allocations.size());

@@ -3,14 +3,11 @@ package cn.howxu.mmcr.api.recipe;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
-import net.minecraft.core.HolderSet;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeItemInput;
+import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.crafting.Ingredient;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -107,29 +104,17 @@ public final class RecipeCandidateIndex {
 
     private static Set<Item> exactInputItems(MachineRecipe recipe) {
         Set<Item> requiredItems = new LinkedHashSet<>();
-        boolean hasItemInput = false;
         for (MachineRequirement requirement : recipe.requirements()) {
-            if (requirement instanceof LevelRequirement || requirement instanceof StageRequirement) continue;
+            if (requirement instanceof StructureCondition) continue;
             if (!requirement.tags().isEmpty()) return null;
             if (requirement.io() != RecipeModifier.IOType.INPUT) {
                 continue;
             }
-            if (!(requirement instanceof ItemRequirement item)
-                    || !item.components().isEmpty()
-                    || item.item() == null) return null;
-            hasItemInput = true;
-            Ingredient ingredient = item.item();
-            if (ingredient.isCustom()) return null;
-            HolderSet<Item> matchingItems;
-            try {
-                matchingItems = ingredient.getValues();
-            } catch (IllegalStateException | UnsupportedOperationException ignored) {
-                return null;
-            }
-            if (!matchingItems.isBound() || matchingItems.unwrapKey().isPresent() || matchingItems.size() != 1) return null;
-            requiredItems.add(matchingItems.get(0).value());
+            var item = requirement instanceof RecipeItemInput input ? input.exactIndexItem() : null;
+            if (item == null) return null;
+            requiredItems.add(item);
         }
-        return hasItemInput ? requiredItems : null;
+        return requiredItems.isEmpty() ? null : requiredItems;
     }
 
     private static <T> Set<T> orderedSet(Set<T> values) {

@@ -17,6 +17,7 @@ import cn.howxu.mmcr.api.capability.storage.LongValueStorage;
 import cn.howxu.mmcr.api.capability.storage.FloatValueStorage;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
+import cn.howxu.mmcr.internal.api.facade.recipe.PlanningAdapters;
 import cn.howxu.mmcr.internal.api.facade.recipe.RecipeAdapters;
 import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
 import cn.howxu.mmcr.internal.capability.EnergyHatchCapability;
@@ -29,7 +30,9 @@ import cn.howxu.mmcr.publicapi.recipe.IoDirection;
 import cn.howxu.mmcr.publicapi.recipe.extension.CapabilityAccess;
 import cn.howxu.mmcr.publicapi.recipe.extension.OperationBatch;
 import cn.howxu.mmcr.publicapi.recipe.extension.OperationResult;
+import cn.howxu.mmcr.publicapi.recipe.extension.PlanningView;
 import cn.howxu.mmcr.publicapi.recipe.extension.RecipeOperation;
+import cn.howxu.mmcr.publicapi.recipe.extension.RequirementPlanSpec;
 import cn.howxu.mmcr.publicapi.recipe.extension.ResourceAction;
 import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementExecution;
 import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementExtension;
@@ -203,6 +206,28 @@ class PublicExtensionProductionTest {
         assertThat(storage.amount(0)).isEqualTo(8);
         assertThat(result.plan().commit()).isTrue();
         assertThat(storage.amount(0)).isEqualTo(2);
+    }
+
+    @Test
+    void finish_receiver_defaults_remain_compatible_and_delegates_check_routing_not_free_space() throws Exception {
+        assertThat(PlanningView.class.getMethod("hasFinishReceiver", RequirementSpec.class).isDefault()).isTrue();
+        assertThat(RequirementExecution.class.getMethod("hasFinishReceiver", Object.class, PlanningView.class).isDefault()).isTrue();
+        var context = new PlanningContext(1, 0);
+        var view = PlanningAdapters.wrap(List.of(itemCapability(items(64), IOType.OUTPUT, "sink")), context);
+        var payload = new Payload(1, IoDirection.OUTPUT, List.of("sink"));
+        var legacy = register("legacy_receiver", Set.of(ITEM), (value, planning) -> planning.prepared(1, List.of()));
+        assertThat(view.hasFinishReceiver(Requirements.extension(legacy, payload))).isTrue();
+        assertThat(PlanningAdapters.wrap(List.of(), context).hasFinishReceiver(Requirements.extension(legacy, payload))).isFalse();
+        var delegated = register("delegated_receiver", Set.of(ITEM), new RequirementExecution<>() {
+            public RequirementPlanSpec plan(Payload value, PlanningView planning) {
+                return planning.plan(itemRequirement(value.io(), value.amount(), value.tags()));
+            }
+            public boolean hasFinishReceiver(Payload value, PlanningView planning) {
+                return planning.hasFinishReceiver(itemRequirement(value.io(), value.amount(), List.of("other")));
+            }
+        });
+        assertThat(view.hasFinishReceiver(itemRequirement(payload.io(), payload.amount(), payload.tags()))).isTrue();
+        assertThat(view.hasFinishReceiver(Requirements.extension(delegated, payload))).isFalse();
     }
 
     @Test

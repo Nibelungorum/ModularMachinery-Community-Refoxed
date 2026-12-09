@@ -1,7 +1,5 @@
 package cn.howxu.mmcr;
 
-import cn.howxu.mmcr.config.ServerConfig;
-import cn.howxu.mmcr.internal.runtime.MachineWorkMode;
 import cn.howxu.mmcr.api.machine.DynamicMachine;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.MachineRegistry;
@@ -70,8 +68,6 @@ public class UpgradeBusGameTest {
     }
 
     public void optionalBusesPreserveActiveRecipe(GameTestHelper helper) {
-        ServerConfig.MACHINE_WORK_MODE.clearCache();
-        ServerConfig.MACHINE_WORK_MODE.set(MachineWorkMode.SYNC);
         Identifier machineId = MMCR.id("upgrade_bus_test");
         Identifier modifierId = MMCR.id("upgrade_bus_test_modifier");
         BlockPos controllerPos = new BlockPos(2, 1, 2);
@@ -146,7 +142,6 @@ public class UpgradeBusGameTest {
                                 "Upgrade Bus items rebuild the aggregated duration modifier");
 
                         ItemInputBusBlockEntity input = helper.getBlockEntity(inputPos, ItemInputBusBlockEntity.class);
-                        ItemOutputBusBlockEntity output = helper.getBlockEntity(outputPos, ItemOutputBusBlockEntity.class);
                         try (Transaction transaction = Transaction.openRoot()) {
                             input.itemStorage().insert(0, ItemResource.of(Items.IRON_INGOT), 3L, transaction);
                             transaction.commit();
@@ -160,9 +155,11 @@ public class UpgradeBusGameTest {
                                 List.of(new MachineOutput.ItemOutput(goldNugget, 1F)), List.of(), 0, 1, false, false,
                                 false, Set.of()));
 
-                        controller.serverTick();
-                        helper.assertTrue(controller.runtimeSnapshot().crafting().recipeId() != null,
-                                "Recipe starts with the formed Upgrade Bus machine");
+                    }).thenWaitUntil(() -> helper.assertTrue(controller.runtimeSnapshot().crafting().recipeId() != null,
+                                "Recipe starts with the formed Upgrade Bus machine")).thenExecute(() -> {
+                        var input = helper.getBlockEntity(inputPos, ItemInputBusBlockEntity.class);
+                        var output = helper.getBlockEntity(outputPos, ItemOutputBusBlockEntity.class);
+                        var recipeId = MMCR.id("upgrade_bus_invalidation_recipe");
                         helper.assertTrue(observedUpgradeItems.get() != null && observedUpgradeItems.get().size() == 2
                                         && observedUpgradeItems.get().stream().allMatch(stack -> stack.is(Items.NETHER_STAR)),
                                 "Recipe start callback receives both Upgrade Bus items");

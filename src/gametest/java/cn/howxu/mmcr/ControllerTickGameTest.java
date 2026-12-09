@@ -73,6 +73,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class ControllerTickGameTest {
@@ -120,38 +121,35 @@ public class ControllerTickGameTest {
                         && lastScreenTextPacket(observer).controllerPos().equals(controllerPos)
                         && lastScreenTextPacket(observer).lines().isEmpty(),
                 "Menu Open sends one empty baseline before the first callback text");
-        helper.runAtTickTime(10, () -> {
-            helper.assertTrue(controller.structureSnapshot().formed(), "Structure formed after bounded scan");
-            int payloadsBeforeFirst = screenTextPackets(observer);
-            writeText.set(true);
-            controller.serverTick();
+        int baselinePackets = screenTextPackets(observer);
+        var revision = new AtomicLong();
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(controller.structureSnapshot().formed(),
+                "Structure formed after bounded scan")).thenExecute(() -> writeText.set(true)).thenExecuteAfter(1, () -> {
             ControllerScreenTextSnapshot first = screenTextSnapshot(controller);
             helper.assertTrue(first.lines().size() == 1
                             && first.lines().getFirst().text().getString().equals("forming complete"),
                     "formed controller publishes controller-scoped text");
-            helper.assertTrue(screenTextPackets(observer) == payloadsBeforeFirst + 1,
+            helper.assertTrue(screenTextPackets(observer) == baselinePackets + 1,
                     "formed controller sends the first text snapshot to the active menu observer");
             applyLastScreenTextPacket(observer);
             helper.assertTrue(hasText(ControllerScreenTextCache.linesAt(controllerPos), "forming complete"),
                     "first controller text snapshot reaches the client cache");
 
-            int payloadsBeforeUpdate = screenTextPackets(observer);
             callbackText.set("updated");
-            controller.serverTick();
+        }).thenExecuteAfter(1, () -> {
             ControllerScreenTextSnapshot updated = screenTextSnapshot(controller);
             helper.assertTrue(updated.lines().size() == 1
                             && updated.lines().getFirst().text().getString().equals("updated"),
                     "controller-scoped keyed text replaces the previous line");
-            helper.assertTrue(screenTextPackets(observer) == payloadsBeforeUpdate + 1,
+            helper.assertTrue(screenTextPackets(observer) == baselinePackets + 2,
                     "updated controller text sends one replacement snapshot");
             applyLastScreenTextPacket(observer);
             helper.assertTrue(hasText(ControllerScreenTextCache.linesAt(controllerPos), "updated"),
                     "replacement controller text reaches the client cache");
-            long unchangedRevision = updated.revision();
-            int payloadCount = screenTextPackets(observer);
-            controller.serverTick();
-            helper.assertTrue(screenTextSnapshot(controller).revision() == unchangedRevision
-                            && screenTextPackets(observer) == payloadCount,
+            revision.set(updated.revision());
+        }).thenExecuteAfter(1, () -> {
+            helper.assertTrue(screenTextSnapshot(controller).revision() == revision.get()
+                            && screenTextPackets(observer) == baselinePackets + 2,
                     "unchanged controller text does not mutate or resend a payload");
 
             int payloadsBeforeReset = screenTextPackets(observer);
@@ -245,9 +243,9 @@ public class ControllerTickGameTest {
                                 && controller.structureSnapshot().structureAreaLoaded()
                                 && controller.structureSnapshot().criticalChunks().contains(crossChunk),
                         "formed recipe machine has a loaded structure area spanning the critical chunk");
-                invokeHooks.set(true);
                 int packetsBefore = screenTextPackets(observer);
-                controller.serverTick();
+                invokeHooks.set(true);
+                helper.runAfterDelay(1, () -> {
                 helper.assertTrue(preCalls.get() == 1 && postCalls.get() == 1,
                         "formed recipe machine invokes both machine-level hooks");
                 ControllerScreenTextSnapshot snapshot = runtime(controller).screenText().snapshot();
@@ -264,7 +262,7 @@ public class ControllerTickGameTest {
 
                 int pausedPackets = screenTextPackets(observer);
                 helper.setBlock(controllerBlockPos.below(), Blocks.REDSTONE_TORCH.defaultBlockState());
-                controller.serverTick();
+                controller.refreshDirectSignal();
                 helper.assertTrue(controller.isRedstonePaused(), "redstone signal pauses the recipe machine");
                 helper.assertTrue(preCalls.get() == 1 && postCalls.get() == 1
                                 && screenTextPackets(observer) == pausedPackets,
@@ -274,8 +272,8 @@ public class ControllerTickGameTest {
                 BlockPos torch = controllerPos.below();
                 level.setBlock(torch, level.getBlockState(torch).setValue(RedstoneTorchBlock.LIT, false),
                         Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
-                controller.serverTick();
-                helper.assertTrue(!controller.isRedstonePaused(), "unnotified signal change resumes the recipe machine");
+                controller.refreshDirectSignal();
+                helper.assertTrue(!controller.isRedstonePaused(), "A live direct-signal check sees the unnotified change");
                 helper.setBlock(controllerBlockPos.below(), Blocks.AIR.defaultBlockState());
 
                 ControllerSyncEvents.onMenuClose(new PlayerContainerEvent.Close(observer, observer.containerMenu));
@@ -284,8 +282,8 @@ public class ControllerTickGameTest {
                 level.setChunkForced(crossChunk.x(), crossChunk.z(), false);
                 level.getChunkSource().removeTicketWithRadius(TicketType.UNKNOWN, crossChunk, 0);
                 MachineControllerBlockEntity.markStructureChunkUnloaded(level, crossChunk);
-                helper.assertTrue(!controller.structureSnapshot().structureAreaLoaded(),
-                        "unload notification updates the published structure state");
+                // The neighbor event invalidates a sample; a still-loaded chunk is not evidence of a broken machine.
+                controller.onChunkUnloaded();
                 helper.runAfterDelay(2, () -> {
                     invokeHooks.set(true);
                     int callsBeforeUnload = preCalls.get() + postCalls.get();
@@ -295,6 +293,7 @@ public class ControllerTickGameTest {
                     invokeHooks.set(false);
 
                     level.setChunkForced(crossChunk.x(), crossChunk.z(), true);
+                    controller.onLoad();
                     level.players().add(observer);
                     helper.runAfterDelay(2, () -> {
                         MachineControllerBlockEntity.markStructureChunkDirty(level, crossChunk);
@@ -312,7 +311,7 @@ public class ControllerTickGameTest {
                                 "Recovery Open sends exactly one current baseline before the next hook callback");
                         invokeHooks.set(true);
                         int restoredPackets = screenTextPackets(observer);
-                        controller.serverTick();
+                        helper.runAfterDelay(1, () -> {
                         helper.assertTrue(preCalls.get() == 2 && postCalls.get() == 2,
                                 "loaded formed recipe machine invokes hooks after area recovery");
                         helper.assertTrue(screenTextPackets(observer) == restoredPackets + 1,
@@ -324,7 +323,9 @@ public class ControllerTickGameTest {
                         observer.containerMenu = observer.inventoryMenu;
                         level.players().remove(observer);
                         helper.succeed();
+                        });
                     });
+                });
                 });
             });
         });

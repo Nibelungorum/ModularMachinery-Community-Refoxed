@@ -20,7 +20,6 @@ final class RecipeSearchTestSupport {
     static final Identifier ITEM = BuiltinCapabilityDefinitions.ITEM_TYPE.id();
     static final AsyncResourceValue IRON = new AsyncResourceValue(Identifier.parse("minecraft:iron_ingot"), "{}");
     static final Scope LEGACY = new Scope(InputScope.legacy(), Set.of());
-    static final Overlap NO_OVERLAP = new Overlap(List.of(), false);
 
     private RecipeSearchTestSupport() {}
 
@@ -45,18 +44,18 @@ final class RecipeSearchTestSupport {
 
     static Rule input(int index, long amount, float consume, List<Port> ports) {
         return new Rule(index, ITEM, Kind.RESOURCE, IOType.INPUT, amount, 0D, 1F, consume,
-                false, true, Set.of(IRON), null, ports, BuiltinFailureReasons.MISSING_INPUT, true);
+                false, true, Set.of(IRON), null, ports, BuiltinFailureReasons.MISSING_INPUT, BuiltinFailureReasons.MISSING_INPUT, true);
     }
 
     static Rule output(int index, long amount, boolean partial, float chance, List<Port> ports) {
         return new Rule(index, ITEM, Kind.RESOURCE, IOType.OUTPUT, amount, 0D, chance, 1F,
-                partial, true, Set.of(), IRON, ports, BuiltinFailureReasons.MISSING_OUTPUT, false);
+                partial, true, Set.of(), IRON, ports, BuiltinFailureReasons.MISSING_OUTPUT, BuiltinFailureReasons.MISSING_OUTPUT, false);
     }
 
     static Candidate candidate(String id, long maximum, List<Rule> rules, List<Scope> scopes) {
         return new Candidate(Identifier.parse("test:" + id), 0, (int) rules.stream()
                 .filter(rule -> rule.direction() == IOType.INPUT).count(), maximum, null, rules, scopes,
-                NO_OVERLAP, null, -1);
+                null, -1);
     }
 
     static AsyncCapabilitySnapshot pool(long available) {

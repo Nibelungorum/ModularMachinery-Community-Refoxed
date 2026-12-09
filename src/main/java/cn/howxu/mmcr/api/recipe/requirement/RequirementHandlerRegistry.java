@@ -193,4 +193,9 @@ public final class RequirementHandlerRegistry {
             RequirementType<R> type, MachineRequirement requirement) {
         return type.handler().resourceWakeups((R) requirement);
     }
+
+    public static boolean supportsInputDebit(MachineRequirement requirement) {
+        return requirement.io().isInput() && Boolean.TRUE.equals(dispatch(requirement, (handler, value) -> handler.supportsInputDebit(value)));
+    }
+
 }

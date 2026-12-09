@@ -1,9 +1,8 @@
 package cn.howxu.mmcr.internal.recipe;
 
+import cn.howxu.mmcr.api.capability.plan.OutputPolicy;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.internal.capability.FixedPlanningRoute;
 import cn.howxu.mmcr.api.capability.facet.InputRoutingFacet;
 import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport.Sampling;
@@ -32,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.IntPredicate;
+import java.util.function.Function;
 import java.util.stream.IntStream;
 import org.jetbrains.annotations.Nullable;
 
@@ -43,8 +43,7 @@ import org.jetbrains.annotations.Nullable;
 public final class RequirementPlanner {
     private final PlanningTopology bound;
     private List<MachineCapability> installedPorts;
-    private boolean fixedRoutes;
-    private List<MachineCapability> energyOutputs;
+    private PlanningTopology installedTopology;
 
     public RequirementPlanner() { bound = null; }
 
@@ -81,7 +80,7 @@ public final class RequirementPlanner {
 
     private PlanningResult planInReadScope(List<MachineRequirement> requirements, List<MachineCapability> capabilities,
                                            PlanningContext context, List<Integer> indexes, boolean fixed) {
-        PlanningTopology topology = bound != null && bound.capabilities == capabilities
+        PlanningTopology topology = installedPorts == capabilities ? installedTopology : bound != null && bound.capabilities == capabilities
                 ? bound : new PlanningTopology(capabilities, requirements.size() > 1);
         InputRoutingIndex routing = topology.routing(context.inputRouting());
         if (context.inputScope() != null || routing == null) {
@@ -93,7 +92,7 @@ public final class RequirementPlanner {
         }
         boolean materialInputs = requirements.stream().anyMatch(MachineRequirement::usesInputScope);
         List<InputScope> scopes = context.inputRouting().scopes(materialInputs);
-        Sampling sampling = scopes.size() > 1 ? new Sampling() : null;
+        Sampling sampling = context.sampling() != null ? context.sampling() : scopes.size() > 1 ? new Sampling() : null;
         PlanningResult bestFailure = null;
         int completed = -1;
         for (InputScope scope : scopes) {
@@ -199,8 +198,7 @@ public final class RequirementPlanner {
                                             PlanningContext context, List<Integer> requirementIndexes) {
         var ports = snapshot.capabilities();
         if (installedPorts != ports) {
-            energyOutputs = null;
-            fixedRoutes = ports.stream().allMatch(port -> port instanceof FixedPlanningRoute);
+            installedTopology = new PlanningTopology(ports, true);
             installedPorts = ports;
         }
         return planFixed(requirements, ports, context, requirementIndexes);
@@ -217,6 +215,13 @@ public final class RequirementPlanner {
     private PlanningResult planFixedSingle(List<MachineRequirement> requirements,
                                            PlanningTopology topology, PlanningContext context,
                                            List<Integer> requirementIndexes, IntPredicate allowed) {
+        return planBoundInputs(requirements, topology, context, requirementIndexes,
+                requirement -> topology.matching(requirement, allowed));
+    }
+
+    PlanningResult planBoundInputs(List<MachineRequirement> requirements, PlanningTopology topology,
+                                   PlanningContext context, List<Integer> requirementIndexes,
+                                   Function<MachineRequirement, List<MachineCapability>> matchedPorts) {
         if (requirements == null || topology == null || context == null) {
             throw new IllegalArgumentException("requirements, capabilities and context must not be null");
         }
@@ -230,21 +235,22 @@ public final class RequirementPlanner {
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
             int originalIndex = requirementIndexes.get(index);
-            boolean cacheable = installedPorts == topology.capabilities && fixedRoutes && requirement instanceof EnergyRequirement
-                    && requirement.io() == RecipeModifier.IOType.OUTPUT && requirement.tags().isEmpty();
-            List<MachineCapability> matching;
-            if (cacheable && energyOutputs != null) {
-                matching = energyOutputs;
-            } else {
-                matching = topology.matching(requirement, allowed);
-                if (cacheable && installedPorts == topology.capabilities) energyOutputs = matching;
-            }
+            List<MachineCapability> matching = matchedPorts.apply(requirement);
             PlanningContext requirementContext = context.forRequirement(originalIndex, feasibilityReservations);
             // Include every preceding callback's budget, but exclude this requirement's own reservation.
             // Its factory may reserve again, or may only create operations; neither changes feasibility.
             materializationBases.add(feasibilityReservations.copy());
-            RequirementPlan resolved;
             var registered = handler(requirement.type());
+            RequirementPlan resolved;
+            if (context.sampling() instanceof FrozenFinishBatch && requirement.io() == RecipeModifier.IOType.OUTPUT
+                    && requirementContext.outputPolicy() == OutputPolicy.ALLOW_PARTIAL) {
+                if (!registered.hasFinishReceiver(requirement, matching, requirementContext)) {
+                    plans.add(new RequirementPlan(originalIndex, selected, List.of(), null));
+                    continue;
+                }
+                requirementContext = new PlanningContext(selected, originalIndex, false, feasibilityReservations,
+                        Map.of(), context.inputRouting(), context.inputScope(), context.sampling());
+            }
             var operations = registered.planFixed(requirement, matching, requirementContext);
             if (operations != null) {
                 resolved = RequirementPlan.withOutputSimulation(originalIndex, selected, operations.operations(),

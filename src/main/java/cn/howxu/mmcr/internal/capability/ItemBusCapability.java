@@ -49,7 +49,7 @@ import java.util.Set;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class ItemBusCapability implements FixedPlanningRoute, MachineCapability, ResourceFacet<ItemResource>, TransferFacet,
+public final class ItemBusCapability implements FixedPlanningRoute, FixedExecutionFacets, MachineCapability, ResourceFacet<ItemResource>, TransferFacet,
         OperationFacet, PresentationFacet, SyncFacet {
     private final IOPortBlockEntity port;
     private final IOType ioType;

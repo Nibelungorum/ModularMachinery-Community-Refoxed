@@ -25,6 +25,9 @@ public interface RequirementType<R extends MachineRequirement> {
         return Set.of(id());
     }
 
+    /** Checks declared values at load time, not when modifiers derive a runtime recipe. */
+    default void validateDeclarations(List<MachineRequirement> requirements) { }
+
     /** Checks cross-entry constraints once for this type when a recipe is assembled. */
     default void validateRecipe(List<MachineRequirement> requirements) { }
 

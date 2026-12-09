@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.FluidRequirementSpec;
 
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.RecipeSyncCodec;
@@ -24,6 +25,9 @@ import java.util.Optional;
  * @author howxu <dev@howxu.cn>
  */
 public record FluidRequirement(RecipeModifier.IOType io, @Nullable FluidIngredient fluid, int amount, FluidStack stack, float chance, List<String> tags, float consumeChance) implements StartMaterial {
+    @Override public FluidRequirementSpec publicView() { return RequirementAdapters.view(this); }
+    @Override public boolean validExecutionValue() { return io.isInput() ? fluid != null && amount >= 0 : !stack.isEmpty(); }
+
     @Override
     public FluidRequirement retainedInput() {
         return consumeChance == 0F ? this : new FluidRequirement(io, fluid, amount, stack, chance, tags, 0F);

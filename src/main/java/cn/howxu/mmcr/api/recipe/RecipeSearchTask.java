@@ -14,18 +14,14 @@ import cn.howxu.mmcr.api.capability.status.FailureReport;
 import cn.howxu.mmcr.api.capability.status.StatusSeverity;
 import cn.howxu.mmcr.api.machine.MachineRegistry;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
-import cn.howxu.mmcr.api.machine.level.MachineLevel;
-import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import cn.howxu.mmcr.internal.runtime.ControllerRuntimeSnapshot;
 import net.minecraft.resources.Identifier;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Searches published controller state with the current execution capabilities and returns a recipe handle.
@@ -119,13 +115,15 @@ public final class RecipeSearchTask {
 
     public RecipeSearchResult compute() {
         FailureReport failureReport = FailureReport.forRecipeSearch();
-        List<MachineRecipe> ordered = candidates;
-
-        for (int recipeIndex = 0; recipeIndex < ordered.size(); recipeIndex++) {
-            MachineRecipe recipe = ordered.get(recipeIndex);
+        for (MachineRecipe recipe : candidates) {
             if (!snapshot.moduleConnectionStatus().canRunRecipe(recipe.requiredHostIds())) {
                 ExecutionStatus moduleFailure = moduleFailure(recipe);
                 failureReport = failureReport.plus(moduleFailure, validity(moduleFailure));
+                continue;
+            }
+            ExecutionStatus preflight = planningValues == null ? preflightFailure(recipe) : null;
+            if (preflight != null) {
+                failureReport = failureReport.plus(preflight, 1.0F);
                 continue;
             }
             PlanningResult result = planStart(recipe);
@@ -134,14 +132,8 @@ public final class RecipeSearchTask {
                 if (failure != null) failureReport = failureReport.plus(failure, validity(result));
                 continue;
             }
-            ExecutionStatus levelFailure = planningValues == null ? levelFailure(recipe) : null;
-            if (levelFailure == null) {
-                boolean conflictProne = hasMoreSpecificPendingInputCandidate(recipe, recipeIndex, ordered,
-                        result.plan().inputScope());
-                return RecipeSearchResult.success(recipe, machineId, structureVersion,
-                        snapshot.capabilityVersion(), snapshot.modifierVersion(), result, conflictProne);
-            }
-            failureReport = failureReport.plus(levelFailure, 1.0F);
+            return RecipeSearchResult.success(recipe, machineId, structureVersion,
+                    snapshot.capabilityVersion(), snapshot.modifierVersion(), result, false);
         }
         return RecipeSearchResult.failure(machineId, structureVersion,
                 snapshot.capabilityVersion(), snapshot.modifierVersion(), failureReport,
@@ -193,21 +185,15 @@ public final class RecipeSearchTask {
         return new ExecutionStatus(failure.id(), failure.severity(), failure.source(), occurrence);
     }
 
-    private @Nullable ExecutionStatus levelFailure(MachineRecipe recipe) {
-        for (LevelRequirement requirement : recipe.levelRequirements()) {
-            MachineLevel required = MachineLevelRegistry.getLevel(requirement.levelId());
-            MachineLevel actual = snapshot.foundLevels().get(requirement.typeId());
-            if (required == null || actual == null || actual.priority() < required.priority()) {
-                Map<String, String> details = actual == null
-                        ? Map.of("level_type", requirement.typeId().toString(),
-                        "required_level", requirement.levelId().toString())
-                        : Map.of("level_type", requirement.typeId().toString(),
-                        "required_level", requirement.levelId().toString(),
-                        "actual_level", actual.id().toString());
-                FailureOccurrence occurrence = FailureOccurrence.at(BuiltinFailureReasons.LEVEL_INSUFFICIENT,
-                        MMCR.id("crafting_runtime"), FailurePhase.LEVEL_CHECK, recipe.id(), null, details);
-                return ExecutionStatus.blocked(MMCR.id("crafting_runtime"), MMCR.id("crafting_runtime"), occurrence);
-            }
+    private @Nullable ExecutionStatus preflightFailure(MachineRecipe recipe) {
+        for (var requirement : recipe.requirements()) {
+            if (!(requirement instanceof StructureCondition condition) || condition.preflightPhase() == null) continue;
+            var reason = condition.checkStructure(snapshot);
+            if (reason == null) continue;
+            var source = MMCR.id("crafting_runtime");
+            var occurrence = FailureOccurrence.at(reason, source, condition.preflightPhase(), recipe.id(), null,
+                    condition.failureDetails(snapshot));
+            return ExecutionStatus.blocked(source, source, occurrence);
         }
         return null;
     }
@@ -223,35 +209,6 @@ public final class RecipeSearchTask {
         return snapshot == null ? List.of()
                 : MachineModifier.recipeModifiers(snapshot.foundModifiers().values().stream()
                         .flatMap(List::stream).toList());
-    }
-
-    private boolean hasMoreSpecificPendingInputCandidate(MachineRecipe selectedRecipe, int selectedIndex,
-                                                          List<MachineRecipe> ordered, InputScope selectedScope) {
-        for (int index = 0; index < selectedIndex; index++) {
-            MachineRecipe earlier = ordered.get(index);
-            if (earlier.priority() != selectedRecipe.priority()
-                    || earlier.inputRequirementCount() <= selectedRecipe.inputRequirementCount()
-                    || !earlier.hasOverlappingInputs(selectedRecipe)) continue;
-            if (!snapshot.moduleConnectionStatus().canRunRecipe(earlier.requiredHostIds())) continue;
-            if (planningValues != null) {
-                PlanningValue value = planningValues.stream()
-                        .filter(candidate -> candidate.recipeId().equals(earlier.id())).findFirst().orElse(null);
-                if (value != null && !value.successful() && value.inputInsufficientWithFeasibleOutputs()) return true;
-                continue;
-            }
-            CraftingContext context = new CraftingContext(capabilities, modifiers, selectedScope);
-            if (selectedScope.kind() != InputScope.Kind.LEGACY) {
-                List<MachineRequirement> retained = earlier.runtimeRequirements(modifiers)
-                        .stream().filter(MachineRequirement::isCatalyst).toList();
-                if (!retained.isEmpty() && !context.planInputs(retained, 1L, Set.of(), Set.of()).successful()) continue;
-            }
-            PlanningResult inputs;
-            PlanningResult outputs;
-            inputs = context.planInputs(earlier, maxParallelism);
-            outputs = context.planOutputs(earlier, maxParallelism);
-            if (!inputs.successful() && outputs.successful()) return true;
-        }
-        return false;
     }
 
     private static float validity(@Nullable ExecutionStatus failure) {

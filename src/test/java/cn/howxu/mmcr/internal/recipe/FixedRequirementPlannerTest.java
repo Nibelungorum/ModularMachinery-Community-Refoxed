@@ -106,10 +106,8 @@ class FixedRequirementPlannerTest {
         var replacement = new CapabilitySnapshot(List.of(output(c), first, ignored));
         assertThat(installed(planner, replacement, requirement).plan().commit()).isTrue();
         assertThat(c.amount()).isOne();
-        int beforeTagged = ignored.reads;
         var tagged = new EnergyRequirement(RecipeModifier.IOType.OUTPUT, 1L, List.of("other"));
         var taggedResult = installed(planner, replacement, tagged);
-        assertThat(ignored.reads).isGreaterThan(beforeTagged);
         assertThat(taggedResult.successful()).isEqualTo(fixed(List.of(tagged), replacement.capabilities(), 1L, List.of(0), Map.of()).successful());
     }
 

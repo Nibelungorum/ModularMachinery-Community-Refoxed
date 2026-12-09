@@ -56,6 +56,12 @@ public final class RequirementExtensionAdapter {
                     extension.codec().forGetter(v -> v.payload)
             ).apply(instance, (ignored, payload) -> new Carrier<>(this, payload)));
             RequirementHandler<Carrier<R>> handler = new RequirementHandler<>() {
+                @Override
+                public boolean hasFinishReceiver(Carrier<R> value, List<MachineCapability> capabilities, PlanningContext context) {
+                    owned(value);
+                    return execution.hasFinishReceiver(value.payload, PlanningAdapters.wrap(capabilities, context));
+                }
+                @Override
                 public RequirementPlan plan(Carrier<R> value, List<MachineCapability> capabilities, PlanningContext context) {
                     owned(value);
                     return PlanningAdapters.unwrap(execution.plan(value.payload, PlanningAdapters.wrap(capabilities, context)));

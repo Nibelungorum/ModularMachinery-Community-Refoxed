@@ -20,7 +20,7 @@ class ConfigLayoutTest {
     }
 
     @Test
-    void machine_work_mode_requires_a_world_restart() {
-        assertThat(ServerConfig.MACHINE_WORK_MODE.getSpec().restartType()).isEqualTo(RestartType.WORLD);
+    void legacy_work_mode_does_not_require_a_world_restart() {
+        assertThat(ServerConfig.MACHINE_WORK_MODE.getSpec().restartType()).isEqualTo(RestartType.NONE);
     }
 }

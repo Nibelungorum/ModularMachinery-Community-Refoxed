@@ -13,7 +13,7 @@ import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.RecipeIoDeclaration;
 import cn.howxu.mmcr.api.recipe.RecipeIoValidation;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeEnergyRate;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import java.util.function.Predicate;
 import org.jetbrains.annotations.Nullable;
@@ -160,9 +160,9 @@ public final class MachineIoPlan {
         Integer failureIndex = result.failureRequirementIndex();
         boolean inputsSatisfied = result.failure() == null || !matchesFailure(failureIndex,
                 requirement -> requirement.io() == RecipeModifier.IOType.INPUT
-                        && !(requirement instanceof EnergyRequirement));
+                        && !(requirement instanceof RecipeEnergyRate));
         boolean energySatisfied = result.failure() == null || !matchesFailure(failureIndex,
-                requirement -> requirement instanceof EnergyRequirement
+                requirement -> requirement instanceof RecipeEnergyRate
                         && requirement.io() == RecipeModifier.IOType.INPUT);
         return new Simulation(inputsSatisfied, energySatisfied, result.outputSimulations(), result.failure());
     }

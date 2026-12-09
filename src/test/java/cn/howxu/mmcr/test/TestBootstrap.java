@@ -16,7 +16,6 @@ import cn.howxu.mmcr.api.registration.MachineRecipeRegistration;
 import cn.howxu.mmcr.api.machine.definition.BlockPredicate;
 import cn.howxu.mmcr.api.recipe.MachineRecipeBuilder;
 import cn.howxu.mmcr.api.recipe.ParallelTier;
-import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.compat.mekanism.MekanismBridgeBootstrap;
 import cn.howxu.mmcr.internal.block.FactorySchedulerBlock;
 import cn.howxu.mmcr.internal.block.IOPortBlock;
@@ -247,6 +246,7 @@ public final class TestBootstrap {
         try {
             MachineControllerRuntime controllerRuntime = controllerRuntimeField(controller);
             FactoryRuntime factoryRuntime = controllerRuntime.factoryRuntime();
+            factoryRuntime.ensureBaseLane(controller);
             @SuppressWarnings("unchecked")
             List<FactoryRecipeThread> lanes =
                     (List<FactoryRecipeThread>) FACTORY_LANES_FIELD.get(factoryRuntime);
@@ -827,4 +827,17 @@ public final class TestBootstrap {
         blocks.freeze();
     }
 
+
+    public static AutoCloseable openFailureReasons(Runnable registerCompat) {
+        var previous = FailureReasonRegistry.snapshot();
+        boolean frozen = FailureReasonRegistry.isFrozen();
+        FailureReasonRegistry.clearForTesting();
+        BuiltinFailureReasons.register();
+        registerCompat.run();
+        return () -> {
+            FailureReasonRegistry.clearForTesting();
+            previous.values().forEach(FailureReasonRegistry::register);
+            if (frozen) FailureReasonRegistry.freeze();
+        };
+    }
 }

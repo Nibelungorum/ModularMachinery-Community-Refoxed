@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.api.recipe.requirement;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.EnergyRequirementSpec;
 
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.RecipeSyncCodec;
@@ -17,7 +18,9 @@ import java.util.OptionalLong;
 /**
  * @author howxu <dev@howxu.cn>
  */
-public record EnergyRequirement(RecipeModifier.IOType io, long fePerTick, List<String> tags) implements MachineRequirement {
+public record EnergyRequirement(RecipeModifier.IOType io, long fePerTick, List<String> tags) implements RecipeEnergyRate {
+    @Override public boolean validExecutionValue() { return fePerTick >= 0L; }
+    @Override public EnergyRequirementSpec publicView() { return RequirementAdapters.view(this); }
     @Override
     public FailureReason shortageReason() {
         return io.isInput() ? BuiltinFailureReasons.MISSING_ENERGY : BuiltinFailureReasons.MISSING_OUTPUT;

@@ -1,21 +1,14 @@
 package cn.howxu.mmcr.compat.jei;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
-
-import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.machine.SmartInterfaceModifier;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.RecipeEnergyRate;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
-import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedHeatRequirement;
 import cn.howxu.mmcr.api.compat.mekanism.HeatRequirement;
 import cn.howxu.mmcr.compat.mekanism.loaded.MekanismTemperatureDisplay;
@@ -25,10 +18,8 @@ import com.mojang.serialization.DynamicOps;
 
 import com.google.gson.JsonElement;
 import com.mojang.serialization.JsonOps;
-import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.resources.RegistryOps;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -84,51 +75,19 @@ public record MachineRecipeDisplay(
         DynamicOps<JsonElement> componentOps = registryAccess == null
                 ? JsonOps.INSTANCE
                 : RegistryOps.create(JsonOps.INSTANCE, registryAccess);
-        List<ItemInputDisplay> itemInputs = new ArrayList<>();
-        List<FluidInputDisplay> fluidInputs = new ArrayList<>();
-        List<ChemicalInputDisplay> chemicalInputs = new ArrayList<>();
+        var parts = new Parts(componentOps);
         List<EnergyIngredient> energyInputs = new ArrayList<>();
         List<EnergyIngredient> energyOutputs = new ArrayList<>();
         List<SmartInterfaceDisplay> smartInterfaceInputs = new ArrayList<>();
         List<SmartInterfaceDisplay> smartInterfaceOutputs = new ArrayList<>();
-        List<SmartInterfaceModifierDisplay> smartInterfaceModifiers = List.of();
-        List<MachineRequirement> requirements = recipe.runtimeRequirements();
-        for (var requirement : requirements) {
-            if (requirement instanceof ItemRequirement item && item.io() == RecipeModifier.IOType.INPUT) {
-                DataComponentPredicateSet components = item.components();
-                List<ItemStack> baseStacks = safeItems(item.item())
-                        .map(holder -> new ItemStack(holder.value(), item.count()))
-                        .toList();
-                itemInputs.add(new ItemInputDisplay(item.item(), baseStacks, item.count(), item.consumeChance(), components, componentOps));
-            } else if (requirement instanceof FluidRequirement fluid && fluid.io() == RecipeModifier.IOType.INPUT) {
-                fluidInputs.add(new FluidInputDisplay(fluid.fluid(), fluid.amount(), fluid.consumeChance()));
-            } else if (requirement instanceof LoadedChemicalRequirement chemical && chemical.io() == RecipeModifier.IOType.INPUT) {
-                chemicalInputs.add(new ChemicalInputDisplay(chemical.ingredient(), chemical.ingredient().amount(), chemical.consumeChance()));
-            } else if (requirement instanceof EnergyRequirement energy) {
-                EnergyIngredient ingredient = new EnergyIngredient(energy.fePerTick(), energy.io() == RecipeModifier.IOType.INPUT);
-                if (ingredient.input()) energyInputs.add(ingredient);
-                else energyOutputs.add(ingredient);
-            } else if (requirement instanceof SmartInterfaceRequirement smartInterface
-                    && smartInterface.io() == RecipeModifier.IOType.INPUT) {
-                smartInterfaceDisplay(smartInterface).ifPresent(smartInterfaceInputs::add);
-            }
-        }
-
-        List<MachineOutput> outputs = new ArrayList<>();
-        List<ItemOutputDisplay> itemOutputs = new ArrayList<>();
-        List<FluidOutputDisplay> fluidOutputs = new ArrayList<>();
-        for (MachineRequirement requirement : requirements) {
-            if (requirement instanceof ItemRequirement item && item.io() == RecipeModifier.IOType.OUTPUT) {
-                ItemStack stack = item.stack(componentOps);
-                itemOutputs.add(new ItemOutputDisplay(stack, item.chance()));
-                outputs.add(new MachineOutput.ItemOutput(stack, item.chance()));
-            } else if (requirement instanceof FluidRequirement fluid && fluid.io() == RecipeModifier.IOType.OUTPUT) {
-                FluidStack stack = fluid.stack().copy();
-                fluidOutputs.add(new FluidOutputDisplay(stack, fluid.chance()));
-                outputs.add(new MachineOutput.FluidOutput(stack, fluid.chance()));
-            } else if (requirement instanceof SmartInterfaceRequirement smartInterface
-                    && smartInterface.io() == RecipeModifier.IOType.OUTPUT) {
-                smartInterfaceDisplay(smartInterface).ifPresent(smartInterfaceOutputs::add);
+        for (var requirement : recipe.runtimeRequirements()) {
+            JeiIngredientAdapterRegistry.get(requirement.type().id()).ifPresent(adapter -> adapter.collect(requirement, parts));
+            if (requirement instanceof RecipeEnergyRate energy) {
+                var rates = energy.io().isInput() ? energyInputs : energyOutputs;
+                rates.add(new EnergyIngredient(energy.fePerTick(), energy.io().isInput()));
+            } else if (requirement instanceof SmartInterfaceRequirement smart) {
+                var values = smart.io().isInput() ? smartInterfaceInputs : smartInterfaceOutputs;
+                smartInterfaceDisplay(smart).ifPresent(values::add);
             }
         }
         return new MachineRecipeDisplay(
@@ -136,17 +95,17 @@ public record MachineRecipeDisplay(
                 recipe.id(),
                 recipe.recipePoolId(),
                 recipe.tickTime(),
-                List.copyOf(itemInputs),
-                List.copyOf(itemOutputs),
-                List.copyOf(fluidInputs),
-                List.copyOf(chemicalInputs),
-                List.copyOf(fluidOutputs),
+                List.copyOf(parts.itemInputs),
+                List.copyOf(parts.itemOutputs),
+                List.copyOf(parts.fluidInputs),
+                List.copyOf(parts.chemicalInputs),
+                List.copyOf(parts.fluidOutputs),
                 List.copyOf(energyInputs),
                 List.copyOf(energyOutputs),
-                List.copyOf(outputs),
+                List.copyOf(parts.outputs),
                 List.copyOf(smartInterfaceInputs),
                 List.copyOf(smartInterfaceOutputs),
-                List.copyOf(smartInterfaceModifiers),
+                List.of(),
                 recipe.requiredHostIds()
         );
     }
@@ -158,12 +117,18 @@ public record MachineRecipeDisplay(
                 .collect(Collectors.collectingAndThen(Collectors.toCollection(LinkedHashSet::new), Collections::unmodifiableSet));
     }
 
-    private static Stream<Holder<Item>> safeItems(Ingredient ingredient) {
-        try {
-            return ingredient.items();
-        } catch (UnsupportedOperationException ignored) {
-            return Stream.empty();
-        }
+    /** Native widgets filled by the ingredient's registered adapter. Other types use entries or metadata rows.
+     * @author HowXu {@literal <dev@howxu.cn>} */
+    public static final class Parts {
+        final DynamicOps<?> componentOps;
+        final List<ItemInputDisplay> itemInputs = new ArrayList<>();
+        final List<ItemOutputDisplay> itemOutputs = new ArrayList<>();
+        final List<FluidInputDisplay> fluidInputs = new ArrayList<>();
+        final List<FluidOutputDisplay> fluidOutputs = new ArrayList<>();
+        final List<ChemicalInputDisplay> chemicalInputs = new ArrayList<>();
+        final List<MachineOutput> outputs = new ArrayList<>();
+        private Parts(DynamicOps<?> componentOps) { this.componentOps = componentOps; }
+        public void chemicalInput(ChemicalInputDisplay input) { chemicalInputs.add(input); }
     }
 
     public List<Component> tooltips() {
@@ -216,10 +181,7 @@ public record MachineRecipeDisplay(
     }
 
     public static Optional<JeiDisplayEntry> entry(MachineRequirement requirement) {
-        if (requirement instanceof EnergyRequirement
-                || requirement instanceof LoadedHeatRequirement || requirement instanceof SmartInterfaceRequirement
-                || requirement instanceof LevelRequirement || JeiRecipeLine.Registry.contains(requirement)
-                || requirement instanceof StageRequirement) return Optional.empty();
+        if (!requirement.displaysIngredientSlot() || JeiRecipeLine.Registry.contains(requirement)) return Optional.empty();
         var io = new RecipeIoEntry(requirement.io().isInput() ? RecipeIngredientRole.INPUT : RecipeIngredientRole.OUTPUT,
                 requirement.type().id(), requirement, requirement.ioAmount().orElse(-1L), requirement.ioChance());
         return Optional.of(JeiIngredientAdapterRegistry.display(io).orElseGet(() -> JeiIngredientAdapterRegistry.textEntry(io)));
@@ -291,7 +253,7 @@ public record MachineRecipeDisplay(
 
     /**
      * Recipe data for one chemical input. Used by the JEI overlay/tooltip code path
-     * so the consume-chance semantics from {@link LoadedChemicalRequirement} survive the
+     * so the chemical ingredient's consume-chance semantics survive the
      * conversion from internal {@link MachineRequirement} to {@link JeiDisplayEntry}.
      */
     public record ChemicalInputDisplay(

@@ -13,4 +13,7 @@ public interface RequirementExecution<R> {
     default R applyLevelModifiers(R value, double energyMultiplier, double outputMultiplier) { return value; }
     default boolean overlaps(R value, RequirementSpec other) { return false; }
     default List<ResourceWakeupSpec<?>> resourceWakeups(R value) { return List.of(); }
+
+    /** Whether this optional finish output has a route, even if that destination is currently full. */
+    default boolean hasFinishReceiver(R value, PlanningView context) { return !context.capabilities().isEmpty(); }
 }

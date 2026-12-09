@@ -3,12 +3,16 @@ package cn.howxu.mmcr.api.machine;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.LevelStub;
 import cn.howxu.mmcr.internal.assembly.MultiblockAssemblyService;
+import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
+import cn.howxu.mmcr.internal.tile.StructureCheckSchedule;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -16,7 +20,11 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
@@ -25,6 +33,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -134,6 +143,138 @@ class BuildPlacementConsistencyTest {
 
         assertThat(controller.assemblyPattern(machine).pattern().keySet())
                 .containsExactlyInAnyOrderElementsOf(stage2.pattern().keySet());
+    }
+
+    @ParameterizedTest @CsvSource({"true,false", "false,false", "true,true"})
+    void first_formation_batches_reads_and_reconsiders_stages_when_the_shell_changes(boolean configured, boolean repairExtension) throws Exception {
+        var iron = new BlockPredicate.OfBlock(Blocks.IRON_BLOCK);
+        var base = new LinkedHashMap<BlockPos, BlockPredicate>();
+        for (int x = 10; x < 130; x++) base.put(BlockPos.ZERO.east(x), iron);
+        var coil = BlockPos.ZERO.east(10);
+        base.put(coil, new BlockPredicate.AnyOf(List.of(iron, new BlockPredicate.OfBlock(Blocks.COPPER_BLOCK))));
+        var extension = new LinkedHashMap<>(base);
+        var far = BlockPos.ZERO.east(130);
+        extension.put(far, new BlockPredicate.OfBlock(Blocks.GOLD_BLOCK));
+        var machine = stagedFixture(configured ? MACHINE_ID : MMCR.id("fallback_candidate"), new BlockArray(base), new BlockArray(extension));
+        MachineRegistry.register(machine);
+        var owner = controllerFor(machine);
+        var level = RuntimeTestFixtures.attachStructureLevel(owner, machine, 1);
+        try {
+            if (!configured) owner.setMachine(null);
+            level.setBlock(owner.getBlockPos().offset(coil), Blocks.COPPER_BLOCK.defaultBlockState(), 3);
+            var reads = RuntimeTestFixtures.recordBlockReads(level);
+            owner.setStructureScanBatchesForTesting(4);
+            owner.onLoad();
+            boolean repaired = false;
+            for (int tick = 0; tick < 20 && !owner.currentStructureSnapshot().formed(); tick++) {
+                reads.clear();
+                RuntimeTestFixtures.runLevelTick(level);
+                assertThat(reads.stream().filter(p -> extension.containsKey(p.subtract(owner.getBlockPos()))).count())
+                        .as("shell reads on turn %s", tick).isLessThanOrEqualTo(31L);
+                if (repairExtension && !repaired && owner.matcherInvocationCountForTesting() == 2) {
+                    var pos = owner.getBlockPos().offset(far); // Stage two failed; stage one is sampling.
+                    level.setBlock(pos, Blocks.GOLD_BLOCK.defaultBlockState(), 3);
+                    MachineControllerBlockEntity.markStructureDirty(level, pos);
+                    repaired = true;
+                }
+            }
+            assertThat(owner.currentStructureSnapshot().matchedStage()).isEqualTo(repairExtension ? 2 : 1);
+            assertThat(owner.countStructureBlocks(Blocks.IRON_BLOCK)).isEqualTo(119);
+            assertThat(owner.countStructureBlocks(Blocks.COPPER_BLOCK)).isOne();
+            assertThat(owner.countStructureBlocks(Blocks.GOLD_BLOCK)).isEqualTo(repairExtension ? 1 : 0);
+        } finally { unload(level); }
+    }
+
+    @Test void removed_fallback_candidate_cannot_form_from_an_old_receipt() throws Exception {
+        var machine = stagedFixture(MMCR.id("removed_fallback"), new BlockArray(Map.of(BlockPos.ZERO.east(), new BlockPredicate.OfBlock(Blocks.STONE))));
+        MachineRegistry.register(machine);
+        var owner = controllerFor(machine);
+        var level = RuntimeTestFixtures.attachStructureLevel(owner, machine, 1);
+        try {
+            owner.setMachine(null);
+            owner.onLoad();
+            RuntimeTestFixtures.beginLevelTick(level, true);
+            StructureCheckSchedule.dispatchLevelTick(level);
+            MachineRegistry.clearForTesting();
+            RuntimeTestFixtures.endLevelTick(level);
+            RuntimeTestFixtures.runLevelTick(level);
+            assertThat(owner.currentStructureSnapshot().formed()).isFalse();
+            assertThat(owner.resourceDomain()).isNull();
+        } finally { unload(level); }
+    }
+
+    @Test void an_invalidated_initial_sample_retries_the_mismatched_cell_first() throws Exception {
+        var iron = new BlockPredicate.OfBlock(Blocks.IRON_BLOCK);
+        var cells = new LinkedHashMap<BlockPos, BlockPredicate>();
+        for (int x = 1; x <= 120; x++) cells.put(BlockPos.ZERO.east(x), iron);
+        var machine = stagedFixture(MACHINE_ID, new BlockArray(cells));
+        MachineRegistry.register(machine);
+        var owner = controllerFor(machine);
+        var level = RuntimeTestFixtures.attachStructureLevel(owner, machine, 1);
+        try {
+            var reads = RuntimeTestFixtures.recordBlockReads(level);
+            owner.setStructureScanBatchesForTesting(4);
+            owner.setStructureCheckIntervalForTesting(12);
+            owner.onLoad();
+            RuntimeTestFixtures.runLevelTick(level);
+            assertThat(owner.currentStructureSnapshot().formed()).isFalse();
+            var broken = reads.stream().filter(p -> cells.containsKey(p.subtract(owner.getBlockPos()))).skip(6).findFirst().orElseThrow();
+            level.setBlock(broken, Blocks.AIR.defaultBlockState(), 3);
+            MachineControllerBlockEntity.markStructureDirty(level, broken);
+            for (int tick = 0; tick < 12; tick++) {
+                RuntimeTestFixtures.runLevelTick(level);
+                assertThat(owner.currentStructureSnapshot().formed()).isFalse();
+            }
+            reads.clear();
+            for (int tick = 0; tick < 12 && !reads.contains(broken); tick++) RuntimeTestFixtures.runLevelTick(level);
+            assertThat(reads.stream().filter(p -> cells.containsKey(p.subtract(owner.getBlockPos()))).findFirst()).contains(broken);
+            level.setBlock(broken, Blocks.IRON_BLOCK.defaultBlockState(), 3);
+            for (int tick = 0; tick < 24 && !owner.currentStructureSnapshot().formed(); tick++) RuntimeTestFixtures.runLevelTick(level);
+            assertThat(owner.countStructureBlocks(Blocks.IRON_BLOCK)).isEqualTo(120);
+        } finally { unload(level); }
+    }
+
+    @ParameterizedTest @ValueSource(ints = {1, 2})
+    void cold_restore_waits_for_the_saved_stage_not_an_unbuilt_extension(int savedStage) throws Exception {
+        var near = BlockPos.ZERO.east();
+        var far = BlockPos.ZERO.east(16);
+        var iron = new BlockPredicate.OfBlock(Blocks.IRON_BLOCK);
+        var machine = stagedFixture(MACHINE_ID, new BlockArray(Map.of(near, iron)),
+                new BlockArray(Map.of(near, iron, far, new BlockPredicate.OfBlock(Blocks.GOLD_BLOCK))));
+        MachineRegistry.register(machine);
+        var original = controllerFor(machine);
+        RuntimeTestFixtures.formStructure(original, machine, savedStage);
+        var level = (ServerLevel) original.getLevel();
+        try {
+            assertThat(original.currentStructureSnapshot().matchedStage()).isEqualTo(savedStage);
+            var saved = original.saveWithFullMetadata(level.registryAccess());
+            var pos = original.getBlockPos();
+            original.onChunkUnloaded();
+            original.setRemoved();
+            var cold = RuntimeTestFixtures.controllerEntity(MACHINE_ID, pos, original.getBlockState());
+            RuntimeTestFixtures.replaceBlockEntity(original, cold);
+            var home = ChunkPos.containing(pos);
+            long local = LevelStub.chunkKey(home.x(), home.z());
+            RuntimeTestFixtures.setLoadedChunks(level, Set.of(local));
+            cold.loadWithComponents(RuntimeTestFixtures.input(saved, level.registryAccess()));
+            cold.onLoad();
+            RuntimeTestFixtures.runLevelTick(level);
+            if (savedStage == 2) {
+                assertThat(cold.runtimeRestorationComplete()).isFalse();
+                var extension = ChunkPos.containing(pos.offset(far));
+                RuntimeTestFixtures.setLoadedChunks(level, Set.of(local, LevelStub.chunkKey(extension.x(), extension.z())));
+                cold.requestImmediateStructureCheck();
+                RuntimeTestFixtures.runLevelTick(level);
+            }
+            assertThat(cold.runtimeRestorationComplete()).isTrue();
+            assertThat(cold.currentStructureSnapshot().matchedStage()).isEqualTo(savedStage);
+        } finally { unload(level); }
+    }
+
+    private static void unload(ServerLevel level) {
+        LevelTickFireEvents.onLevelUnload(new LevelEvent.Unload(level));
+        MachineRegistry.clearForTesting();
+        MachineRegistry.restoreStartupForTesting();
     }
 
     /**

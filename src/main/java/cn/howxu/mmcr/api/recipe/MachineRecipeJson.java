@@ -74,9 +74,9 @@ public final class MachineRecipeJson {
             }
         }
         try {
-            MachineRecipe.validateLevelRequirements(requirements);
+            MachineRecipe.validateDeclarations(requirements);
         } catch (RuntimeException exception) {
-            fail(id, "requirements", "invalid level requirement", exception);
+            fail(id, "requirements", "invalid requirement declarations", exception);
         }
         return MachineRecipe.fromCanonical(id, recipePoolId, tickTime, requirements, outputs,
                 modifiers, intField(id, object, "priority", false, 0), 1,

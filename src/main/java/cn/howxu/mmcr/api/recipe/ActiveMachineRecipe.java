@@ -1,15 +1,8 @@
 package cn.howxu.mmcr.api.recipe;
 
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
-
 import cn.howxu.mmcr.api.machine.RecipeFailureActions;
-import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
-import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
-import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
-import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.machine.definition.RecipeStartContext;
 import cn.howxu.mmcr.internal.registration.MachineRecipeConverter;
 import net.minecraft.nbt.CompoundTag;
@@ -20,11 +13,9 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryOps;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
-import net.neoforged.neoforge.fluids.FluidStack;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -443,18 +434,7 @@ public final class ActiveMachineRecipe {
         try {
             if (requirement == null || requirement.io() == null || requirement.type() == null
                     || RequirementHandlerRegistry.handlerFor(requirement.type()) == null) return false;
-            if (requirement instanceof ItemRequirement item) {
-                if (item.io() == RecipeModifier.IOType.INPUT) return item.item() != null && item.count() >= 0;
-                return validItemStack(item.stack(null)) && validChance(item.chance());
-            }
-            if (requirement instanceof FluidRequirement fluid) {
-                if (fluid.io() == RecipeModifier.IOType.INPUT) return fluid.fluid() != null && fluid.amount() >= 0;
-                return validFluidStack(fluid.stack()) && validChance(fluid.chance());
-            }
-            if (requirement instanceof EnergyRequirement energy) {
-                return energy.fePerTick() >= 0;
-            }
-            return requirement instanceof SmartInterfaceRequirement || requirement.io() != null;
+            return requirement.validExecutionValue();
         } catch (RuntimeException exception) {
             return false;
         }
@@ -463,23 +443,9 @@ public final class ActiveMachineRecipe {
     private static boolean validOutputs(List<MachineOutput> outputs) {
         if (outputs == null) return false;
         for (MachineOutput output : outputs) {
-            if (!OutputRegistry.isCanonical(output) || !validChance(output.chance())) return false;
-            if (output instanceof MachineOutput.ItemOutput item && !validItemStack(item.stack())) return false;
-            if (output instanceof MachineOutput.FluidOutput fluid && !validFluidStack(fluid.stack())) return false;
+            if (!OutputRegistry.isCanonical(output) || !output.validExecutionValue()) return false;
         }
         return true;
-    }
-
-    private static boolean validItemStack(ItemStack stack) {
-        return stack != null && !stack.isEmpty() && stack.getCount() > 0;
-    }
-
-    private static boolean validFluidStack(FluidStack stack) {
-        return stack != null && !stack.isEmpty() && stack.getAmount() > 0;
-    }
-
-    private static boolean validChance(float chance) {
-        return Float.isFinite(chance) && chance >= 0F && chance <= 1F;
     }
 
     private static boolean validRuntimeState(int tick, int totalTick, long maxParallelism,
@@ -488,7 +454,7 @@ public final class ActiveMachineRecipe {
                 && tick >= 0 && tick <= totalTick
                 && maxParallelism >= 1
                 && parallelism >= 1 && parallelism <= maxParallelism
-                && (!finishPending || tick == totalTick - 1);
+                && (!finishPending || tick == totalTick);
     }
 
     public static boolean sameDefinition(MachineRecipe first, MachineRecipe second) {
@@ -623,6 +589,7 @@ public final class ActiveMachineRecipe {
     }
 
     public void beginFinishCommit() {
+        tick = totalTick;
         finishPending = true;
     }
 
@@ -645,7 +612,7 @@ public final class ActiveMachineRecipe {
             return TickStatus.CONTINUE;
         }
         if (!outputsCommitted) {
-            tick = Math.max(0, totalTick - 1);
+            tick = totalTick;
             finishPending = true;
             markFinishBlocked(gameTime);
             return TickStatus.WAITING;
@@ -671,5 +638,9 @@ public final class ActiveMachineRecipe {
     @Override
     public int hashCode() {
         return Objects.hash(recipe, tick, totalTick, maxParallelism, parallelism, data, inputConsumptionPlan);
+    }
+
+    public List<MachineOutputAmount> effectiveOutputAmounts() {
+        return MachineOutputAmount.scaled(effectiveOutputs, parallelism);
     }
 }

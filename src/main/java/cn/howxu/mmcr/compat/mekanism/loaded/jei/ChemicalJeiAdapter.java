@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.compat.mekanism.loaded.jei;
 
+import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.compat.jei.MachineRecipeDisplay;
 import cn.howxu.mmcr.compat.jei.JeiIngredientAdapter;
 import cn.howxu.mmcr.compat.jei.JeiDisplayEntry;
 import cn.howxu.mmcr.compat.jei.RecipeIoEntry;
@@ -31,6 +33,12 @@ public final class ChemicalJeiAdapter implements JeiIngredientAdapter {
     private static final int CHEMICAL_RENDER_AMOUNT = 1000;
     private ChemicalJeiAdapter() {}
 
+    @Override public void collect(MachineRequirement requirement, MachineRecipeDisplay.Parts parts) {
+        if (requirement instanceof LoadedChemicalRequirement chemical && chemical.io().isInput()) {
+            parts.chemicalInput(new MachineRecipeDisplay.ChemicalInputDisplay(chemical.ingredient(),
+                    chemical.ingredient().amount(), chemical.consumeChance()));
+        }
+    }
     @Override public int displayOrder() { return 1; }
     @Override public String quantityText(long amount) { return ReadableNumber.formatForSlot(amount, 3, "B"); }
     @Override public Optional<Component> quantityTooltip(long amount) {

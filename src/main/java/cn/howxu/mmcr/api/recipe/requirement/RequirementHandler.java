@@ -125,4 +125,11 @@ public interface RequirementHandler<R extends MachineRequirement> {
             };
         }
     }
+
+    default boolean hasFinishReceiver(R value, List<MachineCapability> ports, PlanningContext context) {
+        return !ports.isEmpty();
+    }
+
+    default boolean supportsInputDebit(R value) { return false; }
+
 }
