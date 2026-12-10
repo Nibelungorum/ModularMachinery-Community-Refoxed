@@ -3,6 +3,7 @@ package cn.howxu.mmcr.mixin.compat.jei;
 import cn.howxu.mmcr.compat.jei.JeiRecipeBackground;
 import cn.howxu.mmcr.compat.jei.MachineRecipeCategory;
 import cn.howxu.mmcr.compat.jei.MachineStructureCategory;
+import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import mezz.jei.api.gui.drawable.IScalableDrawable;
 import mezz.jei.api.recipe.category.IRecipeCategory;
 import org.junit.jupiter.api.Test;
@@ -68,7 +69,7 @@ class JeiRecipeManagerMixinTest {
                 new Class<?>[]{IRecipeCategory.class}, (proxy, method, args) -> null);
         IScalableDrawable original = (graphics, x, y, width, height) -> {};
         for (IRecipeCategory<?> category : new IRecipeCategory<?>[]{machine, structure, other}) {
-            IScalableDrawable expected = category == machine ? JeiRecipeBackground.INSTANCE
+            IScalableDrawable expected = category == machine ? FixedRecipeLayout.MEDIUM.background()
                     : category == structure ? JeiRecipeBackground.PREVIEW : original;
             for (String name : new String[]{"mmcr$replaceRecipeBackground", "mmcr$replaceErrorBackground"}) {
                 boolean errorLayout = name.equals("mmcr$replaceErrorBackground");

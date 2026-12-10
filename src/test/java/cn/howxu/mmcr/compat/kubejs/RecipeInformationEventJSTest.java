@@ -4,6 +4,7 @@ import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.recipe.RecipeInformation;
 import cn.howxu.mmcr.api.recipe.RecipeInformation.Target;
 import cn.howxu.mmcr.internal.client.RecipeInformationRegistry;
+import cn.howxu.mmcr.publicapi.client.jei.RecipeLayoutSize;
 import net.minecraft.network.chat.Component;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,19 @@ class RecipeInformationEventJSTest {
     }
 
     @Test
+    void later_layout_declaration_replaces_only_its_pool() {
+        var event = new RecipeInformationEventJS(true);
+        event.setCategoryForRecipePool("mmcr:one", "small");
+        event.setCategoryForRecipePool("mmcr:two", "medium");
+        event.setCategoryForRecipePool(MMCR.id("one"), "BIG");
+
+        assertThatThrownBy(() -> event.setCategoryForRecipePool("mmcr:one", "unknown"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(event.layouts().snapshot()).containsEntry(MMCR.id("one"), RecipeLayoutSize.BIG)
+                .containsEntry(MMCR.id("two"), RecipeLayoutSize.MEDIUM);
+    }
+
+    @Test
     void available_event_rejects_invalid_identifiers_keys_and_arguments() {
         var event = new RecipeInformationEventJS(true);
 
@@ -61,6 +75,8 @@ class RecipeInformationEventJSTest {
         event.addRecipePoolInfo("not even parsed", " ");
         event.addRecipeInfo((String) null, null, (Object[]) null);
 
+        event.setCategoryForRecipePool("not even parsed", "unknown");
+        assertThat(event.layouts().snapshot()).isEmpty();
         assertThat(event.entries()).isEmpty();
         assertThat(warnings).singleElement().asString().contains("JEI is not loaded");
     }

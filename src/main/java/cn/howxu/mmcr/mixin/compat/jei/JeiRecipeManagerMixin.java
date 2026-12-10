@@ -38,6 +38,6 @@ abstract class JeiRecipeManagerMixin {
 
     private static IScalableDrawable mmcr$backgroundFor(IRecipeCategory<?> category, IScalableDrawable original) {
         if (category instanceof MachineStructureCategory) return JeiRecipeBackground.PREVIEW;
-        return category instanceof MachineRecipeCategory ? JeiRecipeBackground.INSTANCE : original;
+        return category instanceof MachineRecipeCategory machine ? machine.pageBackground() : original;
     }
 }

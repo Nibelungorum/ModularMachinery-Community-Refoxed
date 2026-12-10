@@ -22,19 +22,29 @@ public final class JeiRecipeBackground implements IScalableDrawable {
         this.textureDirectory = textureDirectory;
     }
 
+    /** JEI supplies a bordered rectangle; fixed artwork is drawn at its native content size. */
+    public static IScalableDrawable fixed(ResourceLocation texture, int contentWidth, int contentHeight) {
+        return (graphics, x, y, width, height) -> blit(graphics, texture,
+                new ScreenRectangle(x + (width - contentWidth) / 2, y + (height - contentHeight) / 2,
+                        contentWidth, contentHeight));
+    }
+
     @Override
     public void draw(GuiGraphics guiGraphics, int x, int y, int width, int height) {
         int scale = (int) Math.round(Minecraft.getInstance().getWindow().getGuiScale());
         scale = Math.max(1, Math.min(4, scale));
         ResourceLocation texture = MMCR.id("textures/gui/jei/" + textureDirectory + "/" + scale + "x.png");
-        ScreenRectangle area = textureArea(scale, x, y, width, height);
+        blit(guiGraphics, texture, textureArea(scale, x, y, width, height));
+    }
+
+    private static void blit(GuiGraphics guiGraphics, ResourceLocation texture, ScreenRectangle area) {
         guiGraphics.blit(texture, area.left(), area.top(), 0.0F, 0.0F,
                 area.width(), area.height(), area.width(), area.height());
     }
 
     ScreenRectangle textureArea(int scale, int x, int y, int width, int height) {
-        if (this != PREVIEW) return new ScreenRectangle(x, y, width, height);
-        // JEI passes getRectWithBorder(); preview artwork is authored in recipe content coordinates.
+        if (this == INSTANCE) return new ScreenRectangle(x, y, width, height);
+        // JEI passes getRectWithBorder(); these textures are authored in content coordinates.
         int contentWidth = StructurePreviewLayout.WIDTH;
         int contentHeight = StructurePreviewLayout.heightForScale(scale);
         return new ScreenRectangle(x + (width - contentWidth) / 2, y + (height - contentHeight) / 2,

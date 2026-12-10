@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.config;
 
+import cn.howxu.mmcr.publicapi.client.jei.RecipeLayoutSize;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /** Defines client-only MMCR configuration values.
@@ -22,6 +23,7 @@ public final class ClientConfig {
     public static final ModConfigSpec.IntValue SCENE_PARALLEL_COMPILE_THRESHOLD;
     public static final ModConfigSpec.BooleanValue SHOW_FACTORY_THREAD_OUTPUT_ICON;
     public static final ModConfigSpec.BooleanValue SHOW_FACTORY_THREAD_RECIPE_PROGRESS;
+    public static final ModConfigSpec.EnumValue<RecipeLayoutSize> JEI_RECIPE_LAYOUT;
     public static final ModConfigSpec SPEC;
 
     static {
@@ -62,6 +64,11 @@ public final class ClientConfig {
                 .translation("mmcr.configuration.client.factory_controller.show_thread_recipe_progress")
                 .comment("Show recipe progress below the output icon area in active factory thread elements")
                 .define("show_thread_recipe_progress", DEFAULT_SHOW_FACTORY_THREAD_RECIPE_PROGRESS);
+        builder.pop();
+        builder.translation("mmcr.configuration.client.jei").push("jei");
+        JEI_RECIPE_LAYOUT = builder.translation("mmcr.configuration.client.jei.recipe_layout")
+                .comment("Machine recipe layout for pools without an API override; BIG follows GUI scale")
+                .defineEnum("recipe_layout", RecipeLayoutSize.MEDIUM);
         builder.pop();
         SPEC = builder.build();
     }

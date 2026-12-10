@@ -387,7 +387,7 @@ class PneumaticAirDisplayTest {
         assertThat(BuiltInRegistries.ITEM.containsKey(ResourceLocation.parse("create:cogwheel"))).isFalse();
         assertThat(BuiltInRegistries.ITEM.containsKey(ResourceLocation.parse("mekanism:superheating_element"))).isFalse();
         List<ItemLike> icons = new ArrayList<>();
-        var category = new MachineRecipeCategory(guiHelper(icons), ID, ResourceLocation.parse("mmcr:test_cube"));
+        var category = new MachineRecipeCategory(guiHelper(icons), ID, ResourceLocation.parse("mmcr:test_cube"), null);
 
         assertThat(category.getRecipeType()).isEqualTo(JeiMachineRecipeTypes.forPool(ID));
         assertThat(category.getIcon()).isNotNull();

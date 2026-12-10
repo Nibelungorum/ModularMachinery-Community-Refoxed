@@ -198,7 +198,7 @@ public record MachineRecipeLayout(
                 .map(JeiIngredientAdapter.SlotStyle::headerText).orElse(false);
     }
 
-    private static List<EntryPlan> entries(List<JeiDisplayEntry> displayEntries, RecipeIngredientRole role) {
+    public static List<EntryPlan> entries(List<JeiDisplayEntry> displayEntries, RecipeIngredientRole role) {
         List<EntryPlan> entries = new ArrayList<>();
         int itemIndex = 0;
         int fluidIndex = 0;

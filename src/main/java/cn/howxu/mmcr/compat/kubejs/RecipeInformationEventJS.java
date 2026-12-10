@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.compat.kubejs;
 
 import cn.howxu.mmcr.MMCR;
+import cn.howxu.mmcr.api.jei.RecipeLayoutRegistration;
 import cn.howxu.mmcr.api.recipe.RecipeInformation;
 import dev.latvian.mods.kubejs.event.KubeEvent;
 import dev.latvian.mods.rhino.util.HideFromJS;
@@ -19,6 +20,7 @@ public final class RecipeInformationEventJS implements KubeEvent {
     private final boolean jeiAvailable;
     private final Consumer<String> warning;
     private final List<RecipeInformation> entries = new ArrayList<>();
+    private final RecipeLayoutRegistration layouts = new RecipeLayoutRegistration();
     private boolean warnedUnavailable;
 
     RecipeInformationEventJS(boolean jeiAvailable) {
@@ -51,6 +53,19 @@ public final class RecipeInformationEventJS implements KubeEvent {
     public void addRecipeInfo(ResourceLocation recipeId, String translationKey, Object... arguments) {
         if (!available()) return;
         entries.add(RecipeInformation.recipe(recipeId, translationKey, arguments));
+    }
+
+    public void setCategoryForRecipePool(String poolId, String size) {
+        if (available()) setCategoryForRecipePool(parseResourceLocation(poolId, "poolId"), size);
+    }
+
+    @HideFromJS
+    public void setCategoryForRecipePool(ResourceLocation poolId, String size) {
+        if (available()) layouts.setCategoryForRecipePool(poolId, size);
+    }
+
+    RecipeLayoutRegistration layouts() {
+        return layouts;
     }
 
     List<RecipeInformation> entries() {

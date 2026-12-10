@@ -27,6 +27,12 @@ public final class ConfigTestSupport {
         spec.acceptConfig((IConfigSpec.ILoadedConfig) constructor.newInstance(config, null, null));
     }
 
+    public static AutoCloseable withLoadedConfig(ModConfigSpec spec) throws ReflectiveOperationException {
+        boolean loaded = spec.isLoaded();
+        ensureLoaded(spec);
+        return () -> { if (!loaded) spec.acceptConfig(null); };
+    }
+
     public static AutoCloseable removeErroringBlockEntities(boolean remove) throws ReflectiveOperationException {
         var field = NeoForgeConfig.class.getDeclaredField("serverSpec");
         field.setAccessible(true);

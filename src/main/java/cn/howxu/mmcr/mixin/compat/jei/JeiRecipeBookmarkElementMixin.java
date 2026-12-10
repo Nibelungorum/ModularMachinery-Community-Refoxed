@@ -28,8 +28,8 @@ abstract class JeiRecipeBookmarkElementMixin {
         IRecipeCategory<?> recipeCategory = args.get(0);
         if (recipeCategory instanceof MachineStructureCategory) {
             args.set(3, JeiRecipeBackground.PREVIEW);
-        } else if (recipeCategory instanceof MachineRecipeCategory) {
-            args.set(3, JeiRecipeBackground.INSTANCE);
+        } else if (recipeCategory instanceof MachineRecipeCategory machine) {
+            args.set(3, machine.pageBackground());
         }
     }
 }

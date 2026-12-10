@@ -175,6 +175,6 @@ class CombinedAirManaRecipeLayoutTest {
                     }
                     return null;
                 });
-        return new MachineRecipeCategory(helper, MMCR.id("combined_air_mana_layout"), MMCR.id("test_cube"));
+        return new MachineRecipeCategory(helper, MMCR.id("combined_air_mana_layout"), MMCR.id("test_cube"), null);
     }
 }

@@ -44,7 +44,7 @@ public final class JeiRuntimeReloader {
         categoriesCaptured = true;
     }
 
-    static boolean hasRegisteredPoolDisplays(ResourceLocation poolId) {
+    public static boolean hasRegisteredPoolDisplays(ResourceLocation poolId) {
         return runtime != null && REGISTERED_RECIPE_POOL_CATEGORIES.contains(poolId)
                 && !visibleDisplaysByPool.getOrDefault(poolId, List.of()).isEmpty();
     }
