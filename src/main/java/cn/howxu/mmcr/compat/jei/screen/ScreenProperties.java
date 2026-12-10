@@ -1,4 +1,4 @@
-package cn.howxu.mmcr.compat.jei;
+package cn.howxu.mmcr.compat.jei.screen;
 
 import mezz.jei.api.gui.handlers.IGuiProperties;
 import net.minecraft.client.gui.screens.Screen;

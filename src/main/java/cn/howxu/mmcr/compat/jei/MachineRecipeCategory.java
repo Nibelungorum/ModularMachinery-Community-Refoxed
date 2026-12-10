@@ -9,6 +9,8 @@ import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
 import cn.howxu.mmcr.client.render.FluidGuiRenderer;
+import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
+import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import cn.howxu.mmcr.internal.client.RecipeInformationRegistry;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.util.ReadableNumber;
@@ -17,6 +19,8 @@ import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
 import mezz.jei.api.gui.builder.IRecipeSlotBuilder;
 import mezz.jei.api.gui.builder.ITooltipBuilder;
 import mezz.jei.api.gui.drawable.IDrawable;
+import mezz.jei.api.gui.drawable.IScalableDrawable;
+import mezz.jei.api.runtime.IIngredientManager;
 import mezz.jei.api.gui.ingredient.IRecipeSlotsView;
 import mezz.jei.api.gui.widgets.IRecipeExtrasBuilder;
 import mezz.jei.api.constants.VanillaTypes;
@@ -43,7 +47,7 @@ import org.jspecify.annotations.Nullable;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
-import java.util.Locale;
+import java.util.stream.Stream;
 import java.util.Comparator;
 import java.util.Optional;
 import java.util.function.ToIntFunction;
@@ -57,7 +61,7 @@ import java.util.stream.Collectors;
 public final class MachineRecipeCategory implements IRecipeCategory<MachineRecipeDisplay> {
 
     private static final int FLUID_SLOT_CAPACITY = 1000;
-    private static final float TEXT_SCALE = 0.85F;
+    private static final float TEXT_SCALE = RecipeText.SCALE;
     private static final int TEXT_LINE_SPACING = MachineRecipeLayout.TEXT_LINE_SPACING;
     private static final float SMART_INTERFACE_TEXT_SCALE = 0.85F;
     private static final int SMART_INTERFACE_LINE_SPACING = MachineRecipeLayout.TEXT_LINE_SPACING;
@@ -95,8 +99,13 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
     private final @Nullable IDrawable heatIcon;
     private final IGuiHelper guiHelper;
 
-    public MachineRecipeCategory(IGuiHelper guiHelper, Identifier poolId, Identifier iconMachineId) {
+    private final Identifier poolId;
+    private final IIngredientManager ingredients;
+
+    public MachineRecipeCategory(IGuiHelper guiHelper, Identifier poolId, Identifier iconMachineId, IIngredientManager ingredients) {
         this.guiHelper = guiHelper;
+        this.poolId = poolId;
+        this.ingredients = ingredients;
         this.title = Component.translatable(poolId.toLanguageKey("recipe_pool"));
         this.recipeType = JeiMachineRecipeTypes.forPool(poolId);
         this.icon = guiHelper.createDrawableItemLike(ModBlocks.controllerFor(iconMachineId).get());
@@ -118,16 +127,18 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
 
     @Override
     public int getWidth() {
-        return switch (Minecraft.getInstance().getWindow().getGuiScale()) {
-            case 1 -> 168;
-            case 2 -> 168;
-            case 3 -> 168;
-            default -> 168;
-        };
+        return 168;
+    }
+
+    public IScalableDrawable pageBackground() {
+        var layout = FixedRecipeLayout.forPool(poolId);
+        return layout == null ? JeiRecipeBackground.INSTANCE : layout.background();
     }
 
     @Override
     public int getHeight() {
+        var layout = FixedRecipeLayout.forPool(poolId);
+        if (layout != null) return layout.height();
         return switch (Minecraft.getInstance().getWindow().getGuiScale()) {
             case 1 -> 300;
             case 2 -> 280;
@@ -143,17 +154,27 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
 
     @Override
     public void setRecipe(IRecipeLayoutBuilder builder, MachineRecipeDisplay recipe, IFocusGroup focuses) {
-        MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
-        addRegion(builder, recipe, layout.inputs(), true);
-        addRegion(builder, recipe, layout.outputs(), false);
-        addLevelRequirementSlots(builder, layout, recipe, Minecraft.getInstance().font::width);
+        var fixed = FixedRecipeLayout.forPool(recipe.recipePoolId());
+        if (fixed != null) {
+            fixed.setRecipe(builder, recipe, (slot, input) -> addEntry(builder, recipe, slot, input));
+        } else {
+            MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
+            addRegion(builder, recipe, layout.inputs(), true);
+            addRegion(builder, recipe, layout.outputs(), false);
+            addLevelRequirementSlots(builder, layout, recipe, Minecraft.getInstance().font::width);
+            builder.moveRecipeTransferButton(layout.transferButtonX(), layout.transferButtonY() - 3);
+        }
         addTransferSlots(builder, recipe);
         JeiRecipeLine.Registry.lines(recipe).forEach(line -> line.index(builder));
-        builder.moveRecipeTransferButton(layout.transferButtonX(), layout.transferButtonY() - 3);
     }
 
     @Override
     public void createRecipeExtras(IRecipeExtrasBuilder builder, MachineRecipeDisplay recipe, IFocusGroup focuses) {
+        var fixed = FixedRecipeLayout.forPool(recipe.recipePoolId());
+        if (fixed != null) {
+            fixed.addExtras(builder, recipe, guiHelper.getSlotDrawable(), ingredients, compactLines(recipe, fixed.textRows()));
+            return;
+        }
         MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
         if (layout.arrow() != null) {
             addRecipeArrow(builder, guiHelper, layout.arrow());
@@ -168,26 +189,26 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
 
     @Override
     public void draw(MachineRecipeDisplay recipe, IRecipeSlotsView recipeSlotsView, GuiGraphicsExtractor guiGraphics, double mouseX, double mouseY) {
+        if (FixedRecipeLayout.forPool(recipe.recipePoolId()) != null) return;
         MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
         long gameTime = Minecraft.getInstance().level == null ? 0L : Minecraft.getInstance().level.getGameTime();
         guiGraphics.pose().pushMatrix();
         guiGraphics.pose().scale(TEXT_SCALE, TEXT_SCALE);
         int textX = (int) (layout.durationTextX() / TEXT_SCALE);
         guiGraphics.text(Minecraft.getInstance().font,
-                Component.translatable("jei.mmcr.machine_recipe.duration", recipe.durationTicks(), seconds(recipe.durationTicks())),
+                RecipeText.duration(recipe.durationTicks()),
                 textX, (int) (layout.durationTextY() / TEXT_SCALE), 0xFF404040, false);
 
         int y = layout.durationTextY() + TEXT_LINE_SPACING;
         for (EnergyIngredient energy : recipe.energyInputs()) {
             guiGraphics.text(Minecraft.getInstance().font,
-                    Component.translatable("jei.mmcr.machine_recipe.energy_in", ReadableNumber.format(energy.fePerTick()),
-                            ReadableNumber.format(saturatedEnergyTotal(energy.fePerTick(), recipe.durationTicks()))),
+                    RecipeText.energy(energy, recipe.durationTicks()),
                     textX, (int) (y / TEXT_SCALE), 0xFF404040, false);
             y += TEXT_LINE_SPACING;
         }
         for (EnergyIngredient energy : recipe.energyOutputs()) {
             guiGraphics.text(Minecraft.getInstance().font,
-                    Component.translatable("jei.mmcr.machine_recipe.energy_out", ReadableNumber.format(energy.fePerTick())),
+                    RecipeText.energy(energy, recipe.durationTicks()),
                     textX, (int) (y / TEXT_SCALE), 0xFF404040, false);
             y += TEXT_LINE_SPACING;
         }
@@ -277,6 +298,7 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
 
     @Override
     public void getTooltip(ITooltipBuilder tooltip, MachineRecipeDisplay recipe, IRecipeSlotsView recipeSlotsView, double mouseX, double mouseY) {
+        if (FixedRecipeLayout.forPool(recipe.recipePoolId()) != null) return;
         MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
         smartInterfaceTooltip(recipe, layout, mouseX, mouseY).ifPresent(tooltip::add);
         lightningTooltip(recipe, layout, mouseX, mouseY).ifPresent(tooltip::add);
@@ -287,8 +309,29 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         return recipe.recipeId();
     }
 
-    private static String seconds(int ticks) {
-        return String.format(Locale.ROOT, "%.1f", ticks / 20.0F);
+    private static List<JeiRecipeLine> compactLines(MachineRecipeDisplay recipe, int limit) {
+        Stream<JeiRecipeLine> metadata = Stream.of(
+                Stream.of(new RecipeText(RecipeText.duration(recipe.durationTicks()))),
+                recipe.minimumTemperature().stream().mapToObj(t -> new RecipeText(MachineRecipeDisplay.minimumTemperatureLabel(t))),
+                recipe.outputHeat().stream().mapToObj(h -> new RecipeText(MachineRecipeDisplay.outputHeatLabel(h))),
+                JeiRecipeLine.Registry.lines(recipe).stream(),
+                recipe.requiredHostIds().isEmpty() ? Stream.<RecipeText>empty() : Stream.of(new RecipeText(
+                        () -> hostRequirementComponent(recipe, gameTime()), null)),
+                sortedLevelRequirements(recipe.recipe()).stream().map(level -> new RecipeText(() -> {
+                    var stack = levelCandidate(level, gameTime());
+                    return levelLabel(level).copy().append(stack.isEmpty() ? Component.literal(level.levelId().toString()) : stack.getHoverName());
+                }, null)),
+                recipe.recipe().stageRequirements().stream().map(stage -> new RecipeText(stageRequirementLabel(stage))),
+                Stream.concat(recipe.smartInterfaceInputs().stream(), recipe.smartInterfaceOutputs().stream())
+                        .map(smart -> new RecipeText(smart::label, smart.tooltip())),
+                RecipeInformationRegistry.componentsFor(recipe.recipePoolId(), recipe.recipeId()).stream().map(RecipeText::new)
+        ).flatMap(stream -> stream);
+        return metadata.limit(limit).toList();
+    }
+
+    private static long gameTime() {
+        var level = Minecraft.getInstance().level;
+        return level == null ? 0 : level.getGameTime();
     }
 
     static String inputOverlayText(float consumeChance, String language) {

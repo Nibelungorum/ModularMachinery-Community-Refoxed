@@ -30,6 +30,6 @@ abstract class JeiRecipeManagerMixin {
             Object recipe,
             IFocusGroup focusGroup) {
         if (recipeCategory instanceof MachineStructureCategory) return JeiRecipeBackground.PREVIEW;
-        return recipeCategory instanceof MachineRecipeCategory ? JeiRecipeBackground.INSTANCE : original;
+        return recipeCategory instanceof MachineRecipeCategory machine ? machine.pageBackground() : original;
     }
 }

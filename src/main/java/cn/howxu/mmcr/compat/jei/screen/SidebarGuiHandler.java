@@ -1,7 +1,9 @@
-package cn.howxu.mmcr.compat.jei;
+package cn.howxu.mmcr.compat.jei.screen;
 
 import cn.howxu.mmcr.client.gui.AbstractScrollableTextScreen;
 import cn.howxu.mmcr.client.gui.StyledButton;
+import cn.howxu.mmcr.compat.jei.JeiMachineRecipeTypes;
+import cn.howxu.mmcr.compat.jei.JeiRuntimeReloader;
 import mezz.jei.api.gui.builder.ITooltipBuilder;
 import mezz.jei.api.gui.handlers.IGuiClickableArea;
 import mezz.jei.api.gui.handlers.IGuiContainerHandler;

@@ -7,6 +7,7 @@ import cn.howxu.mmcr.internal.network.RuntimeContentSync;
 import cn.howxu.mmcr.internal.api.PublicApiBootstrap;
 import cn.howxu.mmcr.internal.registration.ContentRegistrationCoordinator;
 import cn.howxu.mmcr.internal.registration.StartupContentRegistration;
+import cn.howxu.mmcr.internal.client.JeiRecipeLayouts;
 import cn.howxu.mmcr.internal.client.RecipeInformationRegistry;
 import cn.howxu.mmcr.internal.sync.RuntimeContentSnapshot;
 import cn.howxu.mmcr.api.machine.definition.MachineDefinition;
@@ -161,6 +162,7 @@ public class Plugin implements KubeJSPlugin {
         publisher.accept(event);
         if (jeiAvailable && errorCount.getAsInt() == initialErrors) {
             RecipeInformationRegistry.replaceKubeJS(event.entries());
+            JeiRecipeLayouts.replaceScriptDeclarations(event.layouts().snapshot());
         }
     }
 

@@ -1,4 +1,4 @@
-package cn.howxu.mmcr.compat.jei;
+package cn.howxu.mmcr.compat.jei.screen;
 
 import cn.howxu.mmcr.client.gui.BlueprintScreen;
 import mezz.jei.api.gui.builder.IClickableIngredientFactory;

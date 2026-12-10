@@ -11,6 +11,9 @@ import cn.howxu.mmcr.api.machine.definition.ModifierDefinition;
 import cn.howxu.mmcr.api.machine.level.LevelType;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
+import cn.howxu.mmcr.config.ClientConfig;
+import cn.howxu.mmcr.publicapi.client.jei.RecipeLayoutSize;
+import cn.howxu.mmcr.test.ConfigTestSupport;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import com.mojang.blaze3d.platform.Window;
@@ -611,7 +614,7 @@ class MachineRecipeDisplayTest {
 
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 3, 4})
-    void setRecipeRegistersEveryVerticalSlotAndActualOffscreenTransfers(int guiScale) throws Exception {
+    void bigLayoutRegistersEveryVerticalSlotAndActualOffscreenTransfers(int guiScale) throws Exception {
         DataComponentPredicateSet components = new DataComponentPredicateSet(Map.of(
                 DataComponents.REPAIR_COST, ComponentPredicate.exact(new Dynamic<>(JsonOps.INSTANCE, new JsonPrimitive(3)))));
         FluidStack fluidOutput = new FluidStack(Fluids.LAVA, 1_234);
@@ -629,7 +632,7 @@ class MachineRecipeDisplayTest {
             requirements.add(new ItemRequirement(IOType.OUTPUT, null, 0, output, 0.25F, List.of()));
         }
         MachineRecipeDisplay display = MachineRecipeDisplay.from(RecipeTestSupport.create(
-                MMCR.id("vertical_category_registration"), MMCR.id("blast_furnace"), 40,
+                MMCR.id("vertical_category_registration"), MMCR.id("vertical_category_test_pool"), 40,
                 List.of(), List.of(), List.of(), 0, 1, false, List.of(), requirements));
         MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(display, guiScale);
         assertThat(layout.arrow().height()).isGreaterThan(layout.arrow().width());
@@ -644,17 +647,22 @@ class MachineRecipeDisplayTest {
         Field instance = Minecraft.class.getDeclaredField("instance");
         instance.setAccessible(true);
         Object previous = instance.get(null);
-        try {
-            instance.set(null, minecraft);
-            // setRecipe does not use the category's icon, registry type, or GUI helper.
-            MachineRecipeCategory category = (MachineRecipeCategory) unsafe.allocateInstance(MachineRecipeCategory.class);
-            category.setRecipe(recipeLayoutBuilder(() -> {
-                SlotCapture capture = new SlotCapture();
-                slots.add(capture);
-                return capture;
-            }), display, null);
-        } finally {
-            instance.set(null, previous);
+        try (var ignored = ConfigTestSupport.withLoadedConfig(ClientConfig.SPEC)) {
+            var previousLayout = ClientConfig.JEI_RECIPE_LAYOUT.get();
+            try {
+                ClientConfig.JEI_RECIPE_LAYOUT.set(RecipeLayoutSize.BIG);
+                instance.set(null, minecraft);
+                // setRecipe does not use the category's icon, registry type, or GUI helper.
+                MachineRecipeCategory category = (MachineRecipeCategory) unsafe.allocateInstance(MachineRecipeCategory.class);
+                category.setRecipe(recipeLayoutBuilder(() -> {
+                    SlotCapture capture = new SlotCapture();
+                    slots.add(capture);
+                    return capture;
+                }), display, null);
+            } finally {
+                instance.set(null, previous);
+                ClientConfig.JEI_RECIPE_LAYOUT.set(previousLayout);
+            }
         }
 
         assertThat(slots).hasSize(plans.size() * 2);
