@@ -168,8 +168,9 @@ public final class FluxNetworksRecipeGameTest {
             CompoundTag savedController = rig.controller().saveWithFullMetadata(helper.getLevel().registryAccess());
             state.loaded = reloadMachine(helper, rig, savedController, savedPort, network, true);
         });
-        sequence.after(1, () -> {
-            helper.assertTrue(state.loaded.controller().runtimeRestorationComplete(), "Loaded controller has bound both real Flux ports");
+        sequence.until(() -> helper.assertTrue(state.loaded.controller().runtimeRestorationComplete(),
+                "Loaded controller has bound both real Flux ports"));
+        sequence.after(0, () -> {
             state.input = state.loaded.input();
             state.restored = runtime(state.loaded.controller()).craftingRuntime();
             network.onEndServerTick();
@@ -229,8 +230,9 @@ public final class FluxNetworksRecipeGameTest {
             // Capture immediately after paste, with no cancel/restart workaround; only then simulate disk teardown.
             state.pasted = reloadMachine(helper, state.loaded, pastedController, pastedPort, network, false);
         });
-        sequence.after(1, () -> {
-            helper.assertTrue(state.pasted.controller().runtimeRestorationComplete(), "Pasted settings are observed after the replacement onLoad");
+        sequence.until(() -> helper.assertTrue(state.pasted.controller().runtimeRestorationComplete(),
+                "Pasted settings are observed after the replacement onLoad"));
+        sequence.after(0, () -> {
             state.pastedInput = state.pasted.input();
             state.pastedRuntime = runtime(state.pasted.controller()).craftingRuntime();
             network.onEndServerTick();
@@ -300,8 +302,9 @@ public final class FluxNetworksRecipeGameTest {
             CompoundTag savedPort = rig.input().saveWithFullMetadata(helper.getLevel().registryAccess());
             state.loaded = reloadMachine(helper, rig, savedController, savedPort, network, true);
         });
-        sequence.after(1, () -> {
-            helper.assertTrue(state.loaded.controller().runtimeRestorationComplete(), "Stale owner is considered after topology restoration");
+        sequence.until(() -> helper.assertTrue(state.loaded.controller().runtimeRestorationComplete(),
+                "Stale owner is considered after topology restoration"));
+        sequence.after(0, () -> {
             state.input = state.loaded.input();
             state.restored = runtime(state.loaded.controller()).craftingRuntime();
             helper.assertTrue(!state.restored.active() && state.restored.failure() != null

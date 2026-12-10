@@ -173,8 +173,8 @@ public final class FluxNetworksGameTestFixtures {
             helper.assertTrue(input.getTransferHandler().reserved() == reserved,
                     "Point first tick keeps its paid reservation while controller topology discovery is pending");
         }
-        // Leave both replacements in NeoForge's fresh-BE queue. onLoad and the real structure dispatch
-        // run next world tick, before a newly restored allocation can settle its next payment.
+        // Leave both replacements in NeoForge's fresh-BE queue. onLoad requests a structure check;
+        // the async scan can finish on a later tick.
         return new MachineRig(controller, input, previous.output());
     }
 
