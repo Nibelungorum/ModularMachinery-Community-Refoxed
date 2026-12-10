@@ -11,6 +11,7 @@ import cn.howxu.mmcr.api.machine.definition.ModifierDefinition;
 import cn.howxu.mmcr.api.machine.level.LevelType;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
+import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
 import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
 import cn.howxu.mmcr.config.ClientConfig;
 import cn.howxu.mmcr.util.ReadableNumber;
@@ -1150,7 +1151,7 @@ class MachineRecipeDisplayTest {
     }
 
     @Test
-    void levelRequirementProvidesLocalizedLabelAndThreeSecondItemCycle() {
+    void levelRequirementNamesTheMinimumAndOffersAllEligibleRepresentatives() {
         var typeId = MMCR.id("coil");
         var copperId = MMCR.id("copper");
         var ironId = MMCR.id("iron");
@@ -1159,21 +1160,22 @@ class MachineRecipeDisplayTest {
         TestBootstrap.beginRegistration();
         TestBootstrap.registerType(new LevelType(typeId, Component.literal("Coils")));
         registerLevel(copperId, typeId, 0, Blocks.COPPER_BLOCK);
-        registerLevel(ironId, typeId, 1, Blocks.IRON_BLOCK);
+        var minimum = new ItemStack(Blocks.IRON_BLOCK);
+        minimum.set(DataComponents.CUSTOM_NAME, Component.literal("Minimum coil"));
+        TestBootstrap.registerLevel(new MachineLevel(ironId, typeId, 1,
+                new BlockPredicate.OfBlockState(Blocks.IRON_BLOCK.defaultBlockState()), minimum, ModifierDefinition.EMPTY));
         registerLevel(goldId, typeId, 2, Blocks.GOLD_BLOCK);
         registerLevel(diamondId, typeId, 3, Blocks.DIAMOND_BLOCK);
         TestBootstrap.freezeRegistration();
         LevelRequirement requirement = LevelRequirement.input(typeId, ironId);
 
-        assertThat(MachineRecipeCategory.levelLabel(requirement).getString()).isEqualTo("Coils: ");
-        assertThat(MachineRecipeCategory.levelCandidates(requirement))
+        var line = LevelRecipeLine.of(requirement);
+        var label = (TranslatableContents) line.label().getContents();
+        assertThat(label.getKey()).isEqualTo("jei.mmcr.machine_recipe.level_requirement");
+        assertThat(label.getArgs()).extracting(arg -> ((Component) arg).getString()).containsExactly("Coils", "Minimum coil");
+        assertThat(line.candidates())
                 .extracting(ItemStack::getItem)
                 .containsExactly(Blocks.IRON_BLOCK.asItem(), Blocks.GOLD_BLOCK.asItem(), Blocks.DIAMOND_BLOCK.asItem());
-        assertThat(MachineRecipeCategory.levelCandidate(requirement, 0).getItem()).isEqualTo(Blocks.IRON_BLOCK.asItem());
-        assertThat(MachineRecipeCategory.levelCandidate(requirement, 59).getItem()).isEqualTo(Blocks.IRON_BLOCK.asItem());
-        assertThat(MachineRecipeCategory.levelCandidate(requirement, 60).getItem()).isEqualTo(Blocks.GOLD_BLOCK.asItem());
-        assertThat(MachineRecipeCategory.minimumLevelTooltip(requirement).getString())
-                .isEqualTo("jei.mmcr.machine_recipe.minimum_level");
     }
 
     private static MachineRecipe recipe(String id, String machine, int priority) {
