@@ -75,7 +75,7 @@ public final class MachineStructureCategory implements IRecipeCategory<MachineSt
         var panel = new StructurePreviewPanel(display.machine());
         JeiStructurePreviewWidget preview = new JeiStructurePreviewWidget(panel, viewport.left(), viewport.top(),
                 viewport.width(), viewport.height(), ingredientManager);
-        JeiPreviewLifecycle.registerActive(preview);
+        JeiPreviewLifecycle.registerActive(builder, preview);
         builder.addWidget(preview);
         builder.addInputHandler(preview);
         var layoutSlots = builder.getRecipeSlots();
