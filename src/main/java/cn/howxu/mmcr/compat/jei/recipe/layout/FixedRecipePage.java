@@ -10,6 +10,8 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenPosition;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.resources.ResourceLocation;
+import org.joml.Matrix4fc;
+import org.joml.Vector3f;
 
 import java.util.List;
 
@@ -33,7 +35,8 @@ record FixedRecipePage(FixedRecipeLayout layout, MachineRecipeDisplay recipe, Li
         for (int i = 0; i < lines.size(); i++) {
             int y = layout.textY + ROW_HEIGHT * i;
             int right = rowRight(i);
-            graphics.enableScissor(TEXT_X, y, right, y + ROW_HEIGHT);
+            var clip = rowScissor(graphics.pose().last().pose(), y, right);
+            graphics.enableScissor(clip.left(), clip.top(), clip.right(), clip.bottom());
             graphics.pose().pushPose();
             graphics.pose().translate(TEXT_X, y, 0);
             graphics.pose().scale(RecipeText.SCALE, RecipeText.SCALE, 1F);
@@ -41,6 +44,14 @@ record FixedRecipePage(FixedRecipeLayout layout, MachineRecipeDisplay recipe, Li
             graphics.pose().popPose();
             graphics.disableScissor();
         }
+    }
+
+    // On 1.21.1 enableScissor expects GUI screen coordinates, not recipe-local coordinates.
+    static ScreenRectangle rowScissor(Matrix4fc pose, int y, int right) {
+        var start = pose.transformPosition(TEXT_X, y, 0, new Vector3f());
+        var end = pose.transformPosition(right, y + ROW_HEIGHT, 0, new Vector3f());
+        int left = (int) Math.floor(start.x), top = (int) Math.floor(start.y);
+        return new ScreenRectangle(left, top, (int) Math.ceil(end.x) - left, (int) Math.ceil(end.y) - top);
     }
 
     private int rowRight(int row) {
