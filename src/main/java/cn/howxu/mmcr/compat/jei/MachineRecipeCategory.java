@@ -1,14 +1,13 @@
 package cn.howxu.mmcr.compat.jei;
 
 import cn.howxu.mmcr.api.machine.MachineDefinitions;
-import cn.howxu.mmcr.api.machine.level.MachineLevel;
-import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
 import cn.howxu.mmcr.client.render.FluidGuiRenderer;
+import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
 import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
 import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import cn.howxu.mmcr.internal.client.RecipeInformationRegistry;
@@ -65,9 +64,6 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
     private static final int TEXT_LINE_SPACING = MachineRecipeLayout.TEXT_LINE_SPACING;
     private static final float SMART_INTERFACE_TEXT_SCALE = 0.85F;
     private static final int SMART_INTERFACE_LINE_SPACING = MachineRecipeLayout.TEXT_LINE_SPACING;
-    private static final int JEI_SLOT_SIZE = 16;
-    private static final int LEVEL_LABEL_SLOT_GAP = 2;
-    private static final int LEVEL_ITEM_CYCLE_TICKS = 60;
     static final int ITEM_OVERLAY_X = 0;
     static final int ITEM_OVERLAY_Y = 0;
     static final float ITEM_OVERLAY_SCALE = 0.6F;
@@ -157,6 +153,9 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         var fixed = FixedRecipeLayout.forPool(recipe.recipePoolId());
         if (fixed != null) {
             fixed.setRecipe(builder, recipe, (slot, input) -> addEntry(builder, recipe, slot, input));
+            if (!recipe.recipe().levelRequirements().isEmpty()) {
+                fixed.bindLevelSlots(builder, compactLines(recipe, fixed.textRows()), Minecraft.getInstance().font::width);
+            }
         } else {
             MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
             addRegion(builder, recipe, layout.inputs(), true);
@@ -178,6 +177,11 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
         if (layout.arrow() != null) {
             addRecipeArrow(builder, guiHelper, layout.arrow());
+        }
+        int row = 0;
+        for (var level : sortedLevelRequirements(recipe.recipe())) {
+            builder.addWidget(LevelRecipeLine.bigLabel(level, layout.durationTextX(), layout.transferButtonX() - 2,
+                    layout.levelRequirementSlotY(recipe, row++)));
         }
     }
 
@@ -235,7 +239,6 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
                     (int) (y / TEXT_SCALE), 0xFF404040, false);
             y += TEXT_LINE_SPACING;
         }
-        drawLevelRequirementLabels(recipe, layout, guiGraphics, textX);
         drawStageRequirementLabels(recipe, layout, guiGraphics, textX);
         y = layout.smartInterfaceTextY(recipe);
         guiGraphics.pose().popMatrix();
@@ -309,7 +312,7 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         return recipe.recipeId();
     }
 
-    private static List<JeiRecipeLine> compactLines(MachineRecipeDisplay recipe, int limit) {
+    static List<JeiRecipeLine> compactLines(MachineRecipeDisplay recipe, int limit) {
         Stream<JeiRecipeLine> metadata = Stream.of(
                 Stream.of(new RecipeText(RecipeText.duration(recipe.durationTicks()))),
                 recipe.minimumTemperature().stream().mapToObj(t -> new RecipeText(MachineRecipeDisplay.minimumTemperatureLabel(t))),
@@ -317,10 +320,7 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
                 JeiRecipeLine.Registry.lines(recipe).stream(),
                 recipe.requiredHostIds().isEmpty() ? Stream.<RecipeText>empty() : Stream.of(new RecipeText(
                         () -> hostRequirementComponent(recipe, gameTime()), null)),
-                sortedLevelRequirements(recipe.recipe()).stream().map(level -> new RecipeText(() -> {
-                    var stack = levelCandidate(level, gameTime());
-                    return levelLabel(level).copy().append(stack.isEmpty() ? Component.literal(level.levelId().toString()) : stack.getHoverName());
-                }, null)),
+                sortedLevelRequirements(recipe.recipe()).stream().map(LevelRecipeLine::of),
                 recipe.recipe().stageRequirements().stream().map(stage -> new RecipeText(stageRequirementLabel(stage))),
                 Stream.concat(recipe.smartInterfaceInputs().stream(), recipe.smartInterfaceOutputs().stream())
                         .map(smart -> new RecipeText(smart::label, smart.tooltip())),
@@ -343,123 +343,13 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         return chance < 1F ? Math.round(chance * 100F) + "%" : "";
     }
 
-    static Component levelLabel(LevelRequirement requirement) {
-        var type = MachineLevelRegistry.getType(requirement.typeId());
-        return type == null ? Component.empty() : type.displayName().copy().append(Component.literal(": "));
-    }
-
-    static List<ItemStack> levelCandidates(LevelRequirement requirement) {
-        MachineLevel required = MachineLevelRegistry.getLevel(requirement.levelId());
-        if (required == null) return List.of();
-        return MachineLevelRegistry.levelsForType(requirement.typeId()).stream()
-                .filter(level -> level.priority() >= required.priority())
-                .sorted(Comparator.comparingInt(MachineLevel::priority)
-                        .thenComparing(level -> level.id().toString()))
-                .map(MachineRecipeCategory::levelDisplayStack)
-                .filter(stack -> !stack.isEmpty())
-                .toList();
-    }
-
-    private static ItemStack levelDisplayStack(MachineLevel level) {
-        ItemStack representative = level.representative();
-        if (!representative.isEmpty()) {
-            return new ItemStack(representative.getItem().builtInRegistryHolder(), 1, representative.getComponentsPatch());
-        }
-        return level.statePredicate().preferredState()
-                .map(state -> new ItemStack(state.getBlock().asItem()))
-                .map(MachineRecipeCategory::jeiItemStack)
-                .orElse(ItemStack.EMPTY);
-    }
-
-    static ItemStack levelCandidate(LevelRequirement requirement, long gameTime) {
-        List<ItemStack> candidates = levelCandidates(requirement);
-        return candidates.isEmpty() ? ItemStack.EMPTY
-                : candidates.get((int) ((gameTime / LEVEL_ITEM_CYCLE_TICKS) % candidates.size()));
-    }
-
-    private static boolean isMinimumLevelCandidate(LevelRequirement requirement) {
-        List<ItemStack> candidates = levelCandidates(requirement);
-        if (candidates.isEmpty()) return false;
-        Minecraft minecraft = Minecraft.getInstance();
-        long gameTime = minecraft.level == null ? 0L : minecraft.level.getGameTime();
-        return ItemStack.isSameItemSameComponents(levelCandidate(requirement, gameTime), candidates.getFirst());
-    }
-
-    static Component minimumLevelTooltip(LevelRequirement requirement) {
-        return MachineLevelRegistry.getLevel(requirement.levelId()) == null
-                ? Component.empty()
-                : Component.translatable("jei.mmcr.machine_recipe.minimum_level");
-    }
-
     static void addLevelRequirementSlots(IRecipeLayoutBuilder builder, MachineRecipeLayout layout,
             MachineRecipeDisplay recipe, ToIntFunction<Component> labelWidth) {
         int index = 0;
         for (LevelRequirement requirement : sortedLevelRequirements(recipe.recipe())) {
-            Component label = levelLabel(requirement);
-            int slotX = levelSlotX(layout.durationTextX(), labelWidth.applyAsInt(label));
-            int slotY = layout.levelRequirementSlotY(recipe, index++);
-            IRecipeSlotBuilder slot = builder.addSlot(RecipeIngredientRole.RENDER_ONLY, slotX, slotY);
-            slot.setStandardSlotBackground();
-            slot.setCustomRenderer(VanillaTypes.ITEM_STACK, levelItemRenderer(requirement));
-            List<ItemStack> candidates = levelCandidates(requirement);
-            if (!candidates.isEmpty()) {
-                slot.add(candidates.getFirst());
-            }
-            slot.addRichTooltipCallback((view, tooltip) -> {
-                if (isMinimumLevelCandidate(requirement)) {
-                    tooltip.add(minimumLevelTooltip(requirement));
-                }
-            });
-        }
-    }
-
-    private static int levelSlotX(int textX, int labelWidth) {
-        return textX + labelWidth + LEVEL_LABEL_SLOT_GAP;
-    }
-
-    private static IIngredientRenderer<ItemStack> levelItemRenderer(LevelRequirement requirement) {
-        return new IIngredientRenderer<>() {
-            @Override
-            public void render(GuiGraphicsExtractor guiGraphics, ItemStack ingredient) {
-                Minecraft minecraft = Minecraft.getInstance();
-                long gameTime = minecraft.level == null ? 0L : minecraft.level.getGameTime();
-                ItemStack candidate = levelCandidate(requirement, gameTime);
-                if (!candidate.isEmpty()) {
-                    guiGraphics.fakeItem(candidate, 0, 0);
-                    guiGraphics.itemDecorations(minecraft.font, candidate, 0, 0);
-                }
-            }
-
-            // Required by JEI's legacy abstract interface; normal calls use the contextual overload.
-            @Override
-            @Deprecated(since = "29.31.0", forRemoval = true)
-            @SuppressWarnings("removal")
-            public List<Component> getTooltip(ItemStack ingredient, TooltipFlag tooltipFlag) {
-                Minecraft minecraft = Minecraft.getInstance();
-                return getTooltip(ingredient, Item.TooltipContext.of(minecraft.level), minecraft.player, tooltipFlag);
-            }
-
-            @Override
-            public List<Component> getTooltip(ItemStack ingredient, Item.TooltipContext context,
-                    @Nullable Player player, TooltipFlag tooltipFlag) {
-                Minecraft minecraft = Minecraft.getInstance();
-                ItemStack candidate = levelCandidate(requirement,
-                        minecraft.level == null ? 0L : minecraft.level.getGameTime());
-                return candidate.isEmpty()
-                        ? List.of()
-                        : candidate.getTooltipLines(context, player, tooltipFlag);
-            }
-        };
-    }
-
-    private static void drawLevelRequirementLabels(MachineRecipeDisplay recipe, MachineRecipeLayout layout,
-            GuiGraphicsExtractor guiGraphics, int textX) {
-        int index = 0;
-        for (LevelRequirement requirement : sortedLevelRequirements(recipe.recipe())) {
-            int slotY = layout.levelRequirementSlotY(recipe, index++);
-            int labelY = slotY + (JEI_SLOT_SIZE - Minecraft.getInstance().font.lineHeight) / 2 + 2;
-            guiGraphics.text(Minecraft.getInstance().font, levelLabel(requirement), textX,
-                    (int) (labelY / TEXT_SCALE), 0xFF404040, false);
+            var line = LevelRecipeLine.of(requirement);
+            line.bind(builder, layout.durationTextX(), layout.transferButtonX() - 2, layout.levelRequirementSlotY(recipe, index++),
+                    labelWidth.applyAsInt(line.label()), false);
         }
     }
 

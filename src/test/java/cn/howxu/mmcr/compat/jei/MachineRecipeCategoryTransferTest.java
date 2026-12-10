@@ -11,12 +11,13 @@ import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
+import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import cn.howxu.mmcr.test.TestBootstrap;
 import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
 import mezz.jei.api.gui.builder.IRecipeSlotBuilder;
-import mezz.jei.api.gui.ingredient.IRecipeSlotRichTooltipCallback;
+import mezz.jei.api.ingredients.IIngredientRenderer;
 import mezz.jei.api.ingredients.IIngredientType;
 import mezz.jei.api.recipe.RecipeIngredientRole;
 import mekanism.client.recipe_viewer.jei.MekanismJEI;
@@ -153,7 +154,7 @@ class MachineRecipeCategoryTransferTest {
     }
 
     @Test
-    void levelRequirementUsesRenderOnlySlotAndMinimumLevelTooltip() throws Exception {
+    void levelRequirementBindsAllCandidatesToOneNativeSlotOfTheVisibleRow() {
         TestBootstrap.beginRegistration();
         Identifier typeId = MMCR.id("slot_coil_type");
         Identifier copperId = MMCR.id("slot_copper");
@@ -161,6 +162,7 @@ class MachineRecipeCategoryTransferTest {
         TestBootstrap.registerType(new LevelType(typeId, Component.literal("Coils")));
         registerLevel(copperId, typeId, 0, Blocks.COPPER_BLOCK);
         registerLevel(ironId, typeId, 1, Blocks.IRON_BLOCK);
+        registerLevel(MMCR.id("slot_gold"), typeId, 2, Blocks.GOLD_BLOCK);
         LevelRequirement requirement = LevelRequirement.input(typeId, ironId);
         MachineRecipe recipe = MachineRecipe.fromCanonical(
                 MMCR.id("jei_level_slot"), MMCR.id("level_slot_test_machine"), 20,
@@ -173,15 +175,33 @@ class MachineRecipeCategoryTransferTest {
 
         assertThat(slots).singleElement().satisfies(slot -> {
             assertThat(slot.role()).isEqualTo(RecipeIngredientRole.RENDER_ONLY);
-            assertThat(slot.x()).isEqualTo(layout.durationTextX() + 40 + 2);
+            assertThat(slot.x()).isEqualTo(layout.durationTextX() + 34 + 2); // 40 text pixels at 0.85 scale
             assertThat(slot.y()).isEqualTo(layout.levelRequirementSlotY(display, 0));
             assertThat(slot.standardBackground()).isTrue();
-            assertThat(slot.itemAdds()).singleElement()
-                    .extracting(ItemStack::getItem).isEqualTo(Blocks.IRON_BLOCK.asItem());
-            assertThat(slot.tooltipCallbacks()).hasSize(1);
-            assertThat(MachineRecipeCategory.minimumLevelTooltip(requirement).getString())
-                    .isEqualTo("jei.mmcr.machine_recipe.minimum_level");
+            assertThat(slot.renderer).isNull();
+            assertThat(slot.itemStacks()).extracting(ItemStack::getItem).containsExactly(Blocks.IRON_BLOCK.asItem(), Blocks.GOLD_BLOCK.asItem());
         });
+
+        for (var fixed : FixedRecipeLayout.values()) {
+            slots.clear();
+            fixed.bindLevelSlots(recipeLayoutBuilder(slots), MachineRecipeCategory.compactLines(display, fixed.textRows()), label -> 300);
+            assertThat(slots).singleElement().satisfies(slot -> {
+                assertThat(slot.role()).isEqualTo(RecipeIngredientRole.RENDER_ONLY);
+                assertThat(slot.standardBackground()).isFalse();
+                assertThat(slot.renderer.getWidth()).isEqualTo(8);
+                assertThat(slot.renderer.getHeight()).isEqualTo(8);
+                assertThat(slot.y()).isEqualTo(fixed == FixedRecipeLayout.SMALL ? 55 : 73);
+                assertThat(slot.x() + slot.renderer.getWidth()).isEqualTo(fixed == FixedRecipeLayout.SMALL ? 147 : 160);
+                assertThat(slot.itemStacks()).extracting(ItemStack::getItem).containsExactly(Blocks.IRON_BLOCK.asItem(), Blocks.GOLD_BLOCK.asItem());
+            });
+        }
+
+        var hosted = MachineRecipeDisplay.from(MachineRecipe.fromCanonical(recipe.id(), recipe.recipePoolId(), 20,
+                List.of(requirement), List.of(), List.of(), 0, 1, false, false, false, Set.of(MMCR.id("host"))));
+        slots.clear();
+        var small = FixedRecipeLayout.SMALL;
+        small.bindLevelSlots(recipeLayoutBuilder(slots), MachineRecipeCategory.compactLines(hosted, small.textRows()), label -> 40);
+        assertThat(slots).isEmpty();
     }
 
     private static IRecipeLayoutBuilder recipeLayoutBuilder(List<CapturedSlot> slots) {
@@ -233,8 +253,8 @@ class MachineRecipeCategoryTransferTest {
                         capture.itemStacks.addAll((List<ItemStack>) arguments[0]);
                     } else if (method.getName().equals("setStandardSlotBackground")) {
                         capture.standardBackground = true;
-                    } else if (method.getName().equals("addRichTooltipCallback")) {
-                        capture.tooltipCallbacks.add((IRecipeSlotRichTooltipCallback) arguments[0]);
+                    } else if (method.getName().equals("setCustomRenderer")) {
+                        capture.renderer = (IIngredientRenderer<?>) arguments[1];
                     } else if (method.getName().equals("add") && arguments.length == 1
                             && arguments[0] instanceof ItemStack stack) {
                         capture.itemAdds.add(stack);
@@ -259,7 +279,7 @@ class MachineRecipeCategoryTransferTest {
         private final List<ItemStack> itemAdds = new ArrayList<>();
         private final List<CapturedFluid> fluidAdds = new ArrayList<>();
         private final List<CapturedChemical> chemicalAdds = new ArrayList<>();
-        private final List<IRecipeSlotRichTooltipCallback> tooltipCallbacks = new ArrayList<>();
+        private IIngredientRenderer<?> renderer;
         private boolean standardBackground;
 
         private CapturedSlot(RecipeIngredientRole role, int x, int y) {
@@ -294,10 +314,6 @@ class MachineRecipeCategoryTransferTest {
 
         private List<CapturedChemical> chemicalAdds() {
             return chemicalAdds;
-        }
-
-        private List<IRecipeSlotRichTooltipCallback> tooltipCallbacks() {
-            return tooltipCallbacks;
         }
 
         private boolean standardBackground() {

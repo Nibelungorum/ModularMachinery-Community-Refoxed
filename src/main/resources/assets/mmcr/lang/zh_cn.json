@@ -593,7 +593,7 @@
   "jei.mmcr.machine_recipe.item_count": "物品数量: %s",
   "jei.mmcr.machine_recipe.keep": "不消耗",
   "jei.mmcr.machine_recipe.level_requirement": "%s: %s 或更高",
-  "jei.mmcr.machine_recipe.minimum_level": "(最低等级)",
+  "jei.mmcr.machine_recipe.level_requirement": "%1$s: %2$s",
   "jei.mmcr.machine_recipe.minimum_stage": "最低层级: %s",
   "jei.mmcr.machine_recipe.output_chance": "产出概率: %s",
   "jei.mmcr.machine_recipe.output_overflow": "其余产物: ",
