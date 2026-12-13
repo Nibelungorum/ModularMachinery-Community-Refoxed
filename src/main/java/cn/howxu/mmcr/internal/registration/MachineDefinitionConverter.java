@@ -54,12 +54,14 @@ public final class MachineDefinitionConverter {
     }
 
     public static BlockArray toBlockArray(PatternDefinition pattern) {
+        BlockArray cached = pattern.compiled();
+        if (cached != null) return cached;
         Map<Character, cn.howxu.mmcr.api.machine.BlockPredicate> symbols = new LinkedHashMap<>();
         PatternRows rows = PatternRows.copyOf(pattern.layers());
         pattern.predicates().forEach((symbol, predicate) -> {
             if (symbol != ' ' && rows.hasSymbol(symbol)) symbols.put(symbol, toBlockPredicate(predicate));
         });
-        return BlockArray.fromRows(rows, symbols, pattern.controllerSymbol());
+        return pattern.storeCompiled(BlockArray.fromRows(rows, symbols, pattern.controllerSymbol()));
     }
 
     public static DynamicMachine toDynamicMachine(MachineDefinition definition, cn.howxu.mmcr.api.machine.definition.MachineStructureDefinition structure) {

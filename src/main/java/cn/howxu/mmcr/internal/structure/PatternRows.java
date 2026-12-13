@@ -1,7 +1,6 @@
 package cn.howxu.mmcr.internal.structure;
 
 import it.unimi.dsi.fastutil.chars.Char2ObjectLinkedOpenHashMap;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.core.BlockPos;
 
 import java.util.AbstractList;
@@ -103,10 +102,8 @@ public final class PatternRows extends AbstractList<List<String>> implements Ran
         }
 
         private Row parse(String text, int y, int z) {
-            IntArrayList ranges = null;
-            StringBuilder payload = null;
-            int span = 0;
-            for (int x = 0; x < width;) {
+            boolean anyPadding = false;
+            for (int x = 0; x < width; ) {
                 char c = text.charAt(x);
                 int end = x + 1;
                 while (end < width && text.charAt(end) == c) end++;
@@ -116,15 +113,26 @@ public final class PatternRows extends AbstractList<List<String>> implements Ran
                 if (counter.last.getY() <= y) counter.last.set(end - 1, y, z);
                 if (c == ' ') {
                     if (x == 0 && end == width) return Row.EMPTY;
-                    if (ranges == null) { ranges = new IntArrayList(); payload = new StringBuilder(); }
-                    if (span < x) { ranges.add(span); ranges.add(x); payload.append(text, span, x); }
-                    span = end;
+                    anyPadding = true;
                 }
                 x = end;
             }
-            if (ranges == null) return new Row(text, null);
-            if (span < width) { ranges.add(span); ranges.add(width); payload.append(text, span, width); }
-            return new Row(payload.toString(), ranges.toIntArray());
+            if (!anyPadding) return new Row(text, null);
+
+            long[] pad = new long[(width + 63) >>> 6];
+            StringBuilder payload = new StringBuilder(width);
+            for (int x = 0; x < width; ) {
+                char c = text.charAt(x);
+                int end = x + 1;
+                while (end < width && text.charAt(end) == c) end++;
+                if (c == ' ') {
+                    for (int i = x; i < end; i++) pad[i >>> 6] |= 1L << (i & 63);
+                } else {
+                    payload.append(text, x, end);
+                }
+                x = end;
+            }
+            return new Row(payload.toString(), pad);
         }
 
         public PatternRows freeze() { return snapshot == null ? (snapshot = new PatternRows(this)) : snapshot; }
@@ -138,35 +146,62 @@ public final class PatternRows extends AbstractList<List<String>> implements Ran
         @Override public String get(int y) { return rows[y].text(width); }
     }
 
-    private record Row(String payload, int[] ranges) {
-        static final Row EMPTY = new Row("", new int[0]);
+    private record Row(String payload, long[] pad) {
+        static final Row EMPTY = new Row("", new long[0]);
+
+        private static boolean isPad(long[] mask, int x) {
+            return (mask[x >>> 6] & (1L << (x & 63))) != 0L;
+        }
+
         String text(int width) {
-            if (ranges == null) return payload;
+            if (pad == null) return payload;
             char[] out = new char[width];
             Arrays.fill(out, ' ');
-            for (int r = 0, p = 0; r < ranges.length; r += 2) {
-                int len = ranges[r + 1] - ranges[r];
-                payload.getChars(p, p + len, out, ranges[r]);
-                p += len;
+            if (pad.length == 0) return new String(out);
+            int p = 0;
+            for (int x = 0; x < width; x++) {
+                if (!isPad(pad, x)) out[x] = payload.charAt(p++);
             }
             return new String(out);
         }
+
         void visit(int width, int y, int z, boolean spaces, RunConsumer consumer) {
-            int x = 0, p = 0;
-            int spans = ranges == null ? 1 : ranges.length / 2;
-            for (int r = 0; r < spans; r++) {
-                int start = ranges == null ? 0 : ranges[2 * r];
-                int end = ranges == null ? width : ranges[2 * r + 1];
-                if (spaces && x < start) consumer.accept(x, y, z, start - x, ' ');
-                for (x = start; x < end;) {
-                    char c = payload.charAt(p++);
-                    int next = x + 1;
-                    while (next < end && payload.charAt(p) == c) { next++; p++; }
-                    consumer.accept(x, y, z, next - x, c);
-                    x = next;
+            if (pad == null) {
+                emitSubRuns(payload, 0, width, 0, y, z, consumer);
+                return;
+            }
+            if (pad.length == 0) {
+                if (spaces) consumer.accept(0, y, z, width, ' ');
+                return;
+            }
+            int p = 0;
+            for (int x = 0; x < width; ) {
+                if (isPad(pad, x)) {
+                    int end = x + 1;
+                    while (end < width && isPad(pad, end)) end++;
+                    if (spaces) consumer.accept(x, y, z, end - x, ' ');
+                    x = end;
+                } else {
+                    int end = x + 1;
+                    while (end < width && !isPad(pad, end)) end++;
+                    emitSubRuns(payload, p, end - x, x, y, z, consumer);
+                    p += end - x;
+                    x = end;
                 }
             }
-            if (spaces && x < width) consumer.accept(x, y, z, width - x, ' ');
+        }
+
+        private static void emitSubRuns(String payload, int from, int length, int x, int y, int z, RunConsumer consumer) {
+            int end = from + length;
+            int cursor = x;
+            for (int p = from; p < end; ) {
+                char c = payload.charAt(p);
+                int next = p + 1;
+                while (next < end && payload.charAt(next) == c) next++;
+                consumer.accept(cursor, y, z, next - p, c);
+                cursor += next - p;
+                p = next;
+            }
         }
     }
 }

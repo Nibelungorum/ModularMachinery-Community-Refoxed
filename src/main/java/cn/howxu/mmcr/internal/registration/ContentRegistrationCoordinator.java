@@ -126,6 +126,8 @@ public final class ContentRegistrationCoordinator {
             }
         });
         MachineStructureRegistry.replaceStartup(structures);
+        STRUCTURES.values().forEach(definition ->
+                definition.stages().forEach(stage -> stage.pattern().releaseRows()));
     }
 
     /** Resolves startup item IDs only after their default data components are available. */
