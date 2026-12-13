@@ -42,7 +42,7 @@ record FixedRecipePage(FixedRecipeLayout layout, MachineRecipeDisplay recipe, Li
             graphics.pose().pushPose();
             graphics.pose().translate(TEXT_X, y, 0);
             graphics.pose().scale(RecipeText.SCALE, RecipeText.SCALE, 1F);
-            lines.get(i).renderer().draw(graphics, 0, 0, (int) ((right - TEXT_X) / RecipeText.SCALE));
+            lines.get(i).renderer().draw(graphics, 0, 0, layout.textWidth(i));
             graphics.pose().popPose();
             graphics.disableScissor();
         }
