@@ -153,9 +153,6 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         var fixed = FixedRecipeLayout.forPool(recipe.recipePoolId());
         if (fixed != null) {
             fixed.setRecipe(builder, recipe, (slot, input) -> addEntry(builder, recipe, slot, input));
-            if (!recipe.recipe().levelRequirements().isEmpty()) {
-                fixed.bindLevelSlots(builder, compactLines(recipe, fixed.textRows()), Minecraft.getInstance().font::width);
-            }
         } else {
             MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
             addRegion(builder, recipe, layout.inputs(), true);
@@ -171,7 +168,7 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
     public void createRecipeExtras(IRecipeExtrasBuilder builder, MachineRecipeDisplay recipe, IFocusGroup focuses) {
         var fixed = FixedRecipeLayout.forPool(recipe.recipePoolId());
         if (fixed != null) {
-            fixed.addExtras(builder, recipe, guiHelper.getSlotDrawable(), ingredients, compactLines(recipe, fixed.textRows()));
+            fixed.addExtras(builder, recipe, guiHelper, ingredients, compactLines(recipe, fixed.textRows()));
             return;
         }
         MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
@@ -349,7 +346,7 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         for (LevelRequirement requirement : sortedLevelRequirements(recipe.recipe())) {
             var line = LevelRecipeLine.of(requirement);
             line.bind(builder, layout.durationTextX(), layout.transferButtonX() - 2, layout.levelRequirementSlotY(recipe, index++),
-                    labelWidth.applyAsInt(line.label()), false);
+                    labelWidth.applyAsInt(line.label()));
         }
     }
 

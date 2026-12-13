@@ -4,28 +4,27 @@ import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.compat.jei.JeiRecipeLine;
-import mezz.jei.api.constants.VanillaTypes;
 import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
+import mezz.jei.api.gui.widgets.IRecipeExtrasBuilder;
 import mezz.jei.api.gui.widgets.IRecipeWidget;
-import mezz.jei.api.ingredients.IIngredientRenderer;
+import mezz.jei.api.helpers.IGuiHelper;
 import mezz.jei.api.recipe.RecipeIngredientRole;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.navigation.ScreenPosition;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.TooltipFlag;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
-/** A fixed minimum-level label next to a JEI slot containing every eligible representative.
+/** Minimum-level text with a visible JEI slot on big pages or a text tooltip on compact pages.
  * @author HowXu {@literal <dev@howxu.cn>}
  */
 public record LevelRecipeLine(Component label, List<ItemStack> candidates) implements JeiRecipeLine {
-    public static final int MINI_SIZE = 8;
     private static final int STANDARD_SIZE = 16, GAP = 2;
 
     public static LevelRecipeLine of(LevelRequirement requirement) {
@@ -52,20 +51,29 @@ public record LevelRecipeLine(Component label, List<ItemStack> candidates) imple
                 .map(state -> new ItemStack(state.getBlock().asItem())).orElse(ItemStack.EMPTY);
     }
 
-    public void bind(IRecipeLayoutBuilder builder, int left, int right, int y, int labelWidth, boolean compact) {
+    public void bind(IRecipeLayoutBuilder builder, int left, int right, int y, int labelWidth) {
         if (candidates.isEmpty()) return;
-        int size = compact ? MINI_SIZE : STANDARD_SIZE;
-        int x = Math.min(left + (int) Math.ceil(labelWidth * RecipeText.SCALE) + GAP, right - size);
+        int x = Math.min(left + (int) Math.ceil(labelWidth * RecipeText.SCALE) + GAP, right - STANDARD_SIZE);
         var slot = builder.addSlot(RecipeIngredientRole.RENDER_ONLY, x, y);
-        if (compact) slot.setCustomRenderer(VanillaTypes.ITEM_STACK, MINI_RENDERER);
-        else slot.setStandardSlotBackground();
+        slot.setStandardSlotBackground();
         slot.addItemStacks(candidates);
     }
 
+    public void addTextTooltip(IRecipeExtrasBuilder builder, IGuiHelper guiHelper, Font font, int x, int y, int width) {
+        if (candidates.isEmpty()) return;
+        var visible = font.substrByWidth(label, width);
+        int hoverWidth = (int) Math.ceil(font.width(visible) * RecipeText.SCALE);
+        if (hoverWidth == 0) return;
+        // Keep the slot detached: JEI supplies its full tooltip without drawing or indexing an icon.
+        var slot = guiHelper.createRecipeSlotDrawable(RecipeIngredientRole.RENDER_ONLY,
+                acceptor -> acceptor.addItemStacks(candidates), Set.of(), 0);
+        builder.addTooltipArea(x, y, hoverWidth, (int) Math.ceil(font.lineHeight * RecipeText.SCALE))
+                .setTooltip(slot::getTooltip);
+    }
+
     @Override public void draw(GuiGraphicsExtractor graphics, int x, int y, int width) {
-        int reserve = candidates.isEmpty() ? 0 : (int) Math.ceil((MINI_SIZE + GAP) / RecipeText.SCALE);
         var font = Minecraft.getInstance().font;
-        graphics.text(font, Language.getInstance().getVisualOrder(font.substrByWidth(label, width - reserve)), x, y, 0xFF404040, false);
+        graphics.text(font, Language.getInstance().getVisualOrder(font.substrByWidth(label, width)), x, y, 0xFF404040, false);
     }
 
     public static IRecipeWidget bigLabel(LevelRequirement requirement, int left, int right, int slotY) {
@@ -83,22 +91,4 @@ public record LevelRecipeLine(Component label, List<ItemStack> candidates) imple
             }
         };
     }
-
-    private static final IIngredientRenderer<ItemStack> MINI_RENDERER = new IIngredientRenderer<>() {
-        @Override public int getWidth() { return MINI_SIZE; }
-        @Override public int getHeight() { return MINI_SIZE; }
-
-        @Override public void render(GuiGraphicsExtractor graphics, ItemStack stack) {
-            graphics.pose().pushMatrix();
-            graphics.pose().scale((float) MINI_SIZE / STANDARD_SIZE);
-            graphics.fakeItem(stack, 0, 0);
-            graphics.pose().popMatrix();
-        }
-
-        @Override @SuppressWarnings("removal")
-        public List<Component> getTooltip(ItemStack stack, TooltipFlag flag) {
-            var minecraft = Minecraft.getInstance();
-            return stack.getTooltipLines(Item.TooltipContext.of(minecraft.level), minecraft.player, flag);
-        }
-    };
 }

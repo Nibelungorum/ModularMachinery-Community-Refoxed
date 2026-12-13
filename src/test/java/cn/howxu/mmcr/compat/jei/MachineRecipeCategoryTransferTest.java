@@ -11,16 +11,25 @@ import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
+import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
 import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import cn.howxu.mmcr.test.TestBootstrap;
+import mezz.jei.api.gui.builder.IIngredientAcceptor;
 import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
 import mezz.jei.api.gui.builder.IRecipeSlotBuilder;
+import mezz.jei.api.gui.builder.ITooltipBuilder;
+import mezz.jei.api.gui.ingredient.IRecipeSlotDrawable;
+import mezz.jei.api.gui.widgets.IDrawableWidget;
+import mezz.jei.api.gui.widgets.IRecipeExtrasBuilder;
+import mezz.jei.api.gui.widgets.IRecipeWidgetTooltipCallback;
+import mezz.jei.api.helpers.IGuiHelper;
 import mezz.jei.api.ingredients.IIngredientRenderer;
 import mezz.jei.api.ingredients.IIngredientType;
 import mezz.jei.api.recipe.RecipeIngredientRole;
 import mekanism.client.recipe_viewer.jei.MekanismJEI;
+import net.minecraft.client.gui.Font;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
@@ -28,6 +37,7 @@ import net.minecraft.core.component.DataComponentMap;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FormattedText;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.item.ItemStack;
@@ -51,6 +61,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -154,7 +165,7 @@ class MachineRecipeCategoryTransferTest {
     }
 
     @Test
-    void levelRequirementBindsAllCandidatesToOneNativeSlotOfTheVisibleRow() {
+    void levelRequirementOffersTheSameCandidatesInBigSlotsAndCompactText() {
         TestBootstrap.beginRegistration();
         Identifier typeId = MMCR.id("slot_coil_type");
         Identifier copperId = MMCR.id("slot_copper");
@@ -183,25 +194,60 @@ class MachineRecipeCategoryTransferTest {
         });
 
         for (var fixed : FixedRecipeLayout.values()) {
-            slots.clear();
-            fixed.bindLevelSlots(recipeLayoutBuilder(slots), MachineRecipeCategory.compactLines(display, fixed.textRows()), label -> 300);
-            assertThat(slots).singleElement().satisfies(slot -> {
-                assertThat(slot.role()).isEqualTo(RecipeIngredientRole.RENDER_ONLY);
-                assertThat(slot.standardBackground()).isFalse();
-                assertThat(slot.renderer.getWidth()).isEqualTo(8);
-                assertThat(slot.renderer.getHeight()).isEqualTo(8);
-                assertThat(slot.y()).isEqualTo(fixed == FixedRecipeLayout.SMALL ? 55 : 73);
-                assertThat(slot.x() + slot.renderer.getWidth()).isEqualTo(fixed == FixedRecipeLayout.SMALL ? 147 : 160);
-                assertThat(slot.itemStacks()).extracting(ItemStack::getItem).containsExactly(Blocks.IRON_BLOCK.asItem(), Blocks.GOLD_BLOCK.asItem());
-            });
+            var lines = MachineRecipeCategory.compactLines(display, fixed.textRows());
+            assertThat(lines).filteredOn(LevelRecipeLine.class::isInstance).singleElement().satisfies(line ->
+                    assertThat(((LevelRecipeLine) line).candidates()).extracting(ItemStack::getItem)
+                            .containsExactly(Blocks.IRON_BLOCK.asItem(), Blocks.GOLD_BLOCK.asItem()));
         }
 
         var hosted = MachineRecipeDisplay.from(MachineRecipe.fromCanonical(recipe.id(), recipe.recipePoolId(), 20,
                 List.of(requirement), List.of(), List.of(), 0, 1, false, false, false, Set.of(MMCR.id("host"))));
-        slots.clear();
-        var small = FixedRecipeLayout.SMALL;
-        small.bindLevelSlots(recipeLayoutBuilder(slots), MachineRecipeCategory.compactLines(hosted, small.textRows()), label -> 40);
-        assertThat(slots).isEmpty();
+        assertThat(MachineRecipeCategory.compactLines(hosted, FixedRecipeLayout.SMALL.textRows()))
+                .noneMatch(LevelRecipeLine.class::isInstance);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void compactLevelTooltipUsesOnlyVisibleTextAndForwardsJeisRichTooltip() {
+        var line = new LevelRecipeLine(Component.literal("Coils: Iron"),
+                List.of(new ItemStack(Blocks.IRON_BLOCK), new ItemStack(Blocks.GOLD_BLOCK)));
+        var font = new Font(null) {
+            @Override public FormattedText substrByWidth(FormattedText text, int width) {
+                return FormattedText.of(text.getString().substring(0, Math.min(width / 5, text.getString().length())));
+            }
+            @Override public int width(FormattedText text) { return text.getString().length() * 5; }
+        };
+        var loader = getClass().getClassLoader();
+        var capture = new CapturedSlot(RecipeIngredientRole.RENDER_ONLY, 0, 0);
+        List<ITooltipBuilder> forwarded = new ArrayList<>();
+        var helper = (IGuiHelper) Proxy.newProxyInstance(loader, new Class<?>[]{IGuiHelper.class}, (proxy, method, args) -> {
+            assertThat(method.getName()).isEqualTo("createRecipeSlotDrawable");
+            ((Consumer<IIngredientAcceptor<?>>) args[1]).accept((IRecipeSlotBuilder) recipeSlotBuilder(capture));
+            return Proxy.newProxyInstance(loader, new Class<?>[]{IRecipeSlotDrawable.class}, (slot, call, values) -> {
+                assertThat(call.getName()).isEqualTo("getTooltip");
+                forwarded.add((ITooltipBuilder) values[0]);
+                return null;
+            });
+        });
+        List<Integer> widths = new ArrayList<>();
+        List<IRecipeWidgetTooltipCallback> callbacks = new ArrayList<>();
+        var extras = (IRecipeExtrasBuilder) Proxy.newProxyInstance(loader, new Class<?>[]{IRecipeExtrasBuilder.class}, (proxy, method, args) -> {
+            assertThat(method.getName()).isEqualTo("addTooltipArea");
+            widths.add((int) args[2]);
+            return Proxy.newProxyInstance(loader, new Class<?>[]{IDrawableWidget.class}, (widget, call, values) -> {
+                callbacks.add((IRecipeWidgetTooltipCallback) values[0]);
+                return widget;
+            });
+        });
+        line.addTextTooltip(extras, helper, font, 8, 56, 160);
+        assertThat(capture.itemStacks()).containsExactlyElementsOf(line.candidates());
+        line.addTextTooltip(extras, helper, font, 8, 56, 32);
+        new LevelRecipeLine(line.label(), List.of()).addTextTooltip(extras, helper, font, 8, 56, 160);
+        assertThat(widths).containsExactly(47, 26); // 55px of text, then 30px after clipping, both at 0.85 scale.
+        assertThat(forwarded).isEmpty();
+        var tooltip = (ITooltipBuilder) Proxy.newProxyInstance(loader, new Class<?>[]{ITooltipBuilder.class}, (p, m, a) -> null);
+        callbacks.getFirst().onTooltip(tooltip);
+        assertThat(forwarded).singleElement().isSameAs(tooltip);
     }
 
     private static IRecipeLayoutBuilder recipeLayoutBuilder(List<CapturedSlot> slots) {

@@ -38,7 +38,7 @@ record FixedRecipePage(FixedRecipeLayout layout, MachineRecipeDisplay recipe, Li
             graphics.pose().pushMatrix();
             graphics.pose().translate(TEXT_X, y);
             graphics.pose().scale(RecipeText.SCALE);
-            lines.get(i).draw(graphics, 0, 0, (int) ((right - TEXT_X) / RecipeText.SCALE));
+            lines.get(i).draw(graphics, 0, 0, layout.textWidth(i));
             graphics.pose().popMatrix();
             graphics.disableScissor();
         }

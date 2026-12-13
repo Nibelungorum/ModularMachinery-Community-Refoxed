@@ -6,22 +6,22 @@ import cn.howxu.mmcr.compat.jei.JeiRecipeLine;
 import cn.howxu.mmcr.compat.jei.MachineRecipeDisplay;
 import cn.howxu.mmcr.compat.jei.MachineRecipeLayout;
 import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
+import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
 import cn.howxu.mmcr.internal.client.JeiRecipeLayouts;
 import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
-import mezz.jei.api.gui.drawable.IDrawable;
 import mezz.jei.api.gui.drawable.IScalableDrawable;
 import mezz.jei.api.gui.widgets.IRecipeExtrasBuilder;
+import mezz.jei.api.helpers.IGuiHelper;
 import mezz.jei.api.recipe.RecipeIngredientRole;
 import mezz.jei.api.runtime.IIngredientManager;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.navigation.ScreenPosition;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.function.BiConsumer;
-import java.util.function.ToIntFunction;
 
 /** Fixed JEI machine recipe presets in unscaled content coordinates.
  * @author HowXu {@literal <dev@howxu.cn>}
@@ -81,18 +81,18 @@ public enum FixedRecipeLayout {
         return textY + ROW_HEIGHT * (row + 1) > transfer.y() ? transfer.x() - 2 : WIDTH - TEXT_X;
     }
 
-    public void bindLevelSlots(IRecipeLayoutBuilder builder, List<JeiRecipeLine> visibleLines, ToIntFunction<Component> labelWidth) {
-        for (int row = 0; row < visibleLines.size(); row++) {
-            if (visibleLines.get(row) instanceof LevelRecipeLine level) {
-                int y = textY + row * ROW_HEIGHT - 1;
-                level.bind(builder, TEXT_X, rowRight(row), y, labelWidth.applyAsInt(level.label()), true);
-            }
-        }
+    int textWidth(int row) {
+        return (int) ((rowRight(row) - TEXT_X) / RecipeText.SCALE);
     }
 
-    public void addExtras(IRecipeExtrasBuilder builder, MachineRecipeDisplay recipe, IDrawable frame,
+    public void addExtras(IRecipeExtrasBuilder builder, MachineRecipeDisplay recipe, IGuiHelper guiHelper,
                           IIngredientManager ingredients, List<JeiRecipeLine> lines) {
-        builder.addWidget(new FixedRecipePage(this, recipe, grids(recipe), frame, ingredients, lines));
+        builder.addWidget(new FixedRecipePage(this, recipe, grids(recipe), guiHelper.getSlotDrawable(), ingredients, lines));
+        for (int row = 0; row < lines.size(); row++) {
+            if (lines.get(row) instanceof LevelRecipeLine level) {
+                level.addTextTooltip(builder, guiHelper, Minecraft.getInstance().font, TEXT_X, textY + row * ROW_HEIGHT, textWidth(row));
+            }
+        }
         builder.addAnimatedRecipeArrowWidget(200).setPosition(82, GRID_TOP + (gridRows * FixedRecipeGrid.STEP - 16) / 2);
     }
 }
