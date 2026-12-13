@@ -15,6 +15,8 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import mezz.jei.api.recipe.RecipeIngredientRole;
@@ -139,6 +141,22 @@ class MachineRecipeLayoutTest {
 
         assertThat(layout.levelRequirementY(MachineRecipeDisplay.from(recipe), 0))
                 .isEqualTo(layout.durationTextY() + 20);
+    }
+
+    @Test
+    void environmentRowsSeparateTheHostFromStageAndDoNotReserveSlots() {
+        var display = MachineRecipeDisplay.from(MachineRecipe.fromCanonical(MMCR.id("location"), MMCR.id("pool"), 20,
+                List.of(PositionRequirement.of(null, "[4,)", null), new TimeRequirement(List.of("[0,9000]")), StageRequirement.input(2)),
+                List.of(), List.of(), 0, 1, false, false, false, Set.of(MMCR.id("host"))));
+        var layout = MachineRecipeLayout.forDisplay(display, 4);
+        var first = layout.environmentRow(display, 0);
+        var second = layout.environmentRow(display, 1);
+        assertThat(first.top()).isEqualTo(layout.hostRequirementTextY() + 10);
+        assertThat(first.bottom()).isEqualTo(second.top());
+        assertThat(first.right()).isLessThan(layout.transferButtonX());
+        assertThat(second.bottom()).isEqualTo(layout.stageRequirementTextY(display));
+        assertThat(layout.informationTextY(display)).isEqualTo(second.bottom() + 10);
+        assertThat(display.entries()).isEmpty();
     }
 
     @Test

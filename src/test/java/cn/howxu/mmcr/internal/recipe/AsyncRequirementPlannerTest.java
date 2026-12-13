@@ -59,6 +59,8 @@ import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentSnapshot;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
 import cn.howxu.mmcr.internal.capability.EnergyHatchCapability;
 import cn.howxu.mmcr.internal.capability.FluidHatchCapability;
@@ -373,6 +375,28 @@ class AsyncRequirementPlannerTest {
         assertThat(result.requiresMainThreadReplan()).isFalse();
         assertThat(matches).hasValue(capturedMatches);
         assertThat(itemQueries).hasValue(capturedItemQueries);
+    }
+
+    @Test
+    void same_inputs_use_the_environment_of_each_capture_even_when_definitions_are_cached() throws Exception {
+        var iron = searchInput(Ingredient.of(Items.IRON_INGOT), 1, 1F);
+        var day = searchRecipe("day", List.of(iron, new TimeRequirement(List.of("[0,6000]"))));
+        var night = searchRecipe("night", List.of(iron, new TimeRequirement(List.of("[18000,23999]"))));
+        var cache = new EffectiveRecipeSet.Cache();
+        installCurrentServerForTesting();
+        try {
+            for (int tick : List.of(18000, 5, 12000)) {
+                var environment = new EnvironmentSnapshot(MMCR.id("world"), BlockPos.ZERO, null, Set.of(), false, null, tick);
+                var request = AsyncRequirementPlanner.captureRecipeSearch(searchSnapshot(), List.of(day, night), 1,
+                        searchCapabilities(false), List.of(), 0, cache, environment);
+                var result = CompletableFuture.supplyAsync(() -> request.search(1)).join();
+                if (tick == 12000) assertThat(result.missed().failure().reason()).isEqualTo(BuiltinFailureReasons.TIME_MISMATCH);
+                else assertThat(result.matches()).singleElement().satisfies(candidate ->
+                        assertThat(candidate.recipe().id()).isEqualTo(tick == 5 ? day.id() : night.id()));
+            }
+        } finally {
+            clearCurrentServerForTesting();
+        }
     }
 
     @Test

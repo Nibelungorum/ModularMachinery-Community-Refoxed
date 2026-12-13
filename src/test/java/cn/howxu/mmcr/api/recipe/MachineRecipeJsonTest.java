@@ -17,6 +17,7 @@ import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.RegistryAccess;
@@ -59,6 +60,44 @@ class MachineRecipeJsonTest {
                 ItemStack.EMPTY, ModifierDefinition.EMPTY));
         TestBootstrap.freezeRegistration();
         registries = VanillaRegistries.createLookup();
+    }
+
+    @Test
+    void environmentDeclarationsAreInputPredicatesNotIngredients() {
+        var json = recipeJson();
+        json.add("requirements", JsonParser.parseString("""
+                [{"type":"minecraft:dimension","dimensions":["minecraft:overworld"]},
+                 {"type":"minecraft:biome","biomes":["minecraft:desert","#c:is_hot"],"blacklist":true},
+                 {"type":"minecraft:position","y":"[-64,0)"},
+                 {"type":"minecraft:weather","weather":["rain","thunder"]},
+                 {"type":"minecraft:time","time":["[18000,24000]","[0,6000]"]}]
+                """));
+        var recipe = MachineRecipeJson.parse(id("environment"), json, registries);
+        assertThat(recipe.requirements()).hasSize(5).allMatch(value -> value.io().isInput() && !value.participatesInSearch()
+                && !value.paysAtStart() && !value.displaysIngredientSlot() && !value.countsForSpecificity());
+        for (var entry : json.getAsJsonArray("requirements")) {
+            entry.getAsJsonObject().addProperty("io", "output");
+            assertThatThrownBy(() -> MachineRecipeJson.parse(id("environment"), json, registries))
+                    .isInstanceOf(MachineRecipeJson.RecipeJsonException.class);
+            entry.getAsJsonObject().remove("io");
+        }
+    }
+
+    @Test
+    void rejectsInvalidEnvironmentSelectorsInsteadOfDroppingTheirRestrictions() {
+        var json = recipeJson();
+        for (String entry : List.of(
+                "{\"type\":\"minecraft:dimension\",\"dimensions\":[]}",
+                "{\"type\":\"minecraft:biome\",\"biomes\":[\"#\"]}",
+                "{\"type\":\"minecraft:weather\",\"weather\":[\"snow\"]}",
+                "{\"type\":\"minecraft:position\",\"x\":\"(,)\"}",
+                "{\"type\":\"minecraft:position\",\"y\":\"[4,)\",\"blacklist\":true}",
+                "{\"type\":\"minecraft:time\",\"time\":[\"[0,6000]\"],\"blacklist\":true}",
+                "{\"type\":\"minecraft:time\",\"time\":[\"[18000,0]\"]}")) {
+            json.add("requirements", JsonParser.parseString("[" + entry + "]"));
+            assertThatThrownBy(() -> MachineRecipeJson.parse(id("invalid_environment"), json, registries))
+                    .as(entry).isInstanceOf(MachineRecipeJson.RecipeJsonException.class);
+        }
     }
 
     @Test

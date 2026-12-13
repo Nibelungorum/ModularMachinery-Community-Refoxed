@@ -77,6 +77,8 @@ public final class GameTestRegistry {
         register(event, "controller_placement_required_vertical", 20, ControllerPlacementGameTest::requiredVerticalPlacementFollowsPitchSign);
         register(event, "controller_placement_without_player", 20, ControllerPlacementGameTest::placementWithoutPlayerUsesReferenceFallbacks);
         register(event, "async_search_components_and_stack_limits", 20, RecipeSearchGameTest::componentPredicatesAndOutputStackLimits);
+        register(event, "async_search_environment", 20, RecipeSearchGameTest::environmentAtController);
+        register(event, "java_environment_recipes", 20, StartupRegistryReferenceGameTest::javaEnvironmentRecipes);
         if (ModList.get().isLoaded("mekanism")) {
             register(event, "async_search_chemical_and_heat", 20, RecipeSearchGameTest::chemicalAndHeatMatchNativeHandlers);
             register(event, "async_search_zero_consume_large_parallelism", 20, RecipeSearchGameTest::zeroConsumeCatalystsAllowLargeParallelism);
@@ -136,6 +138,7 @@ public final class GameTestRegistry {
         if (ModList.get().isLoaded("kubejs")) {
             register(event, "status_blocks_recipe_and_shared_cleanup", 250, StatusBlockGameTest::recipeAndSharedCleanup);
             register(event, "status_blocks_do_not_load_chunks", 100, StatusBlockGameTest::doesNotLoadChunks);
+            register(event, "kubejs_environment_requirements", 20, StartupRegistryReferenceGameTest::environmentRequirements);
             register(event, "startup_kubejs_registry_references", 20,
                     StartupRegistryReferenceGameTest::kubejsReferencesResolveAfterRegistryCallbacks);
         }

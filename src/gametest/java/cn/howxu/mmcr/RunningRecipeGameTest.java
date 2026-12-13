@@ -547,7 +547,7 @@ public final class RunningRecipeGameTest {
         });
     }
 
-    private static MachineControllerBlockEntity retainedInputController(GameTestHelper helper) {
+    public static MachineControllerBlockEntity retainedInputController(GameTestHelper helper) {
         for (int x = 0; x < 3; x++) for (int z = 0; z < 3; z++) {
             helper.setBlock(new BlockPos(x, 1, z), ModBlocks.CASING.get().defaultBlockState());
         }

@@ -15,6 +15,7 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.compat.ae2lt.LightningOutput;
 import cn.howxu.mmcr.compat.ae2lt.LightningRecipeTypes;
 import cn.howxu.mmcr.compat.ae2lt.LightningRequirement;
@@ -74,6 +75,18 @@ class LightningRecipeDisplayTest {
     @AfterEach
     void restoreLevels() {
         MachineLevelRegistry.installSnapshot(previousTypes, previousLevels);
+    }
+
+    @Test
+    void environmentRowsFollowLightningWithoutJoiningItsTooltipOrIngredientIndex() {
+        var display = display(List.of(LightningRequirement.input(LightningTier.HIGH_VOLTAGE, 17L),
+                new TimeRequirement(List.of("[0,6000]"))), Set.of());
+        var layout = MachineRecipeLayout.forDisplay(display, 4);
+        var row = layout.environmentRow(display, 0);
+        assertThat(row.top()).isEqualTo(layout.lightningTextY(display) + 10);
+        assertThat(MachineRecipeCategory.lightningTooltip(display, layout, row.left(), row.top())).isEmpty();
+        assertThat(layout.levelRequirementSlotY(display, 0)).isEqualTo(row.bottom());
+        assertThat(JeiRecipeLine.Registry.lines(display)).hasSize(1);
     }
 
     @Test

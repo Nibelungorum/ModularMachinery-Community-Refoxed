@@ -11,6 +11,7 @@ import cn.howxu.mmcr.api.recipe.CustomRecipeIo;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherType;
 import cn.howxu.mmcr.api.recipe.component.DataComponentPredicateSet;
 import cn.howxu.mmcr.api.recipe.component.ComponentPredicate;
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
@@ -218,6 +219,15 @@ class PublicRecipeBuilderTest {
             assertThat(level.typeId()).isEqualTo(TEST_LEVEL_TYPE);
             assertThat(level.levelId()).isEqualTo(TEST_LEVEL);
         });
+    }
+
+    @Test
+    void environment_shortcuts_append_in_declaration_order() {
+        var definition = MachineRecipeBuilder.recipe(id("environment")).recipePool(id("machine")).stageRequirement(1)
+                .dimensionRequirement(id("moon")).biomeRequirement(id("oasis")).positionRequirement(null, "[4,)", null)
+                .weatherRequirement(WeatherType.CLEAR).timeRequirement("[0,6000]").build();
+        assertThat(definition.requirements()).extracting(r -> r.type().id().getPath())
+                .containsExactly("stage", "dimension", "biome", "position", "weather", "time");
     }
 
     @Test

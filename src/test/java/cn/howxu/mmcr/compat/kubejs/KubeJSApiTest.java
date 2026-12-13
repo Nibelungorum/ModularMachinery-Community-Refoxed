@@ -21,6 +21,11 @@ import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.BiomeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherType;
 import com.google.gson.JsonElement;
 import com.mojang.serialization.JsonOps;
 import cn.howxu.mmcr.registry.ModBlocks;
@@ -356,6 +361,36 @@ class KubeJSApiTest {
 
         assertThat(requirement).isEqualTo(
                 cn.howxu.mmcr.api.recipe.requirement.LevelRequirement.input(TEST_LEVEL_TYPE, TEST_LEVEL));
+    }
+
+    @Test
+    void rhino_environment_shortcuts_append_and_constructors_can_replace_the_list() {
+        var context = new ContextFactory().enter();
+        var scope = context.initStandardObjects();
+        var builder = new MachineRecipeBuilderJS("mmcr:environment");
+        ScriptableObject.putProperty(scope, "api", api, context);
+        ScriptableObject.putProperty(scope, "builder", builder, context);
+        context.evaluateString(scope, """
+                builder.addRequirement(api.stageRequirement(2)).dimensionRequirement('minecraft:overworld')
+                  .biomeRequirement(['minecraft:desert', '#c:is_hot'], true).positionRequirement({y:'[4,)'})
+                  .weatherRequirement(['rain', 'thunder']).timeRequirement(['[18000,24000]', '[0,6000]']);
+                """, "environment-builder", 1, null);
+        assertThat(builder.requirements).extracting(r -> r.type().id().getPath())
+                .containsExactly("stage", "dimension", "biome", "position", "weather", "time");
+        assertThat(((BiomeRequirement) builder.requirements.get(2)).blacklist()).isTrue();
+        assertThat(((TimeRequirement) builder.requirements.getLast()).periods()).containsExactly(new TimeRequirement.Period(18000, 6000));
+        context.evaluateString(scope, """
+                const worlds = api.dimensionRequirement(['minecraft:overworld','minecraft:the_nether']);
+                builder.requirements([worlds, api.biomeRequirement('#c:is_hot'), api.positionRequirement({y:'(,0)'}),
+                    api.weatherRequirement('clear', true), api.timeRequirement('[3000,6000]')]);
+                builder.addRequirement(worlds);
+                """, "environment-factories", 1, null);
+        assertThat(builder.requirements.getFirst()).isSameAs(builder.requirements.getLast());
+        assertThat(builder.requirements.get(2)).isEqualTo(PositionRequirement.of(null, "(,0)", null));
+        assertThat(((WeatherRequirement) builder.requirements.get(3)).acceptedWeather()).containsExactly(WeatherType.RAIN, WeatherType.THUNDER);
+        assertThatThrownBy(() -> api.weatherRequirement("snow")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> api.timeRequirement("[18000,0]")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> api.positionRequirement(Map.of("blacklist", "true", "y", "[4,)"))).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
