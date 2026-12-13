@@ -1,6 +1,8 @@
 package cn.howxu.mmcr.compat.jei;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.compat.jei.RecipeSlotLayout.Arrow;
@@ -129,11 +131,14 @@ public record MachineRecipeLayout(
                 - JeiRecipeLine.Registry.lines(display).size());
     }
 
+    public ScreenRectangle environmentRow(MachineRecipeDisplay display, int index) {
+        int y = hostRequirementTextY + (display.requiredHostIds().isEmpty() ? 0 : TEXT_LINE_SPACING);
+        return new ScreenRectangle(durationTextX, y + EnvironmentRecipeLine.HEIGHT * index,
+                transferButtonX - 2 - durationTextX, EnvironmentRecipeLine.HEIGHT);
+    }
+
     public int levelRequirementSlotY(MachineRecipeDisplay display, int index) {
-        int metadataY = display.requiredHostIds().isEmpty()
-                ? durationTextY + TEXT_LINE_SPACING * metadataLineCount(display)
-                : hostRequirementTextY + TEXT_LINE_SPACING;
-        return metadataY + SLOT_SIZE * index;
+        return environmentRow(display, display.recipe().environmentRequirements().size()).top() + SLOT_SIZE * index;
     }
 
     public int smartInterfaceTextY(MachineRecipeDisplay display) {
@@ -141,12 +146,7 @@ public record MachineRecipeLayout(
     }
 
     public int stageRequirementTextY(MachineRecipeDisplay display) {
-        int levelCount = display.recipe().levelRequirements().size();
-        if (levelCount > 0) {
-            return levelRequirementSlotY(display, levelCount - 1) + SLOT_SIZE;
-        }
-        return durationTextY + TEXT_LINE_SPACING * (metadataLineCount(display)
-                + (display.requiredHostIds().isEmpty() ? 0 : 1));
+        return levelRequirementSlotY(display, display.recipe().levelRequirements().size());
     }
 
     public int lastMetadataTextY(MachineRecipeDisplay display) {
@@ -162,6 +162,8 @@ public record MachineRecipeLayout(
         if (levelCount > 0) {
             return levelRequirementSlotY(display, levelCount - 1);
         }
+        int environmentCount = display.recipe().environmentRequirements().size();
+        if (environmentCount > 0) return environmentRow(display, environmentCount - 1).top();
         return durationTextY + TEXT_LINE_SPACING * (metadataLineCount(display) - 1
                 + (display.requiredHostIds().isEmpty() ? 0 : 1));
     }

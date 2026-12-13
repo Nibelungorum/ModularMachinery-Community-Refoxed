@@ -47,6 +47,7 @@ import com.google.gson.JsonObject;
 import com.mojang.serialization.Dynamic;
 import com.mojang.serialization.JsonOps;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -369,13 +370,23 @@ public final class MachineRecipeSchema {
         registry.register(MachineRecipeFactory.TYPE, SCHEMA);
     }
 
-    private static void appendRequirement(KubeRecipe recipe, MachineRequirement requirement) {
+    static void appendRequirement(KubeRecipe recipe, MachineRequirement requirement) {
+        var encoded = MachineRequirement.CODEC.encodeStart(JsonOps.INSTANCE, requirement).getOrThrow();
+        // KubeRecipe.serialize() writes the component value back over the raw JSON.
+        for (var value : recipe.getRecipeComponentValues()) {
+            if (value.key != REQUIREMENTS) continue;
+            var current = recipe.getValue(REQUIREMENTS);
+            var next = current == null ? new ArrayList<JsonElement>() : new ArrayList<>(current);
+            next.add(encoded);
+            recipe.setValue(REQUIREMENTS, next);
+            return;
+        }
         JsonArray requirements = recipe.json.getAsJsonArray("requirements");
         if (requirements == null) {
             requirements = new JsonArray();
             recipe.json.add("requirements", requirements);
         }
-        requirements.add(MachineRequirement.CODEC.encodeStart(JsonOps.INSTANCE, requirement).getOrThrow());
+        requirements.add(encoded);
         recipe.save();
     }
 
@@ -449,6 +460,9 @@ public final class MachineRecipeSchema {
 
         @Override
         public JsonElement wrap(RecipeScriptContext cx, @Nullable Object from) {
+            if (from instanceof MachineRequirement requirement) {
+                return MachineRequirement.CODEC.encodeStart(JsonOps.INSTANCE, requirement).getOrThrow();
+            }
             return JsonUtils.of(cx.cx(), from);
         }
 

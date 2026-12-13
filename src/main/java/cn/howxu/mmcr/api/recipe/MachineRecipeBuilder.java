@@ -13,6 +13,12 @@ import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.DimensionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.BiomeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherType;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
 import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.compat.ae2lt.LightningRequirement;
@@ -144,6 +150,11 @@ public final class MachineRecipeBuilder {
     public MachineRecipeBuilder outputChance(ItemStack stack, float chance, DataComponentPredicateSet components) { return requirement(ItemRequirement.output(new ItemOutput(stack, chance, components))); }
     public MachineRecipeBuilder levelRequirement(Identifier typeId, Identifier levelId) { return requirement(new LevelRequirement(typeId, levelId)); }
     public MachineRecipeBuilder stageRequirement(int minStage) { return requirement(new StageRequirement(minStage)); }
+    public MachineRecipeBuilder dimensionRequirement(Identifier id) { return requirement(new DimensionRequirement(List.of(id), false)); }
+    public MachineRecipeBuilder biomeRequirement(Identifier id) { return requirement(new BiomeRequirement(List.of(id), List.of(), false)); }
+    public MachineRecipeBuilder positionRequirement(String x, String y, String z) { return requirement(PositionRequirement.of(x, y, z)); }
+    public MachineRecipeBuilder weatherRequirement(WeatherType... weather) { return requirement(new WeatherRequirement(List.of(weather), false)); }
+    public MachineRecipeBuilder timeRequirement(String... intervals) { return requirement(new TimeRequirement(List.of(intervals))); }
     public MachineRecipeBuilder requiredHost(Identifier hostId) { requiredHosts.add(new RequiredHost(hostId)); return this; }
     public MachineRecipeBuilder requirement(MachineRequirement requirement) { if (requirement == null) throw new IllegalArgumentException("requirement null"); requirements.add(MachineRequirement.copyOf(requirement)); return this; }
     public MachineRecipeBuilder custom(CustomRecipeIo io) {

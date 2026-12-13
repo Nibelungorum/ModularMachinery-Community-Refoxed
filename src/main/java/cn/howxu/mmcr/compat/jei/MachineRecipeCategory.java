@@ -8,6 +8,7 @@ import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
 import cn.howxu.mmcr.client.render.FluidGuiRenderer;
 import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
 import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
 import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import cn.howxu.mmcr.internal.client.RecipeInformationRegistry;
@@ -135,12 +136,13 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
     public int getHeight() {
         var layout = FixedRecipeLayout.forPool(poolId);
         if (layout != null) return layout.height();
-        return switch (Minecraft.getInstance().getWindow().getGuiScale()) {
+        int height = switch (Minecraft.getInstance().getWindow().getGuiScale()) {
             case 1 -> 300;
             case 2 -> 280;
             case 3 -> 220;
             default -> 150;
         };
+        return Math.max(height, JeiRuntimeReloader.environmentHeight(poolId));
     }
 
     @Override
@@ -174,6 +176,10 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
         MachineRecipeLayout layout = MachineRecipeLayout.forDisplay(recipe);
         if (layout.arrow() != null) {
             addRecipeArrow(builder, guiHelper, layout.arrow());
+        }
+        int environmentRow = 0;
+        for (var condition : recipe.recipe().environmentRequirements()) {
+            new EnvironmentRecipeLine(condition).addBig(builder, layout.environmentRow(recipe, environmentRow++));
         }
         int row = 0;
         for (var level : sortedLevelRequirements(recipe.recipe())) {
@@ -317,6 +323,7 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
                 JeiRecipeLine.Registry.lines(recipe).stream(),
                 recipe.requiredHostIds().isEmpty() ? Stream.<RecipeText>empty() : Stream.of(new RecipeText(
                         () -> hostRequirementComponent(recipe, gameTime()), null)),
+                recipe.recipe().environmentRequirements().stream().map(EnvironmentRecipeLine::new),
                 sortedLevelRequirements(recipe.recipe()).stream().map(LevelRecipeLine::of),
                 recipe.recipe().stageRequirements().stream().map(stage -> new RecipeText(stageRequirementLabel(stage))),
                 Stream.concat(recipe.smartInterfaceInputs().stream(), recipe.smartInterfaceOutputs().stream())

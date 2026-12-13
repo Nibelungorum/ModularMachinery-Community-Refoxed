@@ -25,7 +25,12 @@ public final class RequirementHandlerRegistry {
             Identifier.fromNamespaceAndPath("neoforge", "energy"),
             MMCR.id("smart_interface"),
             MMCR.id("level"),
-            MMCR.id("stage"));
+            MMCR.id("stage"),
+            Identifier.withDefaultNamespace("dimension"),
+            Identifier.withDefaultNamespace("biome"),
+            Identifier.withDefaultNamespace("position"),
+            Identifier.withDefaultNamespace("weather"),
+            Identifier.withDefaultNamespace("time"));
 
     private RequirementHandlerRegistry() {
     }
@@ -120,6 +125,11 @@ public final class RequirementHandlerRegistry {
         registerBuiltIn(SmartInterfaceRequirement.TYPE);
         registerBuiltIn(LevelRequirement.TYPE);
         registerBuiltIn(StageRequirement.TYPE);
+        registerBuiltIn(DimensionRequirement.TYPE);
+        registerBuiltIn(BiomeRequirement.TYPE);
+        registerBuiltIn(PositionRequirement.TYPE);
+        registerBuiltIn(WeatherRequirement.TYPE);
+        registerBuiltIn(TimeRequirement.TYPE);
     }
 
     /**

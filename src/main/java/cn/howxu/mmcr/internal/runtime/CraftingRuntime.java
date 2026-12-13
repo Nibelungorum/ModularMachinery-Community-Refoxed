@@ -45,6 +45,7 @@ import cn.howxu.mmcr.api.recipe.EffectiveRecipeResolver;
 import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentCondition;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.machine.definition.MachineBehavior;
@@ -423,7 +424,7 @@ public final class CraftingRuntime {
 
     private long probeHostedPattern(EffectiveRecipe recipe, List<MachineCapability> inputs, BlockPos source, boolean preview) {
         var runtime = controller.executionRuntimeSnapshot();
-        if (AsyncRequirementPlanner.capturedRequirementFailure(runtime, recipe.requirements()) != null) return 0;
+        if (AsyncRequirementPlanner.capturedRequirementFailure(controller, runtime, recipe.requirements()) != null) return 0;
         var context = new CraftingContext(components.capabilitySnapshot(), contextModifiers(runtime))
                 .forPatternStart(inputs, source);
         var facets = prefetchFacets(inputs);
@@ -538,7 +539,7 @@ public final class CraftingRuntime {
         RecipeBehavior behavior = recipeBehavior(runtime);
         if (behavior == null) return null;
         EffectiveRecipe effectiveRecipe = resolve(recipe, runtime);
-        if (AsyncRequirementPlanner.capturedRequirementFailure(runtime, effectiveRecipe.requirements()) != null) return null;
+        if (AsyncRequirementPlanner.capturedRequirementFailure(controller, runtime, effectiveRecipe.requirements()) != null) return null;
         long effectiveParallelism = Math.max(1L, Math.min(requestedParallelism,
                 effectiveRecipe.parallelismLimit()));
         List<MachineRequirement> recipeRequirements = effectiveRecipe.requirements();
@@ -581,7 +582,8 @@ public final class CraftingRuntime {
         runtime = current;
         List<MachineRequirement> requirements = effective.requirements().stream()
                 .map(MachineRequirement::copyOf).toList();
-        if (AsyncRequirementPlanner.capturedRequirementFailure(runtime, requirements) != null) return null;
+        if (AsyncRequirementPlanner.capturedRequirementFailure(runtime, requirements) != null
+                || behavior.hasBeforeStart() && addedEnvironmentFailure(recipeRequirements, requirements) != null) return null;
         List<RecipeEnergyPrefetchFacet> facets = prefetchFacets(requestCapabilities);
         CraftingContext patternContext = new CraftingContext(components.capabilitySnapshot(), contextModifiers(runtime));
         if (requestSource == null) {
@@ -917,7 +919,19 @@ public final class CraftingRuntime {
         if (patternStartReserved || pendingPatternStart != null || pendingPaymentStart != null) {
             return new StartPreparation(PreparationResult.DEFERRED, null);
         }
-        return new StartPreparation(PreparationResult.READY, startContext.snapshot());
+        var execution = startContext.snapshot();
+        var reason = addedEnvironmentFailure(requirements, execution.requirements());
+        if (reason != null) {
+            fail(failure(reason, FailurePhase.RECIPE_START, Map.of()));
+            return new StartPreparation(PreparationResult.FAILED, null);
+        }
+        return new StartPreparation(PreparationResult.READY, execution);
+    }
+
+    // Only predicates introduced by beforeStart lack an admission decision.
+    private @Nullable FailureReason addedEnvironmentFailure(List<MachineRequirement> original, List<MachineRequirement> effective) {
+        var added = effective.stream().filter(r -> r instanceof EnvironmentCondition && !original.contains(r)).toList();
+        return added.isEmpty() ? null : AsyncRequirementPlanner.environmentFailure(controller, added);
     }
 
     private boolean startAttemptCurrent(long lifecycle, RecipeCommitLedger payment) {
@@ -1855,7 +1869,7 @@ public final class CraftingRuntime {
         List<Integer> indexes = new ArrayList<>();
         for (int index = 0; index < requirements.size(); index++) {
             MachineRequirement requirement = requirements.get(index);
-            if (requirement.io() != RecipeModifier.IOType.INPUT) continue;
+            if (requirement.io() != RecipeModifier.IOType.INPUT || requirement instanceof EnvironmentCondition) continue;
             if (!facets.isEmpty() && requirement.prefetchEnergyPerTick().isPresent()) continue;
             indexes.add(index);
         }
@@ -1888,7 +1902,7 @@ public final class CraftingRuntime {
         for (int index = 0; index < source.size(); index++) {
             MachineRequirement requirement = source.get(index);
             if (requirement.io() == RecipeModifier.IOType.INPUT) {
-                if (requirement instanceof StructureCondition) continue;
+                if (requirement instanceof StructureCondition || requirement instanceof EnvironmentCondition) continue;
                 if (hasPrefetches && requirement.prefetchEnergyPerTick().isPresent()) continue;
                 // A zero payment bit records the actual inventory effect, not a future obligation.
                 if (consumedAtStart.contains(index) || retainedInputs.contains(index)) continue;

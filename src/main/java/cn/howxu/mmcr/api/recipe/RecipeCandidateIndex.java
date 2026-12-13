@@ -5,6 +5,7 @@ import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RecipeItemInput;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentCondition;
 import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.Item;
@@ -105,7 +106,7 @@ public final class RecipeCandidateIndex {
     private static Set<Item> exactInputItems(MachineRecipe recipe) {
         Set<Item> requiredItems = new LinkedHashSet<>();
         for (MachineRequirement requirement : recipe.requirements()) {
-            if (requirement instanceof StructureCondition) continue;
+            if (requirement instanceof StructureCondition || requirement instanceof EnvironmentCondition) continue;
             if (!requirement.tags().isEmpty()) return null;
             if (requirement.io() != RecipeModifier.IOType.INPUT) {
                 continue;

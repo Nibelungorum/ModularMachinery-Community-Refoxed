@@ -3,6 +3,8 @@ package cn.howxu.mmcr.internal.runtime;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.recipe.ActiveMachineRecipe;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentCondition;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentSnapshot;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
 import cn.howxu.mmcr.internal.async.MachineAsyncCoordinator;
 import cn.howxu.mmcr.internal.async.MainThreadStep;
@@ -134,9 +136,11 @@ public final class ControllerRecipeRuntime {
                 .filter(recipe -> recipe.recipePoolId().equals(pool) && !occupied(recipe.id())).toList();
         AsyncRequirementPlanner.RecipeSearchRequest request;
         try {
+            var environment = EnvironmentSnapshot.capture(level, controller.getBlockPos(), candidates.stream()
+                    .<EnvironmentCondition>mapMulti((recipe, sink) -> recipe.environmentRequirements().forEach(sink)));
             request = AsyncRequirementPlanner.captureRecipeSearch(snapshot, candidates, 1L,
                     controller.componentRuntime().capabilitySnapshot(), controller.componentRuntime().modifierList(),
-                    RecipeRegistry.catalogForPool(pool).version(), effective);
+                    RecipeRegistry.catalogForPool(pool).version(), effective, environment);
         } catch (RuntimeException exception) {
             MMCR.LOG.warn("Recipe input capture failed at {}", controller.getBlockPos(), exception);
             return;
@@ -393,7 +397,7 @@ public final class ControllerRecipeRuntime {
             var last = delivered && !lane.requiresPatternRequest() ? RecipeRegistry.getRecipe(recipe.getRecipe().id()) : null;
             if (last != null && last.recipePoolId().equals(controller.currentRecipePoolId())
                     && controller.recipeExecutionEligible(level) && lane.slot() != null && freeSlots() > 0 && !occupied(last.id())
-                    && AsyncRequirementPlanner.capturedRequirementFailure(controller.executionRuntimeSnapshot(), last) == null) {
+                    && AsyncRequirementPlanner.capturedRequirementFailure(controller, controller.executionRuntimeSnapshot(), last.requirements()) == null) {
                 // Re-price the remembered ID only. Scope selection is a fresh admission, not yesterday's routing proof.
                 lane.slot().submit(last, controller.getMaxParallelism(), null, paid -> {
                     if (!paid) changed(ResourceAvailabilityNotifier.Reason.INPUT_AVAILABLE);

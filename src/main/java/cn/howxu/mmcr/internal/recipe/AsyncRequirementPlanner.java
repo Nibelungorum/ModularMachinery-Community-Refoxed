@@ -28,6 +28,9 @@ import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentCondition;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentSnapshot;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import cn.howxu.mmcr.api.recipe.CraftingContext;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
@@ -67,7 +70,7 @@ public final class AsyncRequirementPlanner {
                                                            EffectiveRecipeSet.Cache effectiveRecipeCache) {
         return captureRecipeSearch(snapshot, candidates, maxParallelism,
                 new CapabilitySnapshot(capabilities == null ? List.of() : capabilities), modifiers,
-                catalogVersion, effectiveRecipeCache, true);
+                catalogVersion, effectiveRecipeCache, true, null);
     }
 
     /** Captures capabilities together with controller-specific input routing at the main-thread boundary. */
@@ -78,7 +81,16 @@ public final class AsyncRequirementPlanner {
                                                            long catalogVersion,
                                                            EffectiveRecipeSet.Cache effectiveRecipeCache) {
         return captureRecipeSearch(snapshot, candidates, maxParallelism, capabilities, modifiers,
-                catalogVersion, effectiveRecipeCache, false);
+                catalogVersion, effectiveRecipeCache, false, null);
+    }
+
+    public static RecipeSearchRequest captureRecipeSearch(ControllerRuntimeSnapshot snapshot,
+                                                           List<MachineRecipe> candidates, long maxParallelism,
+                                                           CapabilitySnapshot capabilities, List<MachineModifier> modifiers,
+                                                           long catalogVersion, EffectiveRecipeSet.Cache effectiveRecipeCache,
+                                                           @Nullable EnvironmentSnapshot environment) {
+        return captureRecipeSearch(snapshot, candidates, maxParallelism, capabilities, modifiers,
+                catalogVersion, effectiveRecipeCache, false, environment);
     }
 
     private static RecipeSearchRequest captureRecipeSearch(ControllerRuntimeSnapshot snapshot,
@@ -87,7 +99,7 @@ public final class AsyncRequirementPlanner {
                                                             List<MachineModifier> modifiers,
                                                             long catalogVersion,
                                                             EffectiveRecipeSet.Cache effectiveRecipeCache,
-                                                            boolean routingOmitted) {
+                                                            boolean routingOmitted, @Nullable EnvironmentSnapshot environment) {
         List<MachineRecipe> orderedCandidates;
         if (candidates == null || candidates.isEmpty()) orderedCandidates = List.of();
         else if (candidates.size() == 1) {
@@ -100,21 +112,21 @@ public final class AsyncRequirementPlanner {
                             .thenComparing(MachineRecipe::id)).toList();
         }
         return captureOrderedRecipeSearch(snapshot, orderedCandidates, maxParallelism, capabilities, modifiers,
-                catalogVersion, effectiveRecipeCache, routingOmitted);
+                catalogVersion, effectiveRecipeCache, routingOmitted, environment);
     }
 
     static RecipeSearchRequest captureOrderedRecipeSearch(ControllerRuntimeSnapshot snapshot,
                                                          List<MachineRecipe> orderedCandidates, long maxParallelism,
                                                          CapabilitySnapshot capabilities, List<MachineModifier> modifiers,
                                                          long catalogVersion, EffectiveRecipeSet.Cache effectiveRecipeCache,
-                                                         boolean routingOmitted) {
+                                                         boolean routingOmitted, @Nullable EnvironmentSnapshot environment) {
         Machine machine = snapshot.structure().machine() == null
                 ? snapshot.structure().configuredMachine() : snapshot.structure().machine();
         if (machine == null) throw new IllegalStateException("Recipe search has no machine");
         EffectiveRecipeSet effectiveRecipes = effectiveRecipeCache.resolve(snapshot, catalogVersion,
                 orderedCandidates, modifiers);
         RecipeSearchSnapshot values = RecipeSearchCapture.capture(snapshot, catalogVersion, Math.max(1L, maxParallelism),
-                effectiveRecipes.recipes(), capabilities, routingOmitted);
+                effectiveRecipes.recipes(), capabilities, routingOmitted, environment);
         return new RecipeSearchRequest(snapshot, machine.registryName(), snapshot.structure().version(), maxParallelism,
                 orderedCandidates, capabilities, effectiveRecipes, values, MachineModifier.recipeModifiers(modifiers));
     }
@@ -520,6 +532,17 @@ public final class AsyncRequirementPlanner {
     public static @Nullable FailureReason capturedRequirementFailure(ControllerRuntimeSnapshot snapshot,
                                                                         MachineRecipe recipe) {
         return capturedRequirementFailure(snapshot, recipe.requirements());
+    }
+
+    public static @Nullable FailureReason capturedRequirementFailure(BlockEntity controller, ControllerRuntimeSnapshot snapshot,
+                                                                     List<MachineRequirement> requirements) {
+        var failure = capturedRequirementFailure(snapshot, requirements);
+        return failure != null ? failure : environmentFailure(controller, requirements);
+    }
+
+    public static @Nullable FailureReason environmentFailure(BlockEntity controller, List<MachineRequirement> requirements) {
+        var environment = EnvironmentSnapshot.capture(controller.getLevel(), controller.getBlockPos(), requirements.stream());
+        return EnvironmentCondition.firstFailure(environment, requirements);
     }
 
     /** Static conditions also apply to the effective requirements produced by beforeStart. */
