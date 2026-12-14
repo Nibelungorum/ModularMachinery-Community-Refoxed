@@ -65,6 +65,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.resources.Identifier;
@@ -128,6 +129,50 @@ public class AE2PatternInterfaceGameTest {
     private static final BlockPos ENERGY_POS = new BlockPos(3, 0, 2);
     private static final BlockPos REDSTONE_POS = new BlockPos(-1, 0, 0);
     private static final BlockPos CONTROLLER_POS = new BlockPos(0, 0, 4);
+
+    public static void terminalMachineNames(GameTestHelper helper, String portId) {
+        var port = new BlockPos(2, 1, 2);
+        helper.setBlock(port, ModBlocks.BLOCKS.get(portId).get().defaultBlockState());
+        var host = helper.getBlockEntity(port, PatternInterfaceBlockEntity.class);
+        var original = host.getTerminalGroup();
+        var b = terminalController(helper, port, port.north(), "terminal_b");
+        var a = terminalController(helper, port, port.east(), "terminal_a");
+        var duplicate = terminalController(helper, port, port.west(), "terminal_a");
+        var c = terminalController(helper, port, port.south(), "terminal_c");
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(host.linkedControllerPositions().size() == 4,
+                "Four formed controllers share the pattern interface")).thenExecute(() -> {
+            helper.assertTrue(original.equals(host.getTerminalGroup()), "Three machine types restore the interface group");
+            c.invalidateFormedStructure();
+            var first = Component.translatable("machine.mmcr.terminal_a");
+            var pair = first.copy().append(" / ").append(Component.translatable("machine.mmcr.terminal_b"));
+            var group = host.getTerminalGroup();
+            helper.assertTrue(pair.equals(group.name()) && original.icon().equals(group.icon()) && !host.hasCustomName(),
+                    "Two types use translated names in machine ID order without changing the icon or renaming the block");
+            var custom = Component.literal("Workshop");
+            host.setCustomName(custom);
+            helper.assertTrue(custom.equals(host.getTerminalGroup().name()), "Manual name overrides machines");
+            host.setCustomName(null);
+            helper.assertTrue(pair.equals(host.getTerminalGroup().name()), "Clearing the name restores the machine pair");
+            b.invalidateFormedStructure();
+            helper.assertTrue(first.equals(host.getTerminalGroup().name()), "Duplicate controllers share one machine name");
+            duplicate.invalidateFormedStructure();
+            helper.assertTrue(first.equals(host.getTerminalGroup().name()), "One remaining controller keeps its name");
+            a.invalidateFormedStructure();
+            helper.assertTrue(original.equals(host.getTerminalGroup()), "Teardown restores the original interface group");
+        }).thenSucceed();
+    }
+
+    private static MachineControllerBlockEntity terminalController(GameTestHelper helper, BlockPos port, BlockPos pos,
+                                                                    String path) {
+        helper.setBlock(pos, ModBlocks.controllerFor(MMCR.id("test_cube")).get().defaultBlockState()
+                .setValue(MachineControllerBlock.FACING, Direction.SOUTH));
+        var controller = helper.getBlockEntity(pos, MachineControllerBlockEntity.class);
+        var portBlock = new BlockPredicate.OfBlock(helper.getBlockState(port).getBlock());
+        var pattern = new BlockArray(Map.of(port.subtract(pos), portBlock));
+        controller.setMachine(new DynamicMachine(MMCR.id(path), "machine.mmcr." + path, pattern));
+        controller.requestImmediateStructureCheck();
+        return controller;
+    }
 
     public void patternRequestStartsControllerWithRemainingOrdinaryInput(GameTestHelper helper) {
         BlockPos patternPortPos = new BlockPos(1, 2, 0);

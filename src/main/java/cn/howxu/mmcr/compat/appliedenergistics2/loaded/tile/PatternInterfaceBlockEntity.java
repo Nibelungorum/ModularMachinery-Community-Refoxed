@@ -24,6 +24,7 @@ import appeng.menu.locator.MenuHostLocator;
 import cn.howxu.mmcr.api.capability.CapabilitySnapshot;
 import cn.howxu.mmcr.api.capability.MachineCapability;
 import cn.howxu.mmcr.api.capability.storage.ResourceStorage;
+import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.recipe.MachineOutput;
 import cn.howxu.mmcr.compat.appliedenergistics2.loaded.PatternInterfaceCraftingMachine;
 import appeng.api.crafting.IPatternDetails;
@@ -360,7 +361,35 @@ public final class PatternInterfaceBlockEntity extends IOPortBlockEntity
     public PatternContainerGroup getTerminalGroup() {
         if (((PatternLogicKind) kind).readOnlyPatterns()) return PatternProviderLogicHost.super.getTerminalGroup();
         // Keep the display identity separate from getTerminalIcon(), also used by EAEP for upgrade compatibility.
-        return new PatternContainerGroup(AEItemKey.of(getBlockState().getBlock().asItem()), getName(), List.of());
+        return new PatternContainerGroup(AEItemKey.of(getBlockState().getBlock().asItem()), terminalName(), List.of());
+    }
+
+    private Component terminalName() {
+        if (customName != null || level == null) return getName();
+        Machine first = null;
+        Machine second = null;
+        for (var pos : linkedControllerPositions()) {
+            if (!level.hasChunkAt(pos) || !(level.getBlockEntity(pos) instanceof MachineControllerBlockEntity controller)
+                    || !controller.componentRuntime().hasLinkedPort(worldPosition)) continue;
+            var structure = controller.structureSnapshot();
+            var machine = structure.machine();
+            if (!structure.formed() || machine == null) continue;
+            if (first == null) {
+                first = machine;
+                continue;
+            }
+            if (first.registryName().equals(machine.registryName())) continue;
+            if (second == null) second = machine;
+            else if (!second.registryName().equals(machine.registryName())) return getName();
+        }
+        if (first == null) return getName();
+        if (second == null) return first.displayName();
+        if (first.registryName().compareTo(second.registryName()) > 0) {
+            Machine swap = first;
+            first = second;
+            second = swap;
+        }
+        return first.displayName().copy().append(" / ").append(second.displayName());
     }
 
     @Override
