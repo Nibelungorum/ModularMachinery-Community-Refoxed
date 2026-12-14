@@ -104,7 +104,6 @@ public final class FactoryControllerScreen extends AbstractScrollableTextScreen<
                     PacketDistributor.sendToServer(new PktControllerStructureCheckPayload(snapshot.get().controllerPos()));
                     button.setFocused(false);
                 }));
-        structureCheckButton.setIcon(MMCR.id("textures/gui/button/check.png"));
         structureCheckButton.setTooltip(Tooltip.create(Component.translatable("gui.mmcr.controller.check_structure")));
         isolationButton = addRenderableWidget(new IsolationToggleButton(buttonX, buttonY,
                 Component.translatable("mmcr.input_isolation.button"), menu.inputIsolation()::enabled, button -> {
@@ -112,7 +111,6 @@ public final class FactoryControllerScreen extends AbstractScrollableTextScreen<
                     menu.inputIsolation().enabled() ? InputIsolationMenuState.DISABLE : InputIsolationMenuState.ENABLE);
             button.setFocused(false);
         }));
-        isolationButton.setIcon(MMCR.id("textures/gui/button/isolation.png"));
         updateControllerButtons();
     }
 
@@ -123,7 +121,8 @@ public final class FactoryControllerScreen extends AbstractScrollableTextScreen<
     }
 
     private void updateControllerButtons() {
-        boolean showRecipePools = snapshot.get().recipePoolIds().size() > 1;
+        ControllerUiSnapshot value = snapshot.get();
+        boolean showRecipePools = value.recipePoolIds().size() > 1;
         int buttonX = leftPos + imageWidth + ACTION_BUTTON_GAP;
         int buttonY = topPos + ACTION_BUTTON_Y;
         if (recipePoolButton != null) {
@@ -132,6 +131,7 @@ public final class FactoryControllerScreen extends AbstractScrollableTextScreen<
             recipePoolButton.setPosition(buttonX, buttonY);
         }
         if (structureCheckButton != null) {
+            structureCheckButton.setIcon(MachineControllerScreen.structureCheckIcon(value.formed()));
             structureCheckButton.setPosition(buttonX,
                     buttonY + (showRecipePools ? ACTION_BUTTON_SIZE + ACTION_BUTTON_GAP : 0));
         }

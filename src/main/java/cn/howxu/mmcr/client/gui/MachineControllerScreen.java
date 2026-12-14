@@ -33,6 +33,8 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
     private static final int IMAGE_WIDTH = 176;
     private static final int IMAGE_HEIGHT = 213;
     private static final ResourceLocation BACKGROUND = MMCR.id("textures/gui/guicontroller_large.png");
+    private static final ResourceLocation CHECK_ICON = MMCR.id("textures/gui/button/check.png");
+    private static final ResourceLocation CHECK_SUCCESS_ICON = MMCR.id("textures/gui/button/check_success.png");
     private static final NumberFormat NUMBER_FORMAT = NumberFormat.getIntegerInstance();
     static final int STATUS_LABEL_COLOR = ControllerTextLine.DEFAULT_COLOR;
     static final int UNFORMED_STATUS_COLOR = 0xFFFF5555;
@@ -79,7 +81,6 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
                     PacketDistributor.sendToServer(new PktControllerStructureCheckPayload(snapshot.get().controllerPos()));
                     button.setFocused(false);
                 }));
-        structureCheckButton.setIcon(MMCR.id("textures/gui/button/check.png"));
         structureCheckButton.setTooltip(Tooltip.create(Component.translatable("gui.mmcr.controller.check_structure")));
         isolationButton = addRenderableWidget(new IsolationToggleButton(buttonX, topPos + 1,
                 Component.translatable("mmcr.input_isolation.button"), menu.inputIsolation()::enabled, button -> {
@@ -87,7 +88,6 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
                     menu.inputIsolation().enabled() ? InputIsolationMenuState.DISABLE : InputIsolationMenuState.ENABLE);
             button.setFocused(false);
         }));
-        isolationButton.setIcon(MMCR.id("textures/gui/button/isolation.png"));
         updateControllerButtons();
     }
 
@@ -97,8 +97,13 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
         updateControllerButtons();
     }
 
+    static ResourceLocation structureCheckIcon(boolean formed) {
+        return formed ? CHECK_SUCCESS_ICON : CHECK_ICON;
+    }
+
     private void updateControllerButtons() {
-        boolean showRecipePools = snapshot.get().recipePoolIds().size() > 1;
+        ControllerUiSnapshot value = snapshot.get();
+        boolean showRecipePools = value.recipePoolIds().size() > 1;
         int buttonX = leftPos + imageWidth + ACTION_BUTTON_GAP;
         if (recipePoolButton != null) {
             recipePoolButton.visible = showRecipePools;
@@ -106,6 +111,7 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
             recipePoolButton.setPosition(buttonX, topPos + 1);
         }
         if (structureCheckButton != null) {
+            structureCheckButton.setIcon(structureCheckIcon(value.formed()));
             structureCheckButton.setPosition(buttonX,
                     topPos + 1 + (showRecipePools ? ACTION_BUTTON_SIZE + ACTION_BUTTON_GAP : 0));
         }

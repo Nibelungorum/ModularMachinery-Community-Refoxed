@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.client.gui;
 
+import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.internal.menu.InputIsolationMenuState;
 import cn.howxu.mmcr.test.TestBootstrap;
 import net.minecraft.ChatFormatting;
@@ -67,7 +68,7 @@ class IsolationToggleButtonTest {
     }
 
     @Test
-    void visibility_and_tooltip_follow_support_and_confirmed_local_or_full_state() throws Exception {
+    void visibility_icon_and_tooltip_follow_support_and_confirmed_local_or_full_state() throws Exception {
         var state = InputIsolationMenuState.forPort(null);
         var button = new RecordingButton(state);
         button.updateState(state, false);
@@ -77,20 +78,24 @@ class IsolationToggleButtonTest {
         button.updateState(state, false);
         assertThat(button.visible).isTrue();
         assertThat(button.active).isTrue();
+        assertThat(button).extracting("icon").isEqualTo(MMCR.id("textures/gui/button/no_isolation.png"));
         assertThat(tooltipMessage(button)).isEqualTo(Component.translatable("mmcr.input_isolation.port.tooltip",
                 Component.translatable("mmcr.input_isolation.port.disabled",
                         Component.translatable("mmcr.input_isolation.disabled").withStyle(ChatFormatting.RED))));
         state.dataSlot().set(3);
         button.updateState(state, false);
+        assertThat(button).extracting("icon").isEqualTo(MMCR.id("textures/gui/button/isolation.png"));
         assertThat(tooltipMessage(button)).isEqualTo(Component.translatable("mmcr.input_isolation.port.tooltip",
                 Component.translatable("mmcr.input_isolation.port.enabled",
                         Component.translatable("mmcr.input_isolation.enabled").withStyle(ChatFormatting.GREEN))));
         button.updateState(state, true);
+        assertThat(button).extracting("icon").isEqualTo(MMCR.id("textures/gui/button/isolation.png"));
         assertThat(tooltipMessage(button)).isEqualTo(Component.translatable("mmcr.input_isolation.full.tooltip",
                 Component.translatable("mmcr.input_isolation.full.enabled",
                         Component.translatable("mmcr.input_isolation.enabled").withStyle(ChatFormatting.GREEN))));
         state.dataSlot().set(1);
         button.updateState(state, true);
+        assertThat(button).extracting("icon").isEqualTo(MMCR.id("textures/gui/button/no_isolation.png"));
         assertThat(tooltipMessage(button)).isEqualTo(Component.translatable("mmcr.input_isolation.full.tooltip",
                 Component.translatable("mmcr.input_isolation.full.disabled",
                         Component.translatable("mmcr.input_isolation.disabled").withStyle(ChatFormatting.RED))));

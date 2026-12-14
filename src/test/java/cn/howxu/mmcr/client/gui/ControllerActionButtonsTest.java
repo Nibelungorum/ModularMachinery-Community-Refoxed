@@ -37,7 +37,7 @@ class ControllerActionButtonsTest {
     }
 
     @Test
-    void both_screens_compact_and_restore_actions_after_pool_changes() throws Exception {
+    void both_screens_refresh_action_positions_and_icons_after_snapshot_changes() throws Exception {
         for (Class<?> type : List.of(MachineControllerScreen.class, FactoryControllerScreen.class)) {
             Field field = Unsafe.class.getDeclaredField("theUnsafe");
             field.setAccessible(true);
@@ -64,12 +64,12 @@ class ControllerActionButtonsTest {
             setField(screen, "imageWidth", backgroundWidth);
             var update = type.getDeclaredMethod("updateControllerButtons");
             update.setAccessible(true);
+            var kind = type == MachineControllerScreen.class ? ControllerUiSnapshot.Kind.NORMAL : ControllerUiSnapshot.Kind.FACTORY;
             var first = MMCR.id("pool_a");
             var second = MMCR.id("pool_b");
             for (List<ResourceLocation> pools : List.of(List.of(first, second), List.of(first), List.<ResourceLocation>of(),
                     List.of(first, second))) {
-                current.set(snapshot(type == MachineControllerScreen.class
-                        ? ControllerUiSnapshot.Kind.NORMAL : ControllerUiSnapshot.Kind.FACTORY, pools));
+                current.set(snapshot(kind, pools, false));
                 update.invoke(screen);
                 boolean showPools = pools.size() > 1;
                 assertThat(poolButton.visible).isEqualTo(showPools);
@@ -89,13 +89,19 @@ class ControllerActionButtonsTest {
                     assertThat(checkButton.getY()).isEqualTo(poolButton.getY());
                 }
             }
+            for (boolean formed : List.of(false, true, false)) {
+                current.set(snapshot(kind, List.of(first, second), formed));
+                update.invoke(screen);
+                assertThat(checkButton).extracting("icon").isEqualTo(MMCR.id(formed
+                        ? "textures/gui/button/check_success.png" : "textures/gui/button/check.png"));
+            }
         }
     }
 
-    private static ControllerUiSnapshot snapshot(ControllerUiSnapshot.Kind kind, List<ResourceLocation> pools) {
+    private static ControllerUiSnapshot snapshot(ControllerUiSnapshot.Kind kind, List<ResourceLocation> pools, boolean formed) {
         return new ControllerUiSnapshotData(UUID.randomUUID(), 1, true, Level.OVERWORLD, BlockPos.ZERO,
                 new HeaderData(MMCR.id("side_button_fixture"), kind,
-                        ControllerUiSnapshot.Role.NORMAL, Component.empty(), false, false, false,
+                        ControllerUiSnapshot.Role.NORMAL, Component.empty(), formed, false, false,
                         0, null, 0, 1, List.of(), 0, 1, 0, 0, pools,
                         pools.isEmpty() ? null : pools.getFirst(), null, false, Map.of(), List.of()), List.of());
     }
