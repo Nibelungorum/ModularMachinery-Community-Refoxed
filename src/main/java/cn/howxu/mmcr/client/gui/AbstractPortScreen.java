@@ -123,7 +123,6 @@ abstract class AbstractPortScreen<M extends AbstractMachineMenu> extends Abstrac
                     menu.inputIsolation().enabled() ? InputIsolationMenuState.DISABLE : InputIsolationMenuState.ENABLE);
             button.setFocused(false);
         }));
-        isolationButton.setIcon(MMCR.id("textures/gui/button/isolation.png"));
         updateAutoIOWidgets();
     }
 
