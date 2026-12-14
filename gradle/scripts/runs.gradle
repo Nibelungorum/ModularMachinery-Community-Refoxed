@@ -103,6 +103,8 @@ tasks.matching { it.name == 'runGameTestServer' }.configureEach {
 // Exercise the shipped Mekanism example and KubeJS-created fixtures through the real startup lifecycle.
 def prepareRegistryReferenceGameTestScripts = tasks.register('prepareRegistryReferenceGameTestScripts', Copy) {
     from('example') {
+        include 'startup_scripts/environment/Environment_Machine.js'
+        include 'server_scripts/recipe/environment/Environment_Machine.js'
         include 'startup_scripts/mekanism/Registry_References.js'
         include 'server_scripts/structure/mekanism/Registry_References.js'
         include 'server_scripts/recipe/mekanism/Registry_References.js'

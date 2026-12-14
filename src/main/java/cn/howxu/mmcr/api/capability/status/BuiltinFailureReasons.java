@@ -21,6 +21,11 @@ public final class BuiltinFailureReasons {
             "level_insufficient", "gui.mmcr.controller.failure.level_insufficient", 200);
     public static final FailureReason STAGE_INSUFFICIENT = reason(
             "stage_insufficient", "gui.mmcr.controller.failure.stage_insufficient", 200);
+    public static final FailureReason DIMENSION_MISMATCH = reason("dimension_mismatch", "gui.mmcr.controller.failure.dimension_mismatch", 200);
+    public static final FailureReason BIOME_MISMATCH = reason("biome_mismatch", "gui.mmcr.controller.failure.biome_mismatch", 200);
+    public static final FailureReason POSITION_MISMATCH = reason("position_mismatch", "gui.mmcr.controller.failure.position_mismatch", 200);
+    public static final FailureReason WEATHER_MISMATCH = reason("weather_mismatch", "gui.mmcr.controller.failure.weather_mismatch", 200);
+    public static final FailureReason TIME_MISMATCH = reason("time_mismatch", "gui.mmcr.controller.failure.time_mismatch", 200);
     public static final FailureReason MODULE_CONNECTION = reason(
             "module_connection", "gui.mmcr.controller.failure.module_connection", 0);
 
@@ -59,6 +64,11 @@ public final class BuiltinFailureReasons {
             MISSING_ENERGY,
             LEVEL_INSUFFICIENT,
             STAGE_INSUFFICIENT,
+            DIMENSION_MISMATCH,
+            BIOME_MISMATCH,
+            POSITION_MISMATCH,
+            WEATHER_MISMATCH,
+            TIME_MISMATCH,
             MODULE_CONNECTION,
             VERSION_INVALIDATED,
             SMART_INTERFACE_CHANGED,

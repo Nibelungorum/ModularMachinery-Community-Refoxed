@@ -1,6 +1,8 @@
 package cn.howxu.mmcr.compat.jei;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
 import cn.howxu.mmcr.compat.ae2lt.client.LightningJeiDisplay;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
@@ -82,8 +84,15 @@ public record MachineRecipeLayout(
         int metadataHeight = metadataRows.stream().mapToInt(Integer::intValue).sum();
         int metadataY = slots.bottom() + 4;
         int height = categoryHeight(guiScale);
+        boolean hasEnvironment = !display.recipe().environmentRequirements().isEmpty();
+        if (hasEnvironment) {
+            // Grow ordinary recipes to fit, but keep long detail lists in the existing whole-row pager.
+            int fullHeight = metadataY + metadataHeight + 4;
+            int pageHeight = metadataY + SLOT_SIZE + PAGE_FOOTER_HEIGHT + 4;
+            height = Math.max(height, fullHeight <= categoryHeight(1) ? fullHeight : pageHeight);
+        }
         int viewportHeight = height - metadataY - 2;
-        List<MetadataPage> pages = metadataHeight > categoryHeight(guiScale) - 30
+        List<MetadataPage> pages = metadataHeight > (hasEnvironment ? viewportHeight : height - 30)
                 && viewportHeight >= SLOT_SIZE + PAGE_FOOTER_HEIGHT + 2
                 ? metadataPages(metadataRows, metadataY, viewportHeight - PAGE_FOOTER_HEIGHT - 2) : List.of();
         List<TextPlan> sourceLines = sourceTextLines(entries, metadataY);
@@ -140,6 +149,7 @@ public record MachineRecipeLayout(
         for (int index = 0; index < detailCount; index++) heights.add(TEXT_LINE_SPACING);
         entries.stream().filter(MachineRecipeLayout::isMana).forEach(entry -> heights.add(TEXT_LINE_SPACING));
         if (!display.requiredHostIds().isEmpty()) heights.add(TEXT_LINE_SPACING);
+        display.recipe().environmentRequirements().forEach(entry -> heights.add(EnvironmentRecipeLine.HEIGHT));
         int levels = display.recipe().levelRequirements().size();
         for (int index = 0; index < levels; index++) {
             heights.add(SLOT_SIZE);
@@ -255,11 +265,14 @@ public record MachineRecipeLayout(
         return levelRequirementSlotY(display, index);
     }
 
+    public ScreenRectangle environmentRow(MachineRecipeDisplay display, int index) {
+        int y = hostRequirementTextY + (display.requiredHostIds().isEmpty() ? 0 : TEXT_LINE_SPACING);
+        return new ScreenRectangle(durationTextX, y + EnvironmentRecipeLine.HEIGHT * index,
+                transferButtonX - 2 - durationTextX, EnvironmentRecipeLine.HEIGHT);
+    }
+
     public int levelRequirementSlotY(MachineRecipeDisplay display, int index) {
-        int metadataY = display.requiredHostIds().isEmpty()
-                ? hostRequirementTextY
-                : hostRequirementTextY + TEXT_LINE_SPACING;
-        return metadataY + SLOT_SIZE * index;
+        return environmentRow(display, display.recipe().environmentRequirements().size()).top() + SLOT_SIZE * index;
     }
 
     public int smartInterfaceTextY(MachineRecipeDisplay display) {
@@ -280,11 +293,7 @@ public record MachineRecipeLayout(
     }
 
     public int stageRequirementTextY(MachineRecipeDisplay display) {
-        int levelCount = display.recipe().levelRequirements().size();
-        if (levelCount > 0) {
-            return levelRequirementSlotY(display, levelCount - 1) + SLOT_SIZE;
-        }
-        return hostRequirementTextY + TEXT_LINE_SPACING * (display.requiredHostIds().isEmpty() ? 0 : 1);
+        return levelRequirementSlotY(display, display.recipe().levelRequirements().size());
     }
 
     public int lastMetadataTextY(MachineRecipeDisplay display) {
@@ -300,6 +309,8 @@ public record MachineRecipeLayout(
         if (levelCount > 0) {
             return levelRequirementSlotY(display, levelCount - 1);
         }
+        int environmentCount = display.recipe().environmentRequirements().size();
+        if (environmentCount > 0) return environmentRow(display, environmentCount - 1).top();
         return hostRequirementTextY + TEXT_LINE_SPACING * (display.requiredHostIds().isEmpty() ? -1 : 0);
     }
 

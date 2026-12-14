@@ -349,6 +349,10 @@ public final class RuntimeTestFixtures {
         testLevel.loadedChunks = Set.copyOf(loadedChunks);
     }
 
+    public static void setOverworldTime(Level level, long time) {
+        ((TestServerLevel) level).overworldTime = time;
+    }
+
     public static void advanceGameTime(Level level) {
         if (!(level instanceof TestServerLevel testLevel)) throw new IllegalArgumentException("Unexpected test level");
         testLevel.gameTime = Math.max(1L, testLevel.gameTime) + 1L;
@@ -491,6 +495,7 @@ public final class RuntimeTestFixtures {
         private Map<BlockPos, Integer> directSignals = new HashMap<>();
         private Set<Long> loadedChunks;
         private long gameTime;
+        private long overworldTime;
         private TickRateManager tickRateManager;
 
         private TestServerLevel() {
@@ -526,6 +531,7 @@ public final class RuntimeTestFixtures {
         }
 
         @Override public long getGameTime() { return Math.max(1L, gameTime); }
+        @Override public long getDayTime() { return overworldTime; }
 
         @Override public TickRateManager tickRateManager() { return tickRateManager; }
 

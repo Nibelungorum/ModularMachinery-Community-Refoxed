@@ -15,7 +15,12 @@ public final class MachineRecipeFactory {
     /** Script-authored recipes (including event.custom) use one lane.
      * @author HowXu {@literal <dev@howxu.cn>}
      */
-    public static final class ScriptRecipe extends KubeRecipe {
+    public static final class ScriptRecipe extends KubeRecipe implements EnvironmentRecipeJS<ScriptRecipe> {
+        @Override public ScriptRecipe addRequirement(MachineRequirement requirement) {
+            MachineRecipeSchema.appendRequirement(this, requirement);
+            return this;
+        }
+
         @Override
         public void deserialize(boolean merge) {
             clampScriptQuota();

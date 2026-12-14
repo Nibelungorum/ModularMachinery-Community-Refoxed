@@ -3,6 +3,7 @@ package cn.howxu.mmcr.compat.jei.recipe.layout;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.compat.jei.JeiRecipeBackground;
 import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
 import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
 import cn.howxu.mmcr.compat.jei.MachineRecipeDisplay;
 import cn.howxu.mmcr.compat.jei.MachineRecipeLayout;
@@ -88,7 +89,9 @@ public enum FixedRecipeLayout {
                           IIngredientManager ingredients, List<RecipeText> lines) {
         builder.addWidget(new FixedRecipePage(this, recipe, grids(recipe), guiHelper.getSlotDrawable(), ingredients, lines));
         for (int row = 0; row < lines.size(); row++) {
-            if (lines.get(row).renderer() instanceof LevelRecipeLine level) {
+            if (lines.get(row).renderer() instanceof EnvironmentRecipeLine environment) {
+                environment.addTooltip(builder, new ScreenRectangle(TEXT_X, textY + row * ROW_HEIGHT, rowRight(row) - TEXT_X, ROW_HEIGHT));
+            } else if (lines.get(row).renderer() instanceof LevelRecipeLine level) {
                 level.addTextTooltip(builder, guiHelper, Minecraft.getInstance().font, TEXT_X, textY + row * ROW_HEIGHT, textWidth(row));
             }
         }

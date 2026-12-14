@@ -15,6 +15,7 @@ import cn.howxu.mmcr.internal.api.facade.machine.MachineAdapters;
 import cn.howxu.mmcr.internal.event.LevelTickFireEvents;
 import cn.howxu.mmcr.internal.runtime.CraftingRuntime;
 import cn.howxu.mmcr.internal.runtime.FactoryRuntime;
+import cn.howxu.mmcr.internal.runtime.PatternStartReservation;
 import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier.Reason;
 import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import cn.howxu.mmcr.registry.ModItems;
@@ -24,6 +25,8 @@ import cn.howxu.mmcr.test.RecipeTestSupport;
 import cn.howxu.mmcr.test.RuntimeTestFixtures;
 import cn.howxu.mmcr.test.ServerThreadTestScope;
 import cn.howxu.mmcr.test.TestBootstrap;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -334,6 +337,58 @@ class AsyncFactoryExecutionTest {
             assertThat(cell.active()).hasSize(3);
             assertThat(cell.input().itemHandler().amount(0)).isZero();
         }
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 1})
+    void changing_time_does_not_stop_a_paid_batch_but_blocks_its_remembered_restart(int slots) throws Exception {
+        var cell = form(slots, RecipeBehavior.defaults());
+        var source = cell.recipe("morning", 1, new TimeRequirement(List.of("[18000,24000]")), item(Items.IRON_INGOT));
+        RecipeRegistry.registerStatic(source);
+        cell.stock(Items.IRON_INGOT, 2);
+        RuntimeTestFixtures.setOverworldTime(level, 24000 + 19000);
+        runLevelTick(level);
+        assertThat(cell.active()).hasSize(1);
+        RuntimeTestFixtures.setOverworldTime(level, 9000);
+        runLevelTick(level);
+        runLevelTick(level);
+        endLevelTick(level);
+        assertThat(cell.active()).isEmpty();
+        assertThat(cell.output().itemHandler().amount(0)).isOne();
+        assertThat(cell.input().itemHandler().amount(0)).isOne();
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 1})
+    void exact_pattern_checks_time_at_admission_not_again_during_payment(int slots) throws Exception {
+        var cell = form(slots, RecipeBehavior.builder().beforeStart(start -> RuntimeTestFixtures.setOverworldTime(level, 9000)).build());
+        var source = cell.recipe("pattern_morning", 20, new TimeRequirement(List.of("[0,6000]")));
+        RecipeRegistry.registerStatic(source);
+        var outputs = cell.owner().effectivePatternRecipe(source).outputs();
+        var port = cell.input().getBlockPos();
+        RuntimeTestFixtures.setOverworldTime(level, 9000);
+        try (var blocked = cell.owner().reserveExactPatternStart(port, source.id(), outputs, 1, List.of())) {
+            assertThat(blocked.status()).isEqualTo(PatternStartReservation.Status.UNAVAILABLE);
+        }
+        RuntimeTestFixtures.setOverworldTime(level, 1000);
+        try (var admitted = cell.owner().reserveExactPatternStart(port, source.id(), outputs, 1, List.of())) {
+            assertThat(admitted.status()).isEqualTo(PatternStartReservation.Status.RESERVED);
+            assertThat(admitted.commit()).isTrue();
+        }
+        assertThat(cell.active()).hasSize(1);
+    }
+
+    @Test void factory_filters_environment_and_does_not_pay_for_an_ineligible_callback_addition() throws Exception {
+        var invalid = PositionRequirement.of(null, "[1000000,)", null);
+        var cell = form(1, RecipeBehavior.builder().beforeStart(start -> {
+            var next = new ArrayList<>(start.requirements());
+            next.add(invalid);
+            start.setRequirements(next);
+        }).build());
+        cell.stock(Items.IRON_INGOT, 2);
+        RecipeRegistry.registerStatic(cell.recipe("wrong_height", 20, invalid, item(Items.IRON_INGOT)));
+        RecipeRegistry.registerStatic(cell.recipe("changed_in_callback", 20, item(Items.IRON_INGOT)));
+        runLevelTick(level);
+        assertThat(cell.active()).isEmpty();
+        assertThat(cell.input().itemHandler().amount(0)).isEqualTo(2);
     }
 
     @Test void unfunded_factory_creates_no_speculative_lane_then_restarts_at_delivery() throws Exception {

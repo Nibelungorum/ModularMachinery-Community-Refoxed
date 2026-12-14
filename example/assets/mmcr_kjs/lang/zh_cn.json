@@ -1,4 +1,12 @@
 {
+    "machine.mmcr_kubejs.environment_1": "晴天配方示例机",
+    "recipe_pool.mmcr_kubejs.environment_1": "晴天配方示例",
+    "block.mmcr.environment_1_controller": "晴天配方示例机控制器",
+    "item.mmcr.environment_1_controller": "晴天配方示例机控制器",
+    "machine.mmcr_kubejs.environment_2": "雨天配方示例机",
+    "recipe_pool.mmcr_kubejs.environment_2": "雨天配方示例",
+    "block.mmcr.environment_2_controller": "雨天配方示例机控制器",
+    "item.mmcr.environment_2_controller": "雨天配方示例机控制器",
     "machine.mmcr_kubejs.perf_fusion": "聚合配方搜索压测机",
     "recipe_pool.mmcr_kubejs.perf_fusion": "聚合配方搜索压测",
     "block.mmcr.perf_fusion_controller": "聚合配方搜索压测控制器",

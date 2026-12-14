@@ -6,6 +6,11 @@ import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.DimensionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.BiomeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
 import cn.howxu.mmcr.compat.create.StressRequirement;
 import cn.howxu.mmcr.compat.pneumaticcraft.AirRequirement;
@@ -16,6 +21,7 @@ import cn.howxu.mmcr.publicapi.recipe.component.ComponentConstraints;
 import cn.howxu.mmcr.publicapi.recipe.requirement.*;
 import com.mojang.serialization.DynamicOps;
 import java.util.List;
+import java.util.Optional;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -35,6 +41,11 @@ public final class RequirementAdapters {
     public static EnergyRequirementSpec view(EnergyRequirement value) { return new EnergyView(value); }
     public static LevelRequirementSpec view(LevelRequirement value) { return new LevelView(value); }
     public static StageRequirementSpec view(StageRequirement value) { return new StageView(value); }
+    public static DimensionRequirementSpec view(DimensionRequirement value) { return new DimensionView(value); }
+    public static BiomeRequirementSpec view(BiomeRequirement value) { return new BiomeView(value); }
+    public static PositionRequirementSpec view(PositionRequirement value) { return new PositionView(value); }
+    public static WeatherRequirementSpec view(WeatherRequirement value) { return new WeatherView(value); }
+    public static TimeRequirementSpec view(TimeRequirement value) { return new TimeView(value); }
     public static SmartInterfaceRequirementSpec view(SmartInterfaceRequirement value) { return new SmartView(value); }
     public static StressRequirementSpec view(StressRequirement value) { return new StressView(value); }
     public static AirRequirementSpec view(AirRequirement value) { return new AirView(value); }
@@ -120,6 +131,34 @@ public final class RequirementAdapters {
     private static final class StageView extends View implements StageRequirementSpec {
         StageView(StageRequirement value) { super(value); }
         public int minStage() { return ((StageRequirement) delegate).minStage(); }
+    }
+    private static final class DimensionView extends View implements DimensionRequirementSpec {
+        DimensionView(DimensionRequirement value) { super(value); }
+        public List<ResourceLocation> dimensions() { return ((DimensionRequirement) delegate).dimensions(); }
+        public boolean blacklist() { return ((DimensionRequirement) delegate).blacklist(); }
+    }
+    private static final class BiomeView extends View implements BiomeRequirementSpec {
+        BiomeView(BiomeRequirement value) { super(value); }
+        public List<ResourceLocation> biomes() { return ((BiomeRequirement) delegate).biomes(); }
+        public List<ResourceLocation> biomeTags() { return ((BiomeRequirement) delegate).biomeTags(); }
+        public boolean blacklist() { return ((BiomeRequirement) delegate).blacklist(); }
+    }
+    private static final class PositionView extends View implements PositionRequirementSpec {
+        PositionView(PositionRequirement value) { super(value); }
+        public Optional<String> x() { return Optional.ofNullable(((PositionRequirement) delegate).x()).map(Object::toString); }
+        public Optional<String> y() { return Optional.ofNullable(((PositionRequirement) delegate).y()).map(Object::toString); }
+        public Optional<String> z() { return Optional.ofNullable(((PositionRequirement) delegate).z()).map(Object::toString); }
+    }
+    private static final class WeatherView extends View implements WeatherRequirementSpec {
+        WeatherView(WeatherRequirement value) { super(value); }
+        public List<WeatherType> weather() {
+            return ((WeatherRequirement) delegate).weather().stream().map(w -> WeatherType.valueOf(w.name())).toList();
+        }
+        public boolean blacklist() { return ((WeatherRequirement) delegate).blacklist(); }
+    }
+    private static final class TimeView extends View implements TimeRequirementSpec {
+        TimeView(TimeRequirement value) { super(value); }
+        public List<String> time() { return ((TimeRequirement) delegate).time(); }
     }
     private static final class SmartView extends View implements SmartInterfaceRequirementSpec {
         SmartView(SmartInterfaceRequirement value) { super(value); }

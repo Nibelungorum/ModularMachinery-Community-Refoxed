@@ -40,6 +40,8 @@ import cn.howxu.mmcr.client.sound.MachineSoundManager;
 import cn.howxu.mmcr.client.sound.LoadedSoundControllerTracker;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.client.preview.StructurePreviewReloadListener;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import cn.howxu.mmcr.registry.ModBlockEntities;
 import cn.howxu.mmcr.registry.ModUIs;
 import net.minecraft.client.Minecraft;
@@ -287,6 +289,9 @@ public class Client {
 
     private static void registerPreviewReloadListener(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener(new StructurePreviewReloadListener());
+        if (ModList.get().isLoaded("jei")) {
+            event.registerReloadListener((ResourceManagerReloadListener) manager -> EnvironmentRecipeLine.resourcesReloaded());
+        }
     }
 
 }

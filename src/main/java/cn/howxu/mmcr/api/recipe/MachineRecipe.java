@@ -7,6 +7,7 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentCondition;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import java.util.function.Consumer;
@@ -94,6 +95,7 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
     private final int tickTime;
     private final List<MachineRequirement> requirements;
     private volatile List<StageRequirement> cachedStageRequirements;
+    private volatile List<EnvironmentCondition> cachedEnvironmentRequirements;
     private final int inputRequirementCount;
     private final List<MachineOutput> outputs;
     private final List<RecipeModifier> modifiers;
@@ -376,6 +378,15 @@ public final class MachineRecipe implements Recipe<RecipeInput> {
                 .filter(LevelRequirement.class::isInstance)
                 .map(LevelRequirement.class::cast)
                 .toList();
+    }
+
+    public List<EnvironmentCondition> environmentRequirements() {
+        var cached = cachedEnvironmentRequirements;
+        if (cached == null) {
+            cached = requirements.stream().filter(EnvironmentCondition.class::isInstance).map(EnvironmentCondition.class::cast).toList();
+            cachedEnvironmentRequirements = cached;
+        }
+        return cached;
     }
 
     public List<StageRequirement> stageRequirements() {

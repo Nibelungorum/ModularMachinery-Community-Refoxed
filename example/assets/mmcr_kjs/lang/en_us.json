@@ -1,4 +1,12 @@
 {
+    "machine.mmcr_kubejs.environment_1": "Dry Weather Example",
+    "recipe_pool.mmcr_kubejs.environment_1": "Dry Weather Example",
+    "block.mmcr.environment_1_controller": "Dry Weather Example Controller",
+    "item.mmcr.environment_1_controller": "Dry Weather Example Controller",
+    "machine.mmcr_kubejs.environment_2": "Wet Weather Example",
+    "recipe_pool.mmcr_kubejs.environment_2": "Wet Weather Example",
+    "block.mmcr.environment_2_controller": "Wet Weather Example Controller",
+    "item.mmcr.environment_2_controller": "Wet Weather Example Controller",
     "machine.mmcr_kubejs.perf_fusion": "Fusion Search Benchmark",
     "recipe_pool.mmcr_kubejs.perf_fusion": "Fusion Search Benchmark",
     "block.mmcr.perf_fusion_controller": "Fusion Search Benchmark Controller",

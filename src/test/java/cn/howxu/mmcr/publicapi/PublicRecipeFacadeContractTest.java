@@ -29,6 +29,12 @@ import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementExecution;
 import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementKinds;
 import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementSpec;
 import cn.howxu.mmcr.publicapi.recipe.requirement.Requirements;
+import cn.howxu.mmcr.publicapi.recipe.requirement.DimensionRequirementSpec;
+import cn.howxu.mmcr.publicapi.recipe.requirement.BiomeRequirementSpec;
+import cn.howxu.mmcr.publicapi.recipe.requirement.PositionRequirementSpec;
+import cn.howxu.mmcr.publicapi.recipe.requirement.TimeRequirementSpec;
+import cn.howxu.mmcr.publicapi.recipe.requirement.WeatherRequirementSpec;
+import cn.howxu.mmcr.publicapi.recipe.requirement.WeatherType;
 import cn.howxu.mmcr.publicapi.recipe.component.ComponentConstraints;
 import cn.howxu.mmcr.publicapi.recipe.component.TextMatchMode;
 import cn.howxu.mmcr.publicapi.runtime.ItemOutputView;
@@ -67,6 +73,26 @@ import static org.assertj.core.api.Assertions.*;
 class PublicRecipeFacadeContractTest {
     @BeforeAll
     static void bootstrap() throws Exception { TestBootstrap.bootstrap(); RequirementHandlerRegistry.registerBuiltIns(); }
+
+    @Test
+    void environment_factories_and_shortcuts_preserve_typed_read_only_views() {
+        var values = Recipes.recipe(id("predicates")).recipePool(id("pool"))
+                .dimensionRequirement(id("moon")).biomeRequirement(b -> b.biome(id("sand")).tag(id("hot")).blacklist())
+                .positionRequirement(p -> p.y("[-64,0)")).weatherRequirement(WeatherType.RAIN, WeatherType.THUNDER)
+                .requirement(Requirements.time("[0,6000]")).build().requirements();
+        assertThat(((DimensionRequirementSpec) values.get(0).copy()).dimensions()).containsExactly(id("moon")).isUnmodifiable();
+        var biome = (BiomeRequirementSpec) values.get(1).copy();
+        assertThat(biome.tags()).isEmpty();
+        assertThat(biome.biomeTags()).containsExactly(id("hot")).isUnmodifiable();
+        assertThat(biome.blacklist()).isTrue();
+        var position = (PositionRequirementSpec) values.get(2).copy();
+        assertThat(position.y()).contains("[-64,0)");
+        assertThat(position.x()).isEmpty();
+        assertThat(((WeatherRequirementSpec) values.get(3).copy()).weather()).containsExactly(WeatherType.RAIN, WeatherType.THUNDER);
+        assertThat(((TimeRequirementSpec) values.get(4).copy()).time()).containsExactly("[0,6000]").isUnmodifiable();
+        assertThatThrownBy(() -> Requirements.position(b -> {})).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Requirements.weather()).isInstanceOf(IllegalArgumentException.class);
+    }
 
     @Test
     void builder_keeps_canonical_requirement_order_and_does_not_duplicate_explicit_io() {

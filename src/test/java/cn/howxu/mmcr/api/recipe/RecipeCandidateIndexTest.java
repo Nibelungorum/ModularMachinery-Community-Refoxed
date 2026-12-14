@@ -16,6 +16,7 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
 import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
 import cn.howxu.mmcr.api.capability.status.FailurePhase;
@@ -209,6 +210,18 @@ class RecipeCandidateIndexTest {
         assertThat(itemAndLevel.inputRequirementCount()).isEqualTo(1);
         assertThat(index.candidates(List.of(Items.IRON_INGOT))).containsExactly(itemAndLevel);
         assertThat(index.candidates(List.of(Items.DIAMOND))).isEmpty();
+    }
+
+    @Test
+    void time_condition_preserves_exact_item_lookup() {
+        var recipe = MachineRecipe.fromCanonical(id("daytime_iron"), MACHINE, 20,
+                List.of(new TimeRequirement(List.of("[0,6000]")),
+                        new ItemRequirement(RecipeModifier.IOType.INPUT, Ingredient.of(Items.IRON_INGOT), 1, ItemStack.EMPTY)),
+                List.of(), List.of(), 0, 1, false, false, false, Set.of());
+        var index = RecipeCandidateIndex.build(MACHINE, List.of(recipe));
+        assertThat(recipe.inputRequirementCount()).isOne();
+        assertThat(index.candidates(List.of(Items.DIAMOND))).isEmpty();
+        assertThat(index.candidates(List.of(Items.IRON_INGOT))).containsExactly(recipe);
     }
 
     @Test

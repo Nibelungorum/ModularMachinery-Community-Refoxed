@@ -17,6 +17,16 @@ import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.BiomeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.DimensionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentSnapshot;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherType;
+import cn.howxu.mmcr.api.capability.status.BuiltinFailureReasons;
+import cn.howxu.mmcr.RunningRecipeGameTest;
+import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.compat.ae2lt.LightningRequirement;
 import cn.howxu.mmcr.compat.ae2lt.LightningStorage;
 import cn.howxu.mmcr.compat.ae2lt.loaded.LightningCapability;
@@ -48,6 +58,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
@@ -62,6 +73,42 @@ import java.util.concurrent.CompletableFuture;
  * @author howxu <dev@howxu.cn>
  */
 public final class RecipeSearchGameTest {
+    public static void environmentAtController(GameTestHelper helper) {
+        var controller = RunningRecipeGameTest.retainedInputController(helper);
+        var level = helper.getLevel();
+        var pos = controller.getBlockPos();
+        var biome = level.getBiome(pos);
+        var tag = biome.tags().findFirst().orElseThrow().location();
+        var weather = level.isThundering() ? WeatherType.THUNDER : level.isRaining() ? WeatherType.RAIN : WeatherType.CLEAR;
+        var y = "[" + pos.getY() + "," + pos.getY() + "]";
+        var interval = Math.floorMod(level.getDayTime(), 24000) < 12000 ? "[0,11999]" : "[12000,24000]";
+        var world = new DimensionRequirement(List.of(level.dimension().location()), false);
+        var time = new TimeRequirement(List.of(interval));
+        List<MachineRequirement> rules = List.of(world, new BiomeRequirement(List.of(), List.of(tag), false),
+                PositionRequirement.of(null, y, null), new WeatherRequirement(List.of(weather), false), time);
+        var source = MachineRecipe.fromCanonical(MMCR.id("environment_at_controller"), controller.currentRecipePoolId(),
+                20, rules, List.of(), List.of(), 0, 1, false, false, false, Set.of());
+        var snapshot = EnvironmentSnapshot.capture(level, pos, rules.stream());
+        var request = AsyncRequirementPlanner.captureRecipeSearch(controller.executionRuntimeSnapshot(), List.of(source),
+                1, controller.componentRuntime().capabilitySnapshot(), List.of(), 0, new EffectiveRecipeSet.Cache(), snapshot);
+        var batch = CompletableFuture.supplyAsync(() -> request.search(1)).join();
+        helper.assertTrue(batch.matches().size() == 1, "Controller biome tag, dimension, weather, clock and height must match");
+        ItemInputBusBlockEntity port = helper.getBlockEntity(new BlockPos(1, 2, 0));
+        helper.assertTrue(AsyncRequirementPlanner.environmentFailure(controller, rules) == null
+                && AsyncRequirementPlanner.environmentFailure(port, rules) == BuiltinFailureReasons.POSITION_MISMATCH,
+                "The controller's absolute height, not the input bus height, determines admission");
+        var excludeAll = new WeatherRequirement(List.of(WeatherType.values()), true);
+        for (var key : List.of(Level.NETHER, Level.END)) {
+            var other = level.getServer().getLevel(key);
+            var values = EnvironmentSnapshot.capture(other, pos, List.of(excludeAll, time).stream());
+            helper.assertTrue(values != null && !values.canHaveWeather() && excludeAll.checkEnvironment(values) == null
+                    && world.checkEnvironment(values) == BuiltinFailureReasons.DIMENSION_MISMATCH
+                    && values.time() == snapshot.time() && time.checkEnvironment(values) == null,
+                    "Only weather is bypassed outside the Overworld: " + key);
+        }
+        helper.succeed();
+    }
+
     public static void componentPredicatesAndOutputStackLimits(GameTestHelper helper) {
         BulkItemStorage input = new BulkItemStorage(64L, null);
         ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);

@@ -18,7 +18,13 @@ import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.internal.runtime.ComponentRuntime;
 import cn.howxu.mmcr.internal.runtime.ControllerScreenTextState;
 import cn.howxu.mmcr.internal.runtime.JadeTextState;
+import cn.howxu.mmcr.api.recipe.OutputRegistry;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
+import cn.howxu.mmcr.api.recipe.requirement.BiomeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentCondition;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentSnapshot;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherType;
 import cn.howxu.mmcr.api.recipe.modifier.ModifierRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.publicapi.event.RegisterMachineStructuresEvent;
@@ -32,6 +38,9 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 
@@ -92,6 +101,47 @@ public final class StartupRegistryReferenceGameTest {
                 "The example uses the same single-lane factory path as the profile");
         helper.assertTrue(recipe != null && recipe.recipePoolId().equals(id) && recipe.isParallelized(),
                 "The parallel recipe is available in the example's own pool");
+        helper.succeed();
+    }
+
+    public static void javaEnvironmentRecipes(GameTestHelper helper) {
+        var ids = Set.of(MMCR.id("environment/dry_dirt"), MMCR.id("environment/wet_dirt"));
+        var examples = RecipeRegistry.recipesForPool(MMCR.id("blast_furnace")).stream()
+                .filter(recipe -> ids.contains(recipe.id())).toList();
+        for (var weather : WeatherType.values()) {
+            var morning = new EnvironmentSnapshot(Level.OVERWORLD.location(), new BlockPos(0, 64, 0),
+                    Biomes.PLAINS.location(), Set.of(), true, weather, 4000);
+            var products = examples.stream()
+                    .filter(recipe -> EnvironmentCondition.firstFailure(morning, recipe.environmentRequirements()) == null)
+                    .flatMap(recipe -> OutputRegistry.itemStacks(recipe.machineOutputs()).stream())
+                    .map(ItemStack::getItem).toList();
+            var expected = weather == WeatherType.CLEAR ? Items.COARSE_DIRT : Items.MUD;
+            helper.assertTrue(products.equals(List.of(expected)),
+                    "Expected only " + expected + " at 10:00 in " + weather + ", got " + products);
+        }
+        helper.succeed();
+    }
+
+    public static void environmentRequirements(GameTestHelper helper) {
+        for (String path : List.of("dry_dirt", "wet_dirt")) {
+            var example = RecipeRegistry.getRecipe(ResourceLocation.parse("mmcr_kubejs:environment/" + path));
+            helper.assertTrue(example != null && MachineDefinitions.getRegistration(example.recipePoolId()) != null
+                    && !example.environmentRequirements().isEmpty(), "The shipped environment example loads: " + path);
+        }
+        for (String id : List.of("mmcr_test:environment_builder", "mmcr_test:environment_factory")) {
+            var recipe = RecipeRegistry.getRecipe(ResourceLocation.parse(id));
+            helper.assertTrue(recipe != null, "ServerEvents.recipes registered " + id);
+            var types = recipe.requirements().stream().map(r -> r.type().id().getPath()).toList();
+            helper.assertTrue(types.equals(List.of("item", "dimension", "biome", "position", "weather", "time")),
+                    "Environment requirements append to the existing input in declaration order: " + types);
+            helper.assertTrue(recipe.requirements().get(2) instanceof BiomeRequirement biome && biome.blacklist()
+                    && biome.biomeTags().contains(ResourceLocation.parse("c:is_hot")), "Unexpanded blacklist tag survives script loading");
+            helper.assertTrue(recipe.requirements().getLast() instanceof TimeRequirement time && time.contains(0)
+                    && time.contains(18000) && !time.contains(9000), "Script time ranges join across the seam");
+        }
+        var replacement = RecipeRegistry.getRecipe(ResourceLocation.parse("mmcr_test:environment_replace"));
+        helper.assertTrue(replacement != null && replacement.requirements().size() == 1
+                && replacement.requirements().getFirst() instanceof TimeRequirement, "requirements replaces the original list");
         helper.succeed();
     }
 

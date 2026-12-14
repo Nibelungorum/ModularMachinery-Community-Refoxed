@@ -103,6 +103,8 @@ public final class GameTestRegistry {
         register(event, "controller_placement_required_vertical", 20, ControllerPlacementGameTest::requiredVerticalPlacementFollowsPitchSign);
         register(event, "controller_placement_without_player", 20, ControllerPlacementGameTest::placementWithoutPlayerUsesReferenceFallbacks);
         register(event, "async_search_components_and_stack_limits", 20, RecipeSearchGameTest::componentPredicatesAndOutputStackLimits);
+        register(event, "async_search_environment", 20, RecipeSearchGameTest::environmentAtController);
+        register(event, "java_environment_recipes", 20, StartupRegistryReferenceGameTest::javaEnvironmentRecipes);
         if (ModList.get().isLoaded("mekanism")) {
             register(event, "async_search_chemical_and_heat", 20, RecipeSearchGameTest::chemicalAndHeatMatchNativeHandlers);
             register(event, "async_search_zero_consume_large_parallelism", 20, RecipeSearchGameTest::zeroConsumeCatalystsAllowLargeParallelism);
@@ -176,6 +178,7 @@ public final class GameTestRegistry {
             register(event, "status_blocks_recipe_and_shared_cleanup", 250, StatusBlockGameTest::recipeAndSharedCleanup);
             register(event, "status_blocks_do_not_load_chunks", 100, StatusBlockGameTest::doesNotLoadChunks);
             registerScenario(event, "running_kubejs_finish_restore", 20, RunningRecipeGameTest::scriptFinishSurvivesBlockedDelivery);
+            register(event, "kubejs_environment_requirements", 20, StartupRegistryReferenceGameTest::environmentRequirements);
             register(event, "startup_kubejs_registry_references", 20,
                     StartupRegistryReferenceGameTest::kubejsReferencesResolveAfterRegistryCallbacks);
         }
@@ -933,6 +936,9 @@ public final class GameTestRegistry {
                     || name.equals("mmcr:perf_chemical_factory_example")
                     || name.equals("mmcr:startup_mekanism_registry_references")
                     || name.equals("mmcr:startup_kubejs_registry_references")
+                    || name.equals("mmcr:async_search_environment")
+                    || name.equals("mmcr:java_environment_recipes")
+                    || name.equals("mmcr:kubejs_environment_requirements")
                     || name.equals("mmcr:block_array_match")
                     || name.equals("mmcr:mekanism_normal_chemical_radioactive_rejection")
                     || name.equals("mmcr:appmek_multi_chemical_queries_and_apis")

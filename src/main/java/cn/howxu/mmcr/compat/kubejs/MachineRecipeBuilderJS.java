@@ -51,7 +51,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-public class MachineRecipeBuilderJS {
+public class MachineRecipeBuilderJS implements EnvironmentRecipeJS<MachineRecipeBuilderJS> {
     public ResourceLocation recipePoolId;
     public int tickTime = 40;
     public final List<MachineIngredient> inputs = new ArrayList<>();
@@ -145,11 +145,13 @@ public class MachineRecipeBuilderJS {
         return this;
     }
 
+    @Override public MachineRecipeBuilderJS addRequirement(MachineRequirement requirement) {
+        requirements.add(requirement);
+        return this;
+    }
+
     public MachineRecipeBuilderJS addRequirement(RecipeIoDeclaration source) {
-        if (source instanceof MachineRequirement requirement) {
-            requirements.add(requirement);
-            return this;
-        }
+        if (source instanceof MachineRequirement requirement) return addRequirement(requirement);
         if (!(source instanceof CustomRecipeIo io)) {
             throw new IllegalArgumentException("Unsupported recipe IO declaration");
         }

@@ -12,6 +12,9 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerRegistry;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
 import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import cn.howxu.mmcr.compat.mekanism.loaded.LoadedChemicalRequirement;
@@ -157,6 +160,34 @@ class MachineRecipeCategoryTransferTest {
                     assertThat(add.type()).isEqualTo(MekanismJEI.TYPE_CHEMICAL);
                     assertThat(add.stack().getAmount()).isEqualTo(750);
                 });
+    }
+
+    @Test
+    void compactEnvironmentRowsAreTruncatedBeforeTooltipRegistrationAndHaveNoTransferSlots() throws Exception {
+        var y = PositionRequirement.of(null, "[4,)", null);
+        var display = MachineRecipeDisplay.from(MachineRecipe.fromCanonical(MMCR.id("env"), MMCR.id("pool"), 20,
+                List.of(y, new TimeRequirement(List.of("[1,3]", "[5,7]")), y, y), List.of(), List.of(),
+                0, 1, false, false, false, Set.of()));
+        var slots = new ArrayList<CapturedSlot>();
+        invokeAddTransferSlots(recipeLayoutBuilder(slots), display);
+        assertThat(slots).isEmpty();
+        var category = CombinedAirManaRecipeLayoutTest.category();
+        for (var layout : FixedRecipeLayout.values()) {
+            var lines = category.compactLines(display, layout.textRows());
+            assertThat(lines).extracting(RecipeText::renderer).filteredOn(EnvironmentRecipeLine.class::isInstance).hasSize(layout.textRows() - 1);
+            assertThat(lines).allMatch(line -> line.tooltip().isEmpty());
+        }
+        var big = MachineRecipeLayout.forDisplay(display, 4);
+        var area = big.environmentRow(display, 0);
+        assertThat(area.top()).isEqualTo(big.durationTextY() + 10);
+        var loader = getClass().getClassLoader();
+        var areas = new ArrayList<List<Object>>();
+        var extras = (IRecipeExtrasBuilder) Proxy.newProxyInstance(loader, new Class<?>[]{IRecipeExtrasBuilder.class}, (p, m, args) -> {
+            areas.add(List.of(args));
+            return Proxy.newProxyInstance(loader, new Class<?>[]{IDrawableWidget.class}, (w, call, values) -> w);
+        });
+        new EnvironmentRecipeLine(y).addTooltip(extras, area);
+        assertThat(areas).containsExactly(List.of(area.left(), area.top(), area.width(), area.height()));
     }
 
     @Test

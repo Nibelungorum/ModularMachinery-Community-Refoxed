@@ -28,6 +28,7 @@ public final class JeiRuntimeReloader {
     private static final Set<ResourceLocation> REGISTERED_RECIPE_POOL_CATEGORIES = ConcurrentHashMap.newKeySet();
     private static volatile Map<ResourceLocation, List<MachineRecipeDisplay>> visibleDisplaysByPool = Map.of();
     private static volatile List<MachineStructureDisplay> visibleStructures = List.of();
+    private static volatile Map<ResourceLocation, Integer> environmentHeights = Map.of();
     private static volatile RuntimeContentSnapshot latestSnapshot;
     private static volatile boolean categoriesCaptured;
     private static volatile IJeiRuntime runtime;
@@ -51,6 +52,18 @@ public final class JeiRuntimeReloader {
 
     static void captureInitialDisplays(Map<ResourceLocation, List<MachineRecipeDisplay>> displaysByPool) {
         visibleDisplaysByPool = copyDisplays(displaysByPool);
+        updateHeights(displaysByPool);
+    }
+
+    static int environmentHeight(ResourceLocation pool) { return environmentHeights.getOrDefault(pool, 0); }
+
+    private static void updateHeights(Map<ResourceLocation, List<MachineRecipeDisplay>> displaysByPool) {
+        Map<ResourceLocation, Integer> heights = new LinkedHashMap<>();
+        displaysByPool.forEach((pool, displays) -> displays.stream()
+                .filter(display -> !display.recipe().environmentRequirements().isEmpty())
+                .mapToInt(display -> MachineRecipeLayout.forDisplay(display, 4).height()).max()
+                .ifPresent(height -> heights.put(pool, height)));
+        environmentHeights = Map.copyOf(heights);
     }
 
     static void captureInitialStructures(List<MachineStructureDisplay> structures) {
@@ -64,6 +77,7 @@ public final class JeiRuntimeReloader {
         if (runtime == null) {
             latestSnapshot = null;
             visibleDisplaysByPool = Map.of();
+            environmentHeights = Map.of();
             visibleStructures = List.of();
             REGISTERED_RECIPE_POOL_CATEGORIES.clear();
             categoriesCaptured = false;
@@ -92,6 +106,7 @@ public final class JeiRuntimeReloader {
             if (current != runtime || latestSnapshot != snapshot) return;
             try {
                 Map<ResourceLocation, List<MachineRecipeDisplay>> displaysByPool = MachineRecipeDisplays.byPool(snapshot);
+                updateHeights(displaysByPool);
                 Map<ResourceLocation, List<MachineRecipeDisplay>> previousVisible = visibleDisplaysByPool;
                 Map<ResourceLocation, List<MachineRecipeDisplay>> updatedVisible = new LinkedHashMap<>();
                 Set<ResourceLocation> refreshedPoolIds = new LinkedHashSet<>(previousVisible.keySet());

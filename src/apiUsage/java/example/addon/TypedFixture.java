@@ -38,6 +38,9 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.BiomeTags;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -185,6 +188,21 @@ public final class TypedFixture implements MachineDefinitionProvider {
         ItemStack display = patch.displayStack(Items.IRON_INGOT, 1, JsonOps.INSTANCE);
         patch.exactPatch();
         return predicates;
+    }
+
+    public static RecipeSpec environmentRecipe() {
+        DimensionRequirementSpec worlds = Requirements.dimension(d -> d.dimension(Level.OVERWORLD).dimension(Level.NETHER));
+        BiomeRequirementSpec ocean = Requirements.biome(BiomeTags.IS_OCEAN);
+        PositionRequirementSpec deep = Requirements.position(p -> p.y("(,0)"));
+        WeatherRequirementSpec storm = Requirements.weather(w -> w.weather(WeatherType.CLEAR).blacklist());
+        TimeRequirementSpec morning = Requirements.time("[18000,24000]", "[0,6000]");
+        Recipes.recipe(id("deep")).recipePool(POOL).requirement(worlds).requirement(ocean)
+                .requirement(deep).requirement(storm).requirement(morning).build();
+        return Recipes.recipe(id("storm_mining")).recipePool(POOL).duration(200).inputEnergy(128).outputItem(Items.DIAMOND, 1)
+                .dimensionRequirement(Level.OVERWORLD)
+                .biomeRequirement(b -> b.biome(Biomes.DESERT).tag(BiomeTags.IS_OCEAN).blacklist())
+                .positionRequirement(p -> p.x("[-1000,1000]").y("[4,)").z("[-1000,1000]"))
+                .weatherRequirement(WeatherType.RAIN, WeatherType.THUNDER).timeRequirement("[18000,24000]", "[0,6000]").build();
     }
 
     public static void recipes(RegisterMachineRecipesEvent event) {

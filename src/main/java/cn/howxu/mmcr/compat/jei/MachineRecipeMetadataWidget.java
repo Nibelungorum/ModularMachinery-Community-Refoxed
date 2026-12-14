@@ -1,5 +1,6 @@
 package cn.howxu.mmcr.compat.jei;
 
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
 import mezz.jei.api.gui.builder.ITooltipBuilder;
 import mezz.jei.api.gui.ingredient.IRecipeSlotDrawable;
 import mezz.jei.api.gui.inputs.IJeiGuiEventListener;
@@ -24,6 +25,7 @@ final class MachineRecipeMetadataWidget implements ISlottedRecipeWidget, IJeiGui
     private final MachineRecipeDisplay recipe;
     private final MachineRecipeLayout layout;
     private final List<DetailSlot> slots;
+    private final List<EnvironmentRecipeLine> environment;
     private int pageIndex;
 
     @SuppressWarnings("removal")
@@ -32,6 +34,7 @@ final class MachineRecipeMetadataWidget implements ISlottedRecipeWidget, IJeiGui
         this.category = category;
         this.recipe = recipe;
         this.layout = layout;
+        environment = recipe.recipe().environmentRequirements().stream().map(EnvironmentRecipeLine::new).toList();
         this.slots = slots.stream().map(slot -> {
             // JEI 19.57's background area is a union with the unpositioned background offset.
             // Capture the actual renderer rect before moving it into the widget's coordinates.
@@ -80,6 +83,12 @@ final class MachineRecipeMetadataWidget implements ISlottedRecipeWidget, IJeiGui
             try {
                 graphics.pose().translate(0, 1 - page().startY(), 0);
                 category.drawMetadata(recipe, layout, graphics);
+                for (int i = 0; i < environment.size(); i++) {
+                    var row = layout.environmentRow(recipe, i);
+                    if (row.top() >= page().startY() && row.bottom() <= page().endY()) {
+                        environment.get(i).drawBig(graphics, row.left(), row.top(), row.width());
+                    }
+                }
             } finally {
                 graphics.pose().popPose();
             }
@@ -97,7 +106,14 @@ final class MachineRecipeMetadataWidget implements ISlottedRecipeWidget, IJeiGui
     @Override
     public void getTooltip(ITooltipBuilder tooltip, double mouseX, double mouseY) {
         if (mouseY >= 1 && mouseY < page().endY() - page().startY() + 1) {
-            category.metadataTooltip(tooltip, recipe, layout, mouseX, mouseY + page().startY() - 1);
+            double y = mouseY + page().startY() - 1;
+            for (int i = 0; i < environment.size(); i++) {
+                if (layout.environmentRow(recipe, i).containsPoint((int) mouseX, (int) y)) {
+                    environment.get(i).fillTooltip(tooltip);
+                    return;
+                }
+            }
+            category.metadataTooltip(tooltip, recipe, layout, mouseX, y);
         }
     }
 

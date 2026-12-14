@@ -11,6 +11,8 @@ import cn.howxu.mmcr.publicapi.event.RegisterJeiWorkstationsEvent;
 import cn.howxu.mmcr.internal.api.facade.client.ClientRegistrationAdapters;
 import cn.howxu.mmcr.api.jei.JeiWorkstationRegistration;
 import cn.howxu.mmcr.compat.jei.screen.JeiScreenHandlers;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
+import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import cn.howxu.mmcr.internal.client.JeiRecipeLayouts;
 import cn.howxu.mmcr.internal.client.JeiWorkstationRegistry;
 import cn.howxu.mmcr.internal.client.RecipeInformationRegistry;
@@ -44,6 +46,12 @@ import java.util.stream.Collectors;
  */
 @mezz.jei.api.JeiPlugin
 public final class JeiPlugin implements IModPlugin {
+    static {
+        NeoForge.EVENT_BUS.addListener((TagsUpdatedEvent event) -> {
+            if (event.getUpdateCause() == TagsUpdatedEvent.UpdateCause.CLIENT_PACKET_RECEIVED) EnvironmentRecipeLine.tagsUpdated();
+        });
+    }
+
 
     @Override
     public ResourceLocation getPluginUid() {

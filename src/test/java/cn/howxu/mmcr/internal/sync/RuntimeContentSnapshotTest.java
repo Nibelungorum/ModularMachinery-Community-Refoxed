@@ -27,6 +27,12 @@ import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.DimensionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.BiomeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherType;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.internal.network.PktRuntimeContentPayload;
 import cn.howxu.mmcr.test.RecipeTestSupport;
 import cn.howxu.mmcr.test.TestBootstrap;
@@ -192,6 +198,26 @@ class RuntimeContentSnapshotTest {
         assertThat(decodedReplacement.getModifiers()).isEmpty();
         assertThat(decodedReplacement.getDescriptiveStack().isEmpty()).isTrue();
         assertThat(decodedReplacement.getReplacement()).isEqualTo(new BlockPredicate.OfBlock(Blocks.DIAMOND_BLOCK));
+    }
+
+    @Test
+    void environmentSyncRetainsSelectorsAndOriginalTimeDeclarations() {
+        var original = MachineRecipe.fromCanonical(MMCR.id("environment"), MMCR.id("runtime_test_machine"), 20,
+                List.of(new DimensionRequirement(List.of(ResourceLocation.parse("overworld")), false),
+                        BiomeRequirement.of(List.of("#c:is_hot", "minecraft:desert"), true), PositionRequirement.of(null, "[4,)", null),
+                        new WeatherRequirement(List.of(WeatherType.CLEAR), true),
+                        new TimeRequirement(List.of("[18000,24000]", "[0,6000]"))),
+                List.of(), List.of(), 0, 1, false, false, false, Set.of());
+        var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries);
+        try {
+            MachineRecipeSyncCodec.encode(buf, original);
+            var decoded = MachineRecipeSyncCodec.decode(buf).requirements();
+            assertThat(decoded.subList(0, 3)).isEqualTo(original.requirements().subList(0, 3));
+            assertThat(((WeatherRequirement) decoded.get(3)).acceptedWeather()).containsExactly(WeatherType.RAIN, WeatherType.THUNDER);
+            assertThat(((TimeRequirement) decoded.get(4)).time()).containsExactly("[18000,24000]", "[0,6000]");
+        } finally {
+            buf.release();
+        }
     }
 
     @Test

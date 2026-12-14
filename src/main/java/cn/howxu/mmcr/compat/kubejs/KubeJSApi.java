@@ -27,6 +27,12 @@ import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.LevelRequirement;
 import cn.howxu.mmcr.api.recipe.MachineRecipeBuilder;
 import cn.howxu.mmcr.api.recipe.requirement.StageRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.DimensionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.BiomeRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.WeatherType;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.api.capability.plan.OutputPolicy;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 import cn.howxu.mmcr.api.recipe.CustomRecipeIo;
@@ -773,6 +779,43 @@ public final class KubeJSApi {
     public LevelRequirement levelRequirement(ResourceLocation typeId, ResourceLocation levelId) {
         return new LevelRequirement(typeId, levelId);
     }
+
+    public DimensionRequirement dimensionRequirement(Object values) { return dimension(values, false); }
+    public DimensionRequirement dimensionRequirement(Object values, boolean blacklist) { return dimension(values, blacklist); }
+    public BiomeRequirement biomeRequirement(Object values) { return biome(values, false); }
+    public BiomeRequirement biomeRequirement(Object values, boolean blacklist) { return biome(values, blacklist); }
+    public PositionRequirement positionRequirement(Map<String, String> axes) { return position(axes); }
+    public WeatherRequirement weatherRequirement(Object values) { return weather(values, false); }
+    public WeatherRequirement weatherRequirement(Object values, boolean blacklist) { return weather(values, blacklist); }
+    public TimeRequirement timeRequirement(Object intervals) { return time(intervals); }
+
+    private static List<String> selectors(Object values) {
+        if (values instanceof CharSequence text) return List.of(text.toString());
+        if (values instanceof Collection<?> list) return list.stream().map(value -> {
+            if (value instanceof CharSequence text) return text.toString();
+            throw new IllegalArgumentException("Expected a string selector");
+        }).toList();
+        throw new IllegalArgumentException("Expected a string or an array of strings");
+    }
+
+    static DimensionRequirement dimension(Object values, boolean blacklist) {
+        return new DimensionRequirement(selectors(values).stream().map(ResourceLocation::parse).toList(), blacklist);
+    }
+    static BiomeRequirement biome(Object values, boolean blacklist) {
+        return BiomeRequirement.of(selectors(values), blacklist);
+    }
+    static PositionRequirement position(Map<String, String> axes) {
+        if (!List.of("x", "y", "z").containsAll(axes.keySet())) throw new IllegalArgumentException("Expected only x, y, z");
+        return PositionRequirement.of(axes.get("x"), axes.get("y"), axes.get("z"));
+    }
+    static WeatherRequirement weather(Object values, boolean blacklist) {
+        return new WeatherRequirement(selectors(values).stream().map(name -> {
+            WeatherType type = WeatherType.CODEC.byName(name);
+            if (type == null) throw new IllegalArgumentException("Unknown weather: " + name);
+            return type;
+        }).toList(), blacklist);
+    }
+    static TimeRequirement time(Object intervals) { return new TimeRequirement(selectors(intervals)); }
 
     public StageRequirement stageRequirement(int minStage) {
         return new StageRequirement(minStage);

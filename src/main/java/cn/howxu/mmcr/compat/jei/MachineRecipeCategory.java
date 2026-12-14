@@ -11,6 +11,7 @@ import cn.howxu.mmcr.compat.ae2lt.client.LightningJeiDisplay;
 import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
 import cn.howxu.mmcr.client.render.FluidGuiRenderer;
 import cn.howxu.mmcr.compat.jei.recipe.LevelRecipeLine;
+import cn.howxu.mmcr.compat.jei.recipe.EnvironmentRecipeLine;
 import cn.howxu.mmcr.compat.jei.recipe.RecipeText;
 import cn.howxu.mmcr.compat.jei.recipe.layout.FixedRecipeLayout;
 import cn.howxu.mmcr.internal.client.RecipeInformationRegistry;
@@ -138,7 +139,8 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
     public int getHeight() {
         var layout = FixedRecipeLayout.forPool(poolId);
         if (layout != null) return layout.height();
-        return MachineRecipeLayout.categoryHeight((int) Minecraft.getInstance().getWindow().getGuiScale());
+        int height = MachineRecipeLayout.categoryHeight((int) Minecraft.getInstance().getWindow().getGuiScale());
+        return Math.max(height, JeiRuntimeReloader.environmentHeight(poolId));
     }
 
     @Override
@@ -189,6 +191,11 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
             var widget = new MachineRecipeMetadataWidget(this, recipe, layout, slots);
             builder.addSlottedWidget(widget, slots);
             builder.addGuiEventListener(widget);
+        } else {
+            int row = 0;
+            for (var condition : recipe.recipe().environmentRequirements()) {
+                new EnvironmentRecipeLine(condition).addBig(builder, layout.environmentRow(recipe, row++));
+            }
         }
     }
 
@@ -366,6 +373,7 @@ public final class MachineRecipeCategory implements IRecipeCategory<MachineRecip
                         })),
                 recipe.requiredHostIds().isEmpty() ? Stream.<RecipeText>empty() : Stream.of(new RecipeText(
                         () -> hostRequirementComponent(recipe, gameTime()), null)),
+                recipe.recipe().environmentRequirements().stream().map(condition -> new RecipeText(new EnvironmentRecipeLine(condition), List.of())),
                 sortedLevelRequirements(recipe.recipe()).stream().map(level -> new RecipeText(LevelRecipeLine.of(level), List.of())),
                 recipe.recipe().stageRequirements().stream().map(stage -> new RecipeText(stageRequirementLabel(stage))),
                 Stream.concat(recipe.smartInterfaceInputs().stream(), recipe.smartInterfaceOutputs().stream())

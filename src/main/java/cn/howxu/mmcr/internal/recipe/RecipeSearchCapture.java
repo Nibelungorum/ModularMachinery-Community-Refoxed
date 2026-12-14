@@ -15,6 +15,8 @@ import cn.howxu.mmcr.api.recipe.EffectiveRecipe;
 import cn.howxu.mmcr.api.recipe.InputScope;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentCondition;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentSnapshot;
 import cn.howxu.mmcr.api.recipe.requirement.StructureCondition;
 import cn.howxu.mmcr.api.recipe.requirement.ScalarRecipeRule;
 import cn.howxu.mmcr.internal.recipe.RecipeSearchSnapshot.Candidate;
@@ -77,11 +79,18 @@ final class RecipeSearchCapture implements RecipeSearchInput.Capture {
     static RecipeSearchSnapshot capture(ControllerRuntimeSnapshot runtime, long catalogVersion,
                                          long maximumParallelism, List<EffectiveRecipe> recipes,
                                          CapabilitySnapshot capabilities, boolean routingOmitted) {
-        return new RecipeSearchCapture(capabilities).capture(runtime, catalogVersion, maximumParallelism, recipes, routingOmitted);
+        return capture(runtime, catalogVersion, maximumParallelism, recipes, capabilities, routingOmitted, null);
     }
 
-    private RecipeSearchSnapshot capture(ControllerRuntimeSnapshot runtime, long catalogVersion,
-                                          long maximumParallelism, List<EffectiveRecipe> recipes, boolean routingOmitted) {
+    static RecipeSearchSnapshot capture(ControllerRuntimeSnapshot runtime, long catalogVersion,
+                                         long maximumParallelism, List<EffectiveRecipe> recipes,
+                                         CapabilitySnapshot capabilities, boolean routingOmitted, @Nullable EnvironmentSnapshot environment) {
+        return new RecipeSearchCapture(capabilities).capture(runtime, catalogVersion, maximumParallelism, recipes,
+                routingOmitted, environment);
+    }
+
+    private RecipeSearchSnapshot capture(ControllerRuntimeSnapshot runtime, long catalogVersion, long maximumParallelism,
+                                          List<EffectiveRecipe> recipes, boolean routingOmitted, @Nullable EnvironmentSnapshot environment) {
         Set<ResourceLocation> needed = new HashSet<>();
         for (EffectiveRecipe recipe : recipes) for (MachineRequirement declared : recipe.requirements()) {
             var requirement = projections.computeIfAbsent(declared, MachineRequirement::searchProjection);
@@ -131,6 +140,8 @@ final class RecipeSearchCapture implements RecipeSearchInput.Capture {
             var staticFailure = runtime.moduleConnectionStatus().canRunRecipe(source.requiredHostIds())
                     ? StructureCondition.firstFailure(runtime, source.requirements(), true)
                     : new StructureCondition.Rejection(BuiltinFailureReasons.MODULE_CONNECTION, FailurePhase.RECIPE_SEARCH);
+            var failure = staticFailure == null ? EnvironmentCondition.firstFailure(environment, source.environmentRequirements())
+                    : staticFailure.reason();
             List<Rule> rules = new ArrayList<>();
             RecipeSearchProof.Reason proof = null;
             int proofIndex = -1;
@@ -162,7 +173,7 @@ final class RecipeSearchCapture implements RecipeSearchInput.Capture {
             }
             var scopes = single && proof != null ? inputs(material).stream().map(scope -> new Scope(scope, Set.of())).toList() : scopes(material);
             candidates.add(new Candidate(source.id(), source.priority(), source.inputRequirementCount(),
-                    Math.min(maximumParallelism, recipe.parallelismLimit()), staticFailure == null ? null : staticFailure.reason().id(),
+                    Math.min(maximumParallelism, recipe.parallelismLimit()), failure == null ? null : failure.id(),
                     rules, scopes, proof, proofIndex, staticFailure == null ? FailurePhase.RECIPE_SEARCH : staticFailure.phase()));
         }
         return new RecipeSearchSnapshot(new RecipeSearchSnapshot.Stamp(catalogVersion, runtime.structure().version(),

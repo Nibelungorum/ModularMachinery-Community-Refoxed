@@ -1,8 +1,11 @@
 package cn.howxu.mmcr.publicapi.recipe;
 
 import cn.howxu.mmcr.publicapi.recipe.component.ComponentConstraints;
-import cn.howxu.mmcr.publicapi.recipe.requirement.RequirementSpec;
-import cn.howxu.mmcr.publicapi.recipe.requirement.SmartInterfaceRequirementSpec;
+import cn.howxu.mmcr.publicapi.recipe.requirement.*;
+import java.util.function.Consumer;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
@@ -45,6 +48,18 @@ public interface RecipeDraft {
     RecipeDraft outputItem(Item item, int count); RecipeDraft outputItem(ItemStack stack); RecipeDraft outputItem(ItemStack stack, ComponentConstraints components);
     RecipeDraft outputChance(ItemStack stack, float chance); RecipeDraft outputChance(ItemStack stack, float chance, ComponentConstraints components);
     RecipeDraft levelRequirement(ResourceLocation typeId, ResourceLocation levelId); RecipeDraft stageRequirement(int minStage);
+    default RecipeDraft dimensionRequirement(ResourceLocation id) { return requirement(Requirements.dimension(id)); }
+    default RecipeDraft dimensionRequirement(ResourceKey<Level> key) { return requirement(Requirements.dimension(key)); }
+    default RecipeDraft dimensionRequirement(Consumer<DimensionRequirementSpec.Builder> configure) { return requirement(Requirements.dimension(configure)); }
+    default RecipeDraft biomeRequirement(ResourceLocation id) { return requirement(Requirements.biome(id)); }
+    default RecipeDraft biomeRequirement(ResourceKey<Biome> key) { return requirement(Requirements.biome(key)); }
+    default RecipeDraft biomeRequirement(TagKey<Biome> tag) { return requirement(Requirements.biome(tag)); }
+    default RecipeDraft biomeRequirement(Consumer<BiomeRequirementSpec.Builder> configure) { return requirement(Requirements.biome(configure)); }
+    default RecipeDraft positionRequirement(String x, String y, String z) { return requirement(Requirements.position(x, y, z)); }
+    default RecipeDraft positionRequirement(Consumer<PositionRequirementSpec.Builder> configure) { return requirement(Requirements.position(configure)); }
+    default RecipeDraft weatherRequirement(WeatherType... values) { return requirement(Requirements.weather(values)); }
+    default RecipeDraft weatherRequirement(Consumer<WeatherRequirementSpec.Builder> configure) { return requirement(Requirements.weather(configure)); }
+    default RecipeDraft timeRequirement(String... intervals) { return requirement(Requirements.time(intervals)); }
     RecipeDraft requiredHost(ResourceLocation id); RecipeDraft modifier(ResourceLocation id);
     RecipeDraft requirement(RequirementSpec value); RecipeDraft smartInterface(SmartInterfaceRequirementSpec value); RecipeDraft custom(CustomIoSpec value);
     RecipeDraft inputChemical(ResourceLocation id, long amount); RecipeDraft inputChemical(ResourceLocation id, long amount, float consumeChance);

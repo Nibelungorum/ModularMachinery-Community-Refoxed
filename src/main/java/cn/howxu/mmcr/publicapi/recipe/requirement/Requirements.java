@@ -5,6 +5,11 @@ import cn.howxu.mmcr.internal.api.facade.recipe.RequirementExtensionAdapter;
 import cn.howxu.mmcr.publicapi.recipe.*;
 import cn.howxu.mmcr.publicapi.recipe.component.ComponentConstraints;
 import java.util.List;
+import java.util.function.Consumer;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -17,6 +22,18 @@ import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
  * @author howxu <dev@howxu.cn> */
 public final class Requirements {
     private Requirements() {}
+    public static DimensionRequirementSpec dimension(ResourceLocation id) { return dimension(b -> b.dimension(id)); }
+    public static DimensionRequirementSpec dimension(ResourceKey<Level> key) { return dimension(key.location()); }
+    public static DimensionRequirementSpec dimension(Consumer<DimensionRequirementSpec.Builder> configure) { return RequirementFactories.dimension(configure); }
+    public static BiomeRequirementSpec biome(ResourceLocation id) { return biome(b -> b.biome(id)); }
+    public static BiomeRequirementSpec biome(ResourceKey<Biome> key) { return biome(key.location()); }
+    public static BiomeRequirementSpec biome(TagKey<Biome> tag) { return biome(b -> b.tag(tag)); }
+    public static BiomeRequirementSpec biome(Consumer<BiomeRequirementSpec.Builder> configure) { return RequirementFactories.biome(configure); }
+    public static PositionRequirementSpec position(String x, String y, String z) { return position(b -> b.x(x).y(y).z(z)); }
+    public static PositionRequirementSpec position(Consumer<PositionRequirementSpec.Builder> configure) { return RequirementFactories.position(configure); }
+    public static WeatherRequirementSpec weather(WeatherType... values) { return weather(b -> List.of(values).forEach(b::weather)); }
+    public static WeatherRequirementSpec weather(Consumer<WeatherRequirementSpec.Builder> configure) { return RequirementFactories.weather(configure); }
+    public static TimeRequirementSpec time(String... intervals) { return RequirementFactories.time(intervals); }
     public static SourceRequirementSpec sourceInput(long amount) { return sourceInput(amount, List.of()); }
     public static SourceRequirementSpec sourceInput(long amount, List<String> tags) { return RequirementFactories.source(IoDirection.INPUT, amount, tags); }
     public static SourceRequirementSpec sourceOutput(long amount) { return sourceOutput(amount, List.of()); }

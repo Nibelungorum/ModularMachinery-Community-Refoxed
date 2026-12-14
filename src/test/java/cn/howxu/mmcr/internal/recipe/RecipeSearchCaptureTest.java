@@ -16,6 +16,9 @@ import cn.howxu.mmcr.api.recipe.requirement.EnergyRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.EnvironmentSnapshot;
+import cn.howxu.mmcr.api.recipe.requirement.PositionRequirement;
+import cn.howxu.mmcr.api.recipe.requirement.TimeRequirement;
 import cn.howxu.mmcr.internal.capability.EnergyHatchCapability;
 import cn.howxu.mmcr.internal.capability.FluidHatchCapability;
 import cn.howxu.mmcr.internal.capability.ItemBusCapability;
@@ -271,6 +274,24 @@ class RecipeSearchCaptureTest {
         assertEquivalent(capabilities, recipe);
     }
 
+    @Test
+    void environment_filters_candidates_without_consuming_a_rule_or_changing_input_indices() {
+        var runtime = snapshot();
+        var resolver = new EffectiveRecipeResolver();
+        var y = PositionRequirement.of(null, "[4,)", null);
+        var iron = input(Items.IRON_INGOT, 1);
+        var failed = recipe(List.of(y, new TimeRequirement(List.of("[0,6000]")), iron), false);
+        var accepted = MachineRecipe.fromCanonical(MMCR.id("night"), failed.recipePoolId(), 20,
+                List.of(y, new TimeRequirement(List.of("[18000,24000]")), iron), List.of(), List.of(), 0, 1,
+                false, false, false, Set.of());
+        var environment = new EnvironmentSnapshot(MMCR.id("world"), new BlockPos(2, 5, 1), null, Set.of(), false, null, 18000);
+        var values = RecipeSearchCapture.capture(runtime, 0L, 16L, List.of(resolver.resolve(failed, runtime, List.of()),
+                resolver.resolve(accepted, runtime, List.of())), capabilities(), false, environment);
+        assertThat(values.candidates().getFirst().staticFailure()).isEqualTo(MMCR.id("time_mismatch"));
+        assertThat(values.candidates().getLast().staticFailure()).isNull();
+        assertThat(values.candidates().getLast().rules()).singleElement().satisfies(rule -> assertThat(rule.index()).isEqualTo(2));
+    }
+
     private static void assertEquivalent(CapabilitySnapshot capabilities, MachineRecipe recipe) {
         PlanningResult expected = new CraftingContext(capabilities).planRequirements(recipe.requirements().stream()
                 .filter(rule -> RecipeSearchCapture.searchesInput(rule.searchProjection())).toList(), 1L, Map.of());
@@ -287,10 +308,14 @@ class RecipeSearchCaptureTest {
         }
     }
 
-    private static RecipeSearchSnapshot capture(CapabilitySnapshot capabilities, List<MachineRecipe> recipes) {
-        ControllerRuntimeSnapshot runtime = new ControllerRuntimeSnapshot(StructureSnapshot.empty(), 0L, 0L, 0L,
+    private static ControllerRuntimeSnapshot snapshot() {
+        return new ControllerRuntimeSnapshot(StructureSnapshot.empty(), 0L, 0L, 0L,
                 Map.of(), Map.of(), Set.of(), ModuleConnectionStatus.notRequired(), 0, null, null,
                 List.of(), List.of(), List.of(), "", "", 0, false, false, 0, 0, 16L);
+    }
+
+    private static RecipeSearchSnapshot capture(CapabilitySnapshot capabilities, List<MachineRecipe> recipes) {
+        var runtime = snapshot();
         var resolver = new EffectiveRecipeResolver();
         return RecipeSearchCapture.capture(runtime, 0L, 16L, recipes.stream()
                 .map(recipe -> resolver.resolve(recipe, runtime, List.of())).toList(), capabilities, false);
