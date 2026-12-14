@@ -689,7 +689,11 @@ public final class GameTestRegistry {
                     helper -> new AE2InterfaceGameTest().craftingCardActuallyRestocksAndCancels(helper));
             register(event, "ae2_pattern_menu_terminal", 100,
                     helper -> new AE2PatternInterfaceGameTest().patternMenuStateAndTerminalVisibility(helper));
+            register(event, "ae2_pattern_terminal_machine_names", 100,
+                    helper -> AE2PatternInterfaceGameTest.terminalMachineNames(helper, "ae2_me_pattern_interface"));
             if (ModList.get().isLoaded("extendedae")) {
+                register(event, "eae_pattern_terminal_machine_names", 100,
+                        helper -> AE2PatternInterfaceGameTest.terminalMachineNames(helper, "eae_me_extended_pattern_interface"));
                 register(event, "eae_pattern_rename_persistence", 40,
                         helper -> new PatternInterfaceRenameGameTest().renameAndPersistence(helper));
                 register(event, "eae_pattern_rename_filters", 40,
@@ -917,6 +921,8 @@ public final class GameTestRegistry {
                     || name.equals("mmcr:shared_multiblock_input")
                     || name.equals("mmcr:shared_multiblock_mixed_stale")
                     || name.equals("mmcr:ae2_pattern_native_admission")
+                    || name.equals("mmcr:ae2_pattern_terminal_machine_names")
+                    || name.equals("mmcr:eae_pattern_terminal_machine_names")
                     || name.equals("mmcr:controller_ui_committed_progress_baseline")
                     || name.equals("mmcr:controller_ui_terminal_menu_lifecycle")
                     || name.equals("mmcr:controller_ui_lane_removed")
