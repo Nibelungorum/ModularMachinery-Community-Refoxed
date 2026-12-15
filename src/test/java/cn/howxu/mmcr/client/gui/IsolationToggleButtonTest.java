@@ -3,12 +3,12 @@ package cn.howxu.mmcr.client.gui;
 import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.internal.menu.InputIsolationMenuState;
 import cn.howxu.mmcr.test.TestBootstrap;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import net.minecraft.ChatFormatting;
-import net.minecraft.client.gui.ActiveTextCollector;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import sun.misc.Unsafe;
@@ -27,22 +27,33 @@ class IsolationToggleButtonTest {
     static void bootstrap() throws Exception { TestBootstrap.bootstrap(); }
 
     @Test
-    void selected_background_precedes_label_and_focus_keeps_the_green_fill() throws Exception {
+    void isolation_uses_a_single_full_size_fill_behind_each_icon_even_when_focused() throws Exception {
         var state = InputIsolationMenuState.forPort(null);
         var button = new RecordingButton(state);
-        var graphics = graphics();
-        button.events = graphics.events;
-        state.dataSlot().set(3);
-        button.extractContents(graphics, 0, 0, 0);
-        assertThat(graphics.events).containsExactly(0xFF66BB6A, 0xFF2E7D32, "label");
-        graphics.events.clear();
+        for (boolean focused : List.of(false, true)) {
+            button.setFocused(focused);
+            for (boolean enabled : List.of(false, true)) {
+                state.dataSlot().set(enabled ? 3 : 1);
+                button.updateState(state, false);
+                var graphics = graphics();
+                button.extractContents(graphics, 0, 0, 0);
+                assertThat(graphics.events).containsExactly(enabled ? 0xFF2E7D32 : 0xFF9A9FB4,
+                        MMCR.id(enabled ? "textures/gui/button/isolation.png" : "textures/gui/button/no_isolation.png"));
+            }
+        }
+    }
+
+    @Test
+    void structure_check_keeps_a_flat_gray_background_for_both_icons() throws Exception {
+        var button = new StyledButton.FlatIcon(5, 7, Component.empty(), ignored -> {});
         button.setFocused(true);
-        button.extractContents(graphics, 0, 0, 0);
-        assertThat(graphics.events).containsExactly(0xFFF2F3F3, 0xFF2E7D32, "label");
-        graphics.events.clear();
-        state.dataSlot().set(1);
-        button.extractContents(graphics, 0, 0, 0);
-        assertThat(graphics.events).containsExactly(0xFFF2F3F3, 0xFF9A9FB4, "label");
+        for (boolean formed : List.of(false, true)) {
+            var icon = MachineControllerScreen.structureCheckIcon(formed);
+            button.setIcon(icon);
+            var graphics = graphics();
+            button.extractContents(graphics, 0, 0, 0);
+            assertThat(graphics.events).containsExactly(0xFF9A9FB4, icon);
+        }
     }
 
     @Test
@@ -95,12 +106,10 @@ class IsolationToggleButtonTest {
 
     /** @author howxu <dev@howxu.cn> */
     private static final class RecordingButton extends IsolationToggleButton {
-        private List<Object> events;
         private Tooltip lastTooltip;
         private RecordingButton(InputIsolationMenuState state) {
             super(5, 7, Component.empty(), state::enabled, ignored -> {});
         }
-        @Override protected void extractDefaultLabel(ActiveTextCollector output) { events.add("label"); }
         @Override public void setTooltip(Tooltip tooltip) {
             super.setTooltip(tooltip);
             lastTooltip = tooltip;
@@ -111,9 +120,13 @@ class IsolationToggleButtonTest {
     private static final class RecordingGraphics extends GuiGraphicsExtractor {
         private List<Object> events;
         private RecordingGraphics() { super(null, null, 0, 0); }
-        @Override public void fill(int x0, int y0, int x1, int y1, int color) { events.add(color); }
-        @Override public ActiveTextCollector textRendererForWidget(AbstractWidget widget, HoveredTextEffects effects) {
-            return null;
+        @Override public void fill(int x0, int y0, int x1, int y1, int color) {
+            assertThat(new int[]{x0, y0, x1, y1}).containsExactly(5, 7, 21, 23);
+            events.add(color);
+        }
+        @Override public void blit(RenderPipeline pipeline, Identifier texture, int x, int y, float u, float v,
+                                   int width, int height, int srcWidth, int srcHeight, int textureWidth, int textureHeight) {
+            events.add(texture);
         }
     }
 }

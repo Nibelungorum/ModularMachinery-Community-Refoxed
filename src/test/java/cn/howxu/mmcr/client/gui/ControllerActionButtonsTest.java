@@ -47,7 +47,7 @@ class ControllerActionButtonsTest {
             Supplier<ControllerUiSnapshot> snapshots = current::get;
             unsafe.putObject(screen, unsafe.objectFieldOffset(type.getDeclaredField("snapshot")), snapshots);
             var poolButton = new StyledButton(0, 0, 16, 16, Component.empty(), button -> {});
-            var checkButton = new StyledButton(0, 0, 16, 16, Component.empty(), button -> {});
+            var checkButton = new StyledButton.FlatIcon(0, 0, Component.empty(), button -> {});
             var isolation = InputIsolationMenuState.forController(null);
             isolation.dataSlot().set(1);
             Object menu = unsafe.allocateInstance(type == MachineControllerScreen.class

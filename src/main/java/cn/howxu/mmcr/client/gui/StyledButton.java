@@ -35,10 +35,25 @@ public class StyledButton extends Button {
         }
     }
 
+    protected int backgroundColor() {
+        return active ? 0xFF9A9FB4 : 0xFF8E92A2;
+    }
+
     protected void drawBackground(GuiGraphicsExtractor graphics) {
-        int baseColor = active ? 0xFF9A9FB4 : 0xFF8E92A2;
         int borderColor = isHoveredOrFocused() ? 0xFFF2F3F3 : 0xFFCBCCD4;
         graphics.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), borderColor);
-        graphics.fill(getX() + 1, getY() + 1, getX() + getWidth() - 1, getY() + getHeight() - 1, baseColor);
+        graphics.fill(getX() + 1, getY() + 1, getX() + getWidth() - 1, getY() + getHeight() - 1, backgroundColor());
+    }
+
+    /** @author HowXu {@literal <dev@howxu.cn>} */
+    static class FlatIcon extends StyledButton {
+        FlatIcon(int x, int y, Component message, OnPress onPress) {
+            super(x, y, 16, 16, message, onPress);
+        }
+
+        @Override
+        protected void drawBackground(GuiGraphicsExtractor graphics) {
+            graphics.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), backgroundColor());
+        }
     }
 }

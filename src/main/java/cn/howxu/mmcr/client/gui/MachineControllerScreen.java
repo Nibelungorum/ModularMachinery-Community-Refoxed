@@ -46,7 +46,7 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
     private static final int ACTION_BUTTON_SIZE = 16;
     private static final int ACTION_BUTTON_GAP = 2;
     private StyledButton recipePoolButton;
-    private StyledButton structureCheckButton;
+    private StyledButton.FlatIcon structureCheckButton;
     private IsolationToggleButton isolationButton;
     private final Supplier<ControllerUiSnapshot> snapshot;
 
@@ -76,8 +76,8 @@ public final class MachineControllerScreen extends AbstractScrollableTextScreen<
                 }));
         recipePoolButton.setIcon(MMCR.id("textures/gui/button/mode.png"));
         recipePoolButton.setTooltip(Tooltip.create(Component.translatable("gui.mmcr.recipe_pool.open")));
-        structureCheckButton = addRenderableWidget(new StyledButton(
-                buttonX, topPos + 1, ACTION_BUTTON_SIZE, ACTION_BUTTON_SIZE,
+        structureCheckButton = addRenderableWidget(new StyledButton.FlatIcon(
+                buttonX, topPos + 1,
                 Component.translatable("gui.mmcr.controller.check_structure.button"), button -> {
                     ClientPacketDistributor.sendToServer(new PktControllerStructureCheckPayload(snapshot.get().controllerPos()));
                     button.setFocused(false);
