@@ -466,6 +466,10 @@ public final class BlueprintScreen extends Screen {
         graphics.pose().scale(BLUEPRINT_TITLE_SCALE, BLUEPRINT_TITLE_SCALE, 1.0F);
         graphics.drawString(font, title, 0, 0, TEXT_COLOR, false);
         graphics.pose().popPose();
+        var schema = panel.schema();
+        if (schema != null) {
+            graphics.drawString(font, schema.dimensionsLabel(), titleX + 4, titleY + BUTTON_HEIGHT, TEXT_COLOR, false);
+        }
         int selectedBlockX = (int) Math.round(localMouse(currentLayout.selectedBlock().x(), currentLayout.left(),
                 currentLayout.scale()));
         int selectedBlockY = (int) Math.round(localMouse(currentLayout.selectedBlock().y(), currentLayout.top(),

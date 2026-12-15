@@ -18,6 +18,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class JeiStructurePreviewWidgetTest {
 
+    @Test
+    void long_layer_and_dimensions_label_fits_before_the_bookmark_button() {
+        var viewport = StructurePreviewLayout.viewport(StructurePreviewLayout.heightForScale(3));
+        int textWidth = 200;
+        float scale = StructurePreviewLayout.layerTextScale(viewport.width(), textWidth);
+        float right = viewport.left() + StructurePreviewLayout.CONTROL_INSET + textWidth * scale;
+
+        assertThat(scale).isPositive().isLessThan(StructurePreviewLayout.layerTextScale(viewport.width(), 60));
+        assertThat(right).isLessThan(StructurePreviewLayout.sideButtonOrigin(viewport).x());
+    }
+
     @ParameterizedTest
     @CsvSource({"false, 74", "true, 92"})
     void last_control_consumes_simulation_and_toggles_only_on_real_click(boolean multipleStages, int highlightX) {

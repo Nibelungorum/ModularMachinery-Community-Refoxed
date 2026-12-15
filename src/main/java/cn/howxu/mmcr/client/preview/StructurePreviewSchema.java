@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.client.preview;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.item.ItemStack;
@@ -29,6 +30,7 @@ public final class StructurePreviewSchema {
     private final CandidateResolver candidateResolver;
     private final BlockPos min;
     private final BlockPos max;
+    private final Component dimensionsLabel;
     private final List<Float> center;
     private final List<Integer> layers;
 
@@ -69,6 +71,7 @@ public final class StructurePreviewSchema {
         if (this.states.isEmpty()) {
             min = BlockPos.ZERO;
             max = BlockPos.ZERO;
+            dimensionsLabel = Component.empty();
             center = List.of(0.5F, 0.5F, 0.5F);
             layers = List.of();
             return;
@@ -93,6 +96,8 @@ public final class StructurePreviewSchema {
         yLayers.sort(Integer::compareTo);
         min = new BlockPos(minX, minY, minZ);
         max = new BlockPos(maxX, maxY, maxZ);
+        dimensionsLabel = Component.translatable("gui.mmcr.structure_preview.dimensions",
+                maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1);
         center = List.of((minX + maxX + 1) / 2.0F, (minY + maxY) / 2.0F, (minZ + maxZ + 1) / 2.0F);
         layers = List.copyOf(yLayers);
     }
@@ -177,6 +182,10 @@ public final class StructurePreviewSchema {
 
     public BlockPos max() {
         return max;
+    }
+
+    public Component dimensionsLabel() {
+        return dimensionsLabel;
     }
 
     public List<Float> center() {

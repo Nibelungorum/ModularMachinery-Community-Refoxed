@@ -4,6 +4,7 @@ import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.registry.ModBlocks;
 import cn.howxu.mmcr.test.TestBootstrap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
@@ -49,6 +50,8 @@ class StructurePreviewSchemaTest {
         assertThat(schema.min()).isEqualTo(new BlockPos(-2, 1, -1));
         assertThat(schema.max()).isEqualTo(new BlockPos(2, 3, 4));
         assertThat(schema.layers()).containsExactly(1, 3);
+        assertThat(schema.dimensionsLabel()).isEqualTo(Component.translatable(
+                "gui.mmcr.structure_preview.dimensions", 5, 3, 6));
         assertThat(schema.center()).containsExactly(0.5F, 2.0F, 2.0F);
         assertThatThrownBy(() -> schema.states().clear()).isInstanceOf(UnsupportedOperationException.class);
     }
@@ -97,6 +100,7 @@ class StructurePreviewSchemaTest {
         assertThat(schema.max()).isEqualTo(BlockPos.ZERO);
         assertThat(schema.center()).containsExactly(0.5F, 0.5F, 0.5F);
         assertThat(schema.layers()).isEmpty();
+        assertThat(schema.dimensionsLabel().getString()).isEmpty();
     }
 
     @Test

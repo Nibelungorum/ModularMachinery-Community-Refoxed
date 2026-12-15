@@ -33,7 +33,6 @@ public final class JeiStructurePreviewWidget implements IRecipeWidget, IJeiInput
     private static final int CONTROL_STEP = CONTROL_SIZE + 4;
     private static final int UI_X_OFFSET = StructurePreviewLayout.CONTROL_INSET;
     private static final int CONTROL_Y_OFFSET = -StructurePreviewLayout.CONTROL_INSET - CONTROL_SIZE;
-    private static final float LAYER_TEXT_SCALE = 0.9F;
     private static final int LAYER_TEXT_Y_OFFSET = CONTROL_Y_OFFSET - 11;
     private static final int CANDIDATE_SIZE = 16;
     private static final int CANDIDATE_STEP = 18;
@@ -104,7 +103,8 @@ public final class JeiStructurePreviewWidget implements IRecipeWidget, IJeiInput
         ScreenPosition origin = guiOrigin(graphics);
         panel.render(graphics, width, height, 0.0F, origin.x(), origin.y(),
                 origin.x() + (int) mouseX, origin.y() + (int) mouseY, origin.x(), origin.y());
-        if (!panel.isReady()) return;
+        StructurePreviewSchema schema = panel.schema();
+        if (schema == null) return;
         String[] labels = {"+", "-", "A", "R", "M"};
         int highlightControl = highlightControlIndex();
         for (int index = 0; index <= highlightControl; index++) {
@@ -124,21 +124,20 @@ public final class JeiStructurePreviewWidget implements IRecipeWidget, IJeiInput
             graphics.pose().popPose();
         }
         int selectedLayer = panel.selectedLayer();
-        StructurePreviewSchema schema = panel.schema();
-        List<Integer> layers = schema == null ? List.of() : schema.layers();
-        Component layerText = selectedLayer < 0
+        List<Integer> layers = schema.layers();
+        var layerText = selectedLayer < 0
                 ? Component.translatable("jei.mmcr.structure_preview.all_layers")
                 : Component.translatable("jei.mmcr.structure_preview.layer", selectedLayer, layers.indexOf(selectedLayer) + 1, layers.size());
-        graphics.pose().pushPose();
-        graphics.pose().scale(LAYER_TEXT_SCALE, LAYER_TEXT_SCALE, 1.0F);
-        int layerTextY = (int) ((height + LAYER_TEXT_Y_OFFSET) / LAYER_TEXT_SCALE);
-        int layerTextX = (int) (UI_X_OFFSET / LAYER_TEXT_SCALE);
-        graphics.drawString(Minecraft.getInstance().font, layerText, layerTextX, layerTextY, 0xFFFFFFFF, false);
+        layerText.append("  ").append(schema.dimensionsLabel());
         if (panel.hasMultipleStages()) {
-            int levelTextX = Minecraft.getInstance().font.width(layerText) + 4;
-            graphics.drawString(Minecraft.getInstance().font, Component.literal("Level=" + panel.stageNumber()),
-                    (int) ((UI_X_OFFSET + levelTextX) / LAYER_TEXT_SCALE), layerTextY, 0xFFFFFFFF, false);
+            layerText.append("  ").append(Component.translatable("gui.mmcr.blueprint.level", panel.stageNumber()));
         }
+        var font = Minecraft.getInstance().font;
+        float scale = StructurePreviewLayout.layerTextScale(width, font.width(layerText));
+        graphics.pose().pushPose();
+        graphics.pose().translate(UI_X_OFFSET, height + LAYER_TEXT_Y_OFFSET, 0.0F);
+        graphics.pose().scale(scale, scale, 1.0F);
+        graphics.drawString(font, layerText, 0, 0, 0xFFFFFFFF, false);
         graphics.pose().popPose();
         renderCandidates(graphics);
     }
