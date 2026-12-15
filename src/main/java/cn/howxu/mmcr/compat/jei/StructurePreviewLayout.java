@@ -13,6 +13,7 @@ final class StructurePreviewLayout {
     static final ScreenRectangle TITLE = new ScreenRectangle(4, 4, 160, 16);
     static final int CONTROL_INSET = 2;
     private static final int JEI_BUTTON_SIZE = 13;
+    private static final float LAYER_TEXT_SCALE = 0.9F;
 
     private StructurePreviewLayout() {}
 
@@ -31,6 +32,11 @@ final class StructurePreviewLayout {
 
     static ScreenPosition materialOrigin(ScreenRectangle viewport) {
         return new ScreenPosition(viewport.left(), viewport.bottom() + 2);
+    }
+
+    static float layerTextScale(int viewportWidth, int textWidth) {
+        int buttonLeft = viewportWidth - CONTROL_INSET - JEI_BUTTON_SIZE;
+        return Math.min(LAYER_TEXT_SCALE, (float) (buttonLeft - 2 * CONTROL_INSET) / textWidth);
     }
 
     static ScreenPosition sideButtonOrigin(ScreenRectangle viewport) {
