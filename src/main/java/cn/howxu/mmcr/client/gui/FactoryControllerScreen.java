@@ -67,7 +67,7 @@ public final class FactoryControllerScreen extends AbstractScrollableTextScreen<
     private boolean draggingScrollbar;
     private int scrollbarDragOffsetY;
     private StyledButton recipePoolButton;
-    private StyledButton structureCheckButton;
+    private StyledButton.FlatIcon structureCheckButton;
     private IsolationToggleButton isolationButton;
     private final Supplier<ControllerUiSnapshot> snapshot;
     private String selectedLaneId;
@@ -98,8 +98,8 @@ public final class FactoryControllerScreen extends AbstractScrollableTextScreen<
                 }));
         recipePoolButton.setIcon(MMCR.id("textures/gui/button/mode.png"));
         recipePoolButton.setTooltip(Tooltip.create(Component.translatable("gui.mmcr.recipe_pool.open")));
-        structureCheckButton = addRenderableWidget(new StyledButton(
-                buttonX, buttonY, ACTION_BUTTON_SIZE, ACTION_BUTTON_SIZE,
+        structureCheckButton = addRenderableWidget(new StyledButton.FlatIcon(
+                buttonX, buttonY,
                 Component.translatable("gui.mmcr.controller.check_structure.button"), button -> {
                     PacketDistributor.sendToServer(new PktControllerStructureCheckPayload(snapshot.get().controllerPos()));
                     button.setFocused(false);
