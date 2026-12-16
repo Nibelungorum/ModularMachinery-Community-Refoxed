@@ -42,38 +42,29 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
     private RowRlePositions(Builder<V> builder) {
         rows = builder.rows.toLongArray();
         firstRun = builder.firstRun.toIntArray();
-        int[] xs = builder.startX.toIntArray();
-        boolean narrow = true;
-        for (int x : xs) {
-            if (x < Short.MIN_VALUE || x > Short.MAX_VALUE) { narrow = false; break; }
-        }
-        if (narrow) {
-            short[] packed = new short[xs.length];
-            for (int i = 0; i < xs.length; i++) packed[i] = (short) xs[i];
-            startXShort = packed;
+        firstCell = builder.firstCell.toIntArray();
+        if (builder.startsFitShort) {
+            startXShort = new short[runCount()];
+            for (int i = 0; i < startXShort.length; i++) startXShort[i] = (short) builder.startX.getInt(i);
             startXInt = null;
         } else {
             startXShort = null;
-            startXInt = xs;
+            startXInt = builder.startX.toIntArray();
         }
-        firstCell = builder.firstCell.toIntArray();
-        int[] values = builder.valueIndex.toIntArray();
-        boolean byteValues = builder.palette.size() <= 128;
-        if (byteValues) {
-            byte[] packed = new byte[values.length];
-            for (int i = 0; i < values.length; i++) packed[i] = (byte) values[i];
-            valueByte = packed;
+        if (builder.palette.size() <= (1 << Byte.SIZE)) {
+            valueByte = new byte[runCount()];
+            for (int i = 0; i < valueByte.length; i++) valueByte[i] = (byte) builder.valueIndex.getInt(i);
             valueInt = null;
         } else {
             valueByte = null;
-            valueInt = values;
+            valueInt = builder.valueIndex.toIntArray();
         }
         palette = List.copyOf(builder.palette);
         packedAir = builder.packedAir;
     }
 
     private int startX(int run) { return startXShort != null ? startXShort[run] : startXInt[run]; }
-    private int valueIndex(int run) { return valueByte != null ? valueByte[run] & 0xFF : valueInt[run]; }
+    private int valueIndex(int run) { return valueByte != null ? Byte.toUnsignedInt(valueByte[run]) : valueInt[run]; }
     private int runCount() { return firstCell.length - 1; }
 
     static <V> PositionTable<V> from(PackedAirPositions<V> source) {
@@ -102,6 +93,7 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
         private final Map<V, Integer> glyphs = new HashMap<>();
         private final BitSet packedAir = new BitSet();
         private boolean ordered = true;
+        private boolean startsFitShort = true;
         private int cells;
         private long nextX;
 
@@ -130,6 +122,7 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
                 firstRun.add(run);
             }
             if (!sameRow || x != nextX || valueIndex.getInt(run - 1) != slot || packedAir.get(run - 1) != air) {
+                if (x < Short.MIN_VALUE || x > Short.MAX_VALUE) startsFitShort = false;
                 startX.add(x);
                 firstCell.add(cells);
                 valueIndex.add(slot.intValue());
