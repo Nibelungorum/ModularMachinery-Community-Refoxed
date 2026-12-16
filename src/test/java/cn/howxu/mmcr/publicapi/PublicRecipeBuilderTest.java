@@ -26,7 +26,12 @@ import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
 import cn.howxu.mmcr.compat.mekanism.MekanismBridgeBootstrap;
 import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
 import cn.howxu.mmcr.internal.registration.MachineRecipeConverter;
+import cn.howxu.mmcr.publicapi.recipe.IoValues;
+import cn.howxu.mmcr.publicapi.recipe.MekanismIo;
+import cn.howxu.mmcr.publicapi.recipe.component.ComponentConditions;
+import cn.howxu.mmcr.publicapi.recipe.component.ComponentConstraints;
 import cn.howxu.mmcr.test.TestBootstrap;
+import com.google.gson.JsonPrimitive;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
 import com.google.gson.JsonObject;
@@ -468,6 +473,27 @@ class PublicRecipeBuilderTest {
 
         var fluid = (cn.howxu.mmcr.api.recipe.requirement.FluidRequirement) def.requirements().get(0);
         assertThat(fluid.consumeChance()).isEqualTo(0F);
+    }
+
+    @Test
+    void default_chances_preserve_component_constraints_and_chemical_payloads() {
+        MekanismRecipeTypes.register();
+        var hydrogen = Identifier.parse("mekanism:hydrogen");
+        var iron = Ingredient.of(Items.IRON_INGOT);
+        var constraints = ComponentConstraints.ofTypes(Map.of(DataComponents.REPAIR_COST,
+                ComponentConditions.exact(new JsonPrimitive(1))));
+        var recipe = Recipes.recipe(id("default_chances")).recipePool(id("machine"))
+                .inputItem(iron, 2, constraints).outputChemical(hydrogen, 200L).build();
+
+        var input = IoValues.itemInput(iron, 2, constraints);
+        assertThat(input).isEqualTo(IoValues.itemInput(iron, 2, constraints, 1F));
+        assertThat(recipe.itemInputs()).singleElement().satisfies(value -> {
+            assertThat(value.consumeChance()).isEqualTo(input.consumeChance());
+            assertThat(value.components().values()).containsKey(DataComponents.REPAIR_COST);
+        });
+        var payload = MekanismIo.chemicalOutputPayload(hydrogen, 200L);
+        assertThat(payload).isEqualTo(MekanismIo.chemicalOutputPayload(hydrogen, 200L, 1F));
+        assertThat(recipe.customOutputs()).singleElement().satisfies(output -> assertThat(output.payload()).isEqualTo(payload));
     }
 
     @Test

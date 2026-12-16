@@ -138,6 +138,7 @@ public final class GameTestRegistry {
         if (ModList.get().isLoaded("kubejs")) {
             register(event, "status_blocks_recipe_and_shared_cleanup", 250, StatusBlockGameTest::recipeAndSharedCleanup);
             register(event, "status_blocks_do_not_load_chunks", 100, StatusBlockGameTest::doesNotLoadChunks);
+            register(event, "kubejs_tag_input_default_chance", 20, StartupRegistryReferenceGameTest::tagInputDefaultChance);
             register(event, "kubejs_environment_requirements", 20, StartupRegistryReferenceGameTest::environmentRequirements);
             register(event, "startup_kubejs_registry_references", 20,
                     StartupRegistryReferenceGameTest::kubejsReferencesResolveAfterRegistryCallbacks);

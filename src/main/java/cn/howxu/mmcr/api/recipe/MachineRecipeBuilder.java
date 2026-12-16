@@ -84,6 +84,9 @@ public final class MachineRecipeBuilder {
                 .orElseGet(() -> HolderSet.emptyNamed(BuiltInRegistries.ITEM, tag))), count)));
     }
     public MachineRecipeBuilder inputItemTag(TagKey<Item> tag, int count) { return inputItem(tag, count); }
+    public MachineRecipeBuilder inputItem(Ingredient item, int count, DataComponentPredicateSet components) {
+        return inputItem(item, count, components, 1F);
+    }
     public MachineRecipeBuilder inputItem(Ingredient item, int count, DataComponentPredicateSet components, float consumeChance) {
         return requirement(ItemRequirement.input(new ItemInput(item, count, components, consumeChance)));
     }
@@ -108,6 +111,7 @@ public final class MachineRecipeBuilder {
         return custom(new CustomRecipeIo(MekanismPortFamilies.CHEMICAL, IOType.INPUT,
                 chemicalInputPayload(ChemicalIngredient.tag(id, amount), consumeChance)));
     }
+    public MachineRecipeBuilder outputChemical(Identifier id, long amount) { return outputChemical(id, amount, 1F); }
     public MachineRecipeBuilder outputChemical(Identifier id, long amount, float chance) {
         return custom(new CustomRecipeIo(MekanismPortFamilies.CHEMICAL, IOType.OUTPUT,
                 chemicalOutputPayload(ChemicalOutput.of(id, amount, chance))));

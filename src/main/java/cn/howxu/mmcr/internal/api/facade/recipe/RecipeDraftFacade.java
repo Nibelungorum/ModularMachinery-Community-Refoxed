@@ -28,6 +28,7 @@ final class RecipeDraftFacade implements RecipeDraft {
     public RecipeDraft inputItem(Ingredient item, int count) { delegate.inputItem(item, count); return this; }
     public RecipeDraft inputItem(TagKey<Item> tag, int count) { delegate.inputItem(tag, count); return this; }
     public RecipeDraft inputItemTag(TagKey<Item> tag, int count) { delegate.inputItemTag(tag, count); return this; }
+    public RecipeDraft inputItem(Ingredient item, int count, ComponentConstraints components) { delegate.inputItem(item, count, ComponentAdapters.unwrap(components)); return this; }
     public RecipeDraft inputItem(Ingredient item, int count, ComponentConstraints components, float consumeChance) { delegate.inputItem(item, count, ComponentAdapters.unwrap(components), consumeChance); return this; }
     public RecipeDraft inputFluid(Fluid fluid, int amount) { delegate.inputFluid(fluid, amount); return this; }
     public RecipeDraft inputFluid(Fluid fluid, int amount, float consumeChance) { delegate.inputFluid(fluid, amount, consumeChance); return this; }
@@ -55,6 +56,7 @@ final class RecipeDraftFacade implements RecipeDraft {
     public RecipeDraft inputChemical(Identifier id, long amount, float chance) { delegate.inputChemical(id, amount, chance); return this; }
     public RecipeDraft inputChemicalTag(Identifier id, long amount) { delegate.inputChemicalTag(id, amount); return this; }
     public RecipeDraft inputChemicalTag(Identifier id, long amount, float chance) { delegate.inputChemicalTag(id, amount, chance); return this; }
+    public RecipeDraft outputChemical(Identifier id, long amount) { delegate.outputChemical(id, amount); return this; }
     public RecipeDraft outputChemical(Identifier id, long amount, float chance) { delegate.outputChemical(id, amount, chance); return this; }
     public RecipeDraft inputHeatTemperature(double temperature) { delegate.inputHeatTemperature(temperature); return this; }
     public RecipeDraft outputHeat(double heat) { delegate.outputHeat(heat); return this; }

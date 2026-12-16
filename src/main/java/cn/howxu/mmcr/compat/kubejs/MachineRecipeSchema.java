@@ -282,7 +282,7 @@ public final class MachineRecipeSchema {
                         public void execute(RecipeScriptContext cx, List<Object> args) {
                             Identifier id = requireChemicalId((String) args.get(0), "chemicalId");
                             long amount = ((Number) args.get(1)).longValue();
-                            double chance = ((Number) args.get(2)).doubleValue();
+                            double chance = args.size() == 2 ? 1D : ((Number) args.get(2)).doubleValue();
                             if (!Double.isFinite(chance)) {
                                 throw new IllegalArgumentException("chance must be finite");
                             }

@@ -16,6 +16,7 @@ public final class IoValues {
     private IoValues() {}
     public static ItemInputSpec itemInput(Item item, int count) { return RecipeIoAdapters.itemInput(item, count); }
     public static ItemInputSpec itemInput(Ingredient item, int count) { return RecipeIoAdapters.itemInput(item, count); }
+    public static ItemInputSpec itemInput(Ingredient item, int count, ComponentConstraints components) { return RecipeIoAdapters.itemInput(item, count, components); }
     public static ItemInputSpec itemInput(Ingredient item, int count, ComponentConstraints components, float consumeChance) { return RecipeIoAdapters.itemInput(item, count, components, consumeChance); }
     public static ItemOutputSpec itemOutput(Item item, int count) { return RecipeIoAdapters.itemOutput(item, count); }
     public static ItemOutputSpec itemOutput(ItemStack stack) { return RecipeIoAdapters.itemOutput(stack); }

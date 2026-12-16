@@ -22,6 +22,10 @@ public record ChemicalOutput(Identifier id, long amount, float chance) {
         }
     }
 
+    public static ChemicalOutput of(Identifier id, long amount) {
+        return of(id, amount, 1F);
+    }
+
     public static ChemicalOutput of(Identifier id, long amount, float chance) {
         return new ChemicalOutput(id, amount, chance);
     }

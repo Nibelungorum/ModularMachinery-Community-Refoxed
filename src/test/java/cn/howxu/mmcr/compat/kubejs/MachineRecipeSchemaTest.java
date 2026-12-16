@@ -32,8 +32,12 @@ import dev.latvian.mods.kubejs.recipe.KubeRecipe;
 import dev.latvian.mods.kubejs.recipe.RecipeScriptContext;
 import dev.latvian.mods.kubejs.recipe.component.ListRecipeComponent;
 import dev.latvian.mods.kubejs.recipe.component.StringComponent;
+import dev.latvian.mods.kubejs.recipe.schema.function.RecipeSchemaJSFunction;
 import dev.latvian.mods.kubejs.util.ErrorStack;
 import dev.latvian.mods.rhino.Context;
+import dev.latvian.mods.rhino.ContextFactory;
+import dev.latvian.mods.rhino.ScriptableObject;
+import dev.latvian.mods.rhino.type.TypeInfo;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
@@ -424,6 +428,34 @@ class MachineRecipeSchemaTest {
         assertThat(MachineRequirement.CODEC.parse(JsonOps.INSTANCE,
                 schemaRecipe.json.getAsJsonArray("requirements").get(0)).getOrThrow())
                 .isEqualTo(builder.requirements.get(0));
+    }
+
+    @Test
+    void rhino_chemical_output_defaults_to_guaranteed_production_across_entry_points() {
+        var recipe = new KubeRecipe();
+        recipe.json = new JsonObject();
+        var function = MachineRecipeSchema.SCHEMA.functions.get("chemicalOutput");
+        var types = function.arguments().stream().map(component -> component.typeInfo()).toArray(TypeInfo[]::new);
+        var context = new ContextFactory().enter();
+        var scope = context.initStandardObjects();
+        var builder = new MachineRecipeBuilderJS("mmcr:default_chemical_output");
+        ScriptableObject.putProperty(scope, "builder", builder, context);
+        ScriptableObject.putProperty(scope, "api", new KubeJSApi(), context);
+        ScriptableObject.putProperty(scope, "chemicalOutput", new RecipeSchemaJSFunction(recipe, types, function.function()), context);
+
+        context.evaluateString(scope, """
+                chemicalOutput('mekanism:hydrogen', 200);
+                chemicalOutput('mekanism:hydrogen', 200, 0.25);
+                builder.chemicalOutput('mekanism:hydrogen', 200);
+                builder.addRequirement(api.chemicalOutput('mekanism:hydrogen', 200));
+                """, "default-chemical-output", 1, null);
+
+        var expected = new MachineRecipeBuilderJS("mmcr:explicit_chemical_output")
+                .chemicalOutput("mekanism:hydrogen", 200L, 1D)
+                .chemicalOutput("mekanism:hydrogen", 200L, 0.25D);
+        assertThat(MachineOutput.CODEC.listOf().parse(JsonOps.INSTANCE, recipe.json.get("outputs")).getOrThrow())
+                .containsExactlyElementsOf(expected.customOutputs);
+        assertThat(builder.customOutputs).containsExactly(expected.customOutputs.getFirst(), expected.customOutputs.getFirst());
     }
 
     @Test

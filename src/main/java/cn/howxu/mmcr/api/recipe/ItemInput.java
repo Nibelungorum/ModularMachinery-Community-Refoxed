@@ -25,6 +25,10 @@ public record ItemInput(Ingredient ingredient, int count, DataComponentPredicate
         this(ingredient, count, DataComponentPredicateSet.EMPTY, 1F);
     }
 
+    public ItemInput(Ingredient ingredient, int count, DataComponentPredicateSet components) {
+        this(ingredient, count, components, 1F);
+    }
+
     private static void validateChance(float chance, String name) {
         if (!Float.isFinite(chance) || chance < 0F || chance > 1F) {
             throw new IllegalArgumentException(name + " must be in [0, 1]");

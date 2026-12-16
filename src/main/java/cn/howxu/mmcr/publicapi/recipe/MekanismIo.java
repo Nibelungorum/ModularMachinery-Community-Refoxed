@@ -9,6 +9,7 @@ public final class MekanismIo {
     public static JsonObject chemicalInputPayload(Identifier id, long amount, float consumeChance) { return MekanismIoAdapters.chemicalInputPayload(id, amount, consumeChance); }
     public static JsonObject chemicalTagInputPayload(Identifier id, long amount) { return MekanismIoAdapters.chemicalTagInputPayload(id, amount); }
     public static JsonObject chemicalTagInputPayload(Identifier id, long amount, float consumeChance) { return MekanismIoAdapters.chemicalTagInputPayload(id, amount, consumeChance); }
+    public static JsonObject chemicalOutputPayload(Identifier id, long amount) { return MekanismIoAdapters.chemicalOutputPayload(id, amount); }
     public static JsonObject chemicalOutputPayload(Identifier id, long amount, float chance) { return MekanismIoAdapters.chemicalOutputPayload(id, amount, chance); }
     public static JsonObject heatInputPayload(double value) { return MekanismIoAdapters.heatInputPayload(value); }
     public static JsonObject heatOutputPayload(double value) { return MekanismIoAdapters.heatOutputPayload(value); }

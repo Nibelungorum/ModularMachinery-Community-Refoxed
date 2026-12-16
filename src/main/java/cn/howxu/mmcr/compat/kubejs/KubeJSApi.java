@@ -288,6 +288,22 @@ public final class KubeJSApi {
     public PortTierRequirementSpec heatInputTier() { return KubeJSInterfaceHelpers.heatInputTier(); }
     public PortTierRequirementSpec heatOutputTier() { return KubeJSInterfaceHelpers.heatOutputTier(); }
 
+    public MachineIngredient itemInput(String itemId, long count) {
+        return itemInput(Identifier.parse(itemId), count);
+    }
+
+    public MachineIngredient itemInput(Identifier itemId, long count) {
+        return itemInput(itemId, count, 1F);
+    }
+
+    public MachineIngredient itemInput(String itemId, int count) {
+        return itemInput(itemId, (long) count);
+    }
+
+    public MachineIngredient itemInput(Identifier itemId, int count) {
+        return itemInput(itemId, (long) count);
+    }
+
     public MachineIngredient itemInput(String itemId, long count, float consumeChance) {
         return itemInput(Identifier.parse(itemId), count, consumeChance);
     }
@@ -302,6 +318,22 @@ public final class KubeJSApi {
 
     public MachineIngredient itemInput(Identifier itemId, int count, float consumeChance) {
         return itemInput(itemId, (long) count, consumeChance);
+    }
+
+    public MachineIngredient tagInput(String tagId, long count) {
+        return tagInput(Identifier.parse(tagId), count);
+    }
+
+    public MachineIngredient tagInput(Identifier tagId, long count) {
+        return tagInput(tagId, count, 1F);
+    }
+
+    public MachineIngredient tagInput(String tagId, int count) {
+        return tagInput(tagId, (long) count);
+    }
+
+    public MachineIngredient tagInput(Identifier tagId, int count) {
+        return tagInput(tagId, (long) count);
     }
 
     public MachineIngredient tagInput(String tagId, long count, float consumeChance) {
@@ -402,6 +434,14 @@ public final class KubeJSApi {
                 MachineRecipeBuilder.chemicalInputPayload(
                         ChemicalIngredient.tag(tagId, amount),
                         (float) consumeChance));
+    }
+
+    public CustomRecipeIo chemicalOutput(String chemicalId, long amount) {
+        return chemicalOutput(requireChemicalId(chemicalId, "chemicalId"), amount);
+    }
+
+    public CustomRecipeIo chemicalOutput(Identifier chemicalId, long amount) {
+        return chemicalOutput(chemicalId, amount, 1D);
     }
 
     public CustomRecipeIo chemicalOutput(String chemicalId, long amount, double chance) {
@@ -532,6 +572,22 @@ public final class KubeJSApi {
         return SmartInterfaceRequirement.output(type, value);
     }
 
+    public MachineRequirement itemOutputRequirement(String itemId, long count) {
+        return itemOutputRequirement(Identifier.parse(itemId), count);
+    }
+
+    public MachineRequirement itemOutputRequirement(Identifier itemId, long count) {
+        return itemOutputRequirement(itemId, count, 1F);
+    }
+
+    public MachineRequirement itemOutputRequirement(String itemId, int count) {
+        return itemOutputRequirement(itemId, (long) count);
+    }
+
+    public MachineRequirement itemOutputRequirement(Identifier itemId, int count) {
+        return itemOutputRequirement(itemId, (long) count);
+    }
+
     public MachineRequirement itemOutputRequirement(String itemId, long count, float chance) {
         return itemOutputRequirement(Identifier.parse(itemId), count, chance);
     }
@@ -546,6 +602,22 @@ public final class KubeJSApi {
 
     public MachineRequirement itemOutputRequirement(Identifier itemId, int count, float chance) {
         return itemOutputRequirement(itemId, (long) count, chance);
+    }
+
+    public MachineRequirement itemOutputRequirementWithComponents(String itemId, long count, JsonElement components) {
+        return itemOutputRequirementWithComponents(Identifier.parse(itemId), count, components);
+    }
+
+    public MachineRequirement itemOutputRequirementWithComponents(Identifier itemId, long count, JsonElement components) {
+        return itemOutputRequirementWithComponents(itemId, count, components, 1F);
+    }
+
+    public MachineRequirement itemOutputRequirementWithComponents(String itemId, int count, JsonElement components) {
+        return itemOutputRequirementWithComponents(itemId, (long) count, components);
+    }
+
+    public MachineRequirement itemOutputRequirementWithComponents(Identifier itemId, int count, JsonElement components) {
+        return itemOutputRequirementWithComponents(itemId, (long) count, components);
     }
 
     public MachineRequirement itemOutputRequirementWithComponents(String itemId, long count, JsonElement components, float chance) {
@@ -598,6 +670,22 @@ public final class KubeJSApi {
 
     public MachineRequirement fluidInputRequirement(Identifier fluidId, int amount) {
         return fluidInputRequirement(fluidId, (long) amount);
+    }
+
+    public MachineRequirement fluidOutputRequirement(String fluidId, long amount) {
+        return fluidOutputRequirement(Identifier.parse(fluidId), amount);
+    }
+
+    public MachineRequirement fluidOutputRequirement(Identifier fluidId, long amount) {
+        return fluidOutputRequirement(fluidId, amount, 1F);
+    }
+
+    public MachineRequirement fluidOutputRequirement(String fluidId, int amount) {
+        return fluidOutputRequirement(fluidId, (long) amount);
+    }
+
+    public MachineRequirement fluidOutputRequirement(Identifier fluidId, int amount) {
+        return fluidOutputRequirement(fluidId, (long) amount);
     }
 
     public MachineRequirement fluidOutputRequirement(String fluidId, long amount, float chance) {
