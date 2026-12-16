@@ -596,7 +596,6 @@
   "jei.mmcr.machine_recipe.input_overflow": "Additional Ingredients: ",
   "jei.mmcr.machine_recipe.item_count": "Item Count: %s",
   "jei.mmcr.machine_recipe.keep": "Keep",
-  "jei.mmcr.machine_recipe.level_requirement": "%s: %s or higher",
   "jei.mmcr.machine_recipe.level_requirement": "%1$s: %2$s",
   "jei.mmcr.machine_recipe.minimum_stage": "Minimum Stage: %s",
   "dimension.minecraft.overworld": "Overworld",

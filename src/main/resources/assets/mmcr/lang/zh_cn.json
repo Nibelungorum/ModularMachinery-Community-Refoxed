@@ -598,7 +598,6 @@
   "jei.mmcr.machine_recipe.input_overflow": "其余材料: ",
   "jei.mmcr.machine_recipe.item_count": "物品数量: %s",
   "jei.mmcr.machine_recipe.keep": "不消耗",
-  "jei.mmcr.machine_recipe.level_requirement": "%s: %s 或更高",
   "jei.mmcr.machine_recipe.level_requirement": "%1$s: %2$s",
   "jei.mmcr.machine_recipe.minimum_stage": "最低层级: %s",
   "dimension.minecraft.overworld": "主世界",
