@@ -5,6 +5,7 @@ import cn.howxu.mmcr.api.machine.Machine;
 import cn.howxu.mmcr.api.machine.level.LevelType;
 import cn.howxu.mmcr.api.machine.level.MachineLevel;
 import cn.howxu.mmcr.api.machine.level.MachineLevelRegistry;
+import cn.howxu.mmcr.compat.appliedenergistics2.AE2Bridge;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.util.ItemSpecialOperationUtil;
 import net.minecraft.ChatFormatting;
@@ -69,6 +70,10 @@ public class TerminalItem extends Item {
             if (result.accepted()) serverPlayer.sendSystemMessage(Component.translatable(result.messageKey()));
             return result.accepted()
                     ? InteractionResult.SUCCESS : InteractionResult.FAIL;
+        }
+        if (AE2Bridge.get().isWirelessAccessPoint(serverPlayer, target)) {
+            serverPlayer.sendSystemMessage(Component.translatable("message.mmcr.terminal.bind_in_access_point"));
+            return InteractionResult.SUCCESS;
         }
         TerminalData data = TerminalData.from(context.getItemInHand());
         if (data.inventoryMode() == TerminalInventoryMode.CONTAINER) {

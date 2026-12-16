@@ -25,6 +25,7 @@ import cn.howxu.mmcr.registry.ModDataComponents;
 import cn.howxu.mmcr.registry.ModItems;
 import com.mojang.authlib.GameProfile;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
@@ -60,8 +61,10 @@ public class AE2TerminalGameTest {
         helper.setBlock(secondPos, AEBlocks.WIRELESS_ACCESS_POINT.block().defaultBlockState());
         var first = helper.getBlockEntity(firstPos, WirelessAccessPointBlockEntity.class);
         var second = helper.getBlockEntity(secondPos, WirelessAccessPointBlockEntity.class);
-        ServerPlayer player = player(helper);
+        var messages = new ArrayList<Component>();
+        ServerPlayer player = player(helper, messages);
         GlobalPos controller = GlobalPos.of(helper.getLevel().dimension(), helper.absolutePos(new BlockPos(0, 0, 2)));
+        var hit = new BlockHitResult(second.getBlockPos().getCenter(), Direction.UP, second.getBlockPos(), false);
         for (TerminalInventoryMode mode : TerminalInventoryMode.values()) {
             TerminalData original = TerminalData.DEFAULT.withInventoryMode(mode)
                     .withController(controller).withContainer(controller)
@@ -75,6 +78,19 @@ public class AE2TerminalGameTest {
                     "Native binding preserves all other settings in " + mode);
             helper.assertTrue(TerminalData.from(terminal).equals(original),
                     "Native menu links its output copy rather than mutating the original stack");
+            player.setItemInHand(InteractionHand.MAIN_HAND, linked);
+            var context = new UseOnContext(player, InteractionHand.MAIN_HAND, hit);
+            messages.clear();
+            helper.assertTrue(linked.getItem().useOn(context) == InteractionResult.PASS && messages.isEmpty(),
+                    "Normal use leaves the access point menu available in " + mode);
+            player.setPose(Pose.CROUCHING);
+            helper.assertTrue(linked.getItem().useOn(context) == InteractionResult.SUCCESS,
+                    "Sneak-use on an access point consumes the interaction in " + mode);
+            helper.assertTrue(messages.equals(List.of(Component.translatable("message.mmcr.terminal.bind_in_access_point"))),
+                    "Sneak-use explains how to link through the access point menu in " + mode);
+            helper.assertTrue(TerminalData.from(linked).equals(original.withAe2AccessPoint(first.getGlobalPos())),
+                    "Sneak-use preserves both bindings and terminal settings in " + mode);
+            player.setPose(Pose.STANDING);
             linked = linkViaMenu(helper, player, second, linked);
             helper.assertTrue(TerminalData.from(linked).equals(original.withAe2AccessPoint(second.getGlobalPos())),
                     "Native rebinding replaces only the access point in " + mode);
@@ -163,14 +179,14 @@ public class AE2TerminalGameTest {
             player.setItemInHand(InteractionHand.MAIN_HAND, terminal);
             helper.assertTrue(StructureItemStorageResolver.resolve(player,
                             TerminalData.from(terminal).withAe2AccessPoint(accessPoint)).isPresent(),
-                    "The powered ME network is usable before testing the removed binding interaction");
+                    "The powered ME network is usable before testing the binding hint");
             player.setPose(Pose.CROUCHING);
             TerminalData original = TerminalData.from(terminal);
             var hit = new BlockHitResult(accessPoint.pos().getCenter(), Direction.UP, accessPoint.pos(), false);
             InteractionResult result = terminal.getItem().useOn(new UseOnContext(
                     helper.getLevel(), player, InteractionHand.MAIN_HAND, terminal, hit));
-            helper.assertTrue(result == InteractionResult.PASS && TerminalData.from(terminal).equals(original),
-                    "Sneak-use on a usable access point no longer binds the ME connection");
+            helper.assertTrue(result == InteractionResult.SUCCESS && TerminalData.from(terminal).equals(original),
+                    "Sneak-use on a powered access point is handled without binding the ME connection");
             player.setPose(Pose.STANDING);
 
             terminal = linkViaMenu(helper, player,
@@ -267,13 +283,17 @@ public class AE2TerminalGameTest {
     }
 
     private static ServerPlayer player(GameTestHelper helper) {
+        return player(helper, new ArrayList<>());
+    }
+
+    private static ServerPlayer player(GameTestHelper helper, List<Component> messages) {
         return new ServerPlayer(helper.getLevel().getServer(), helper.getLevel(),
                 new GameProfile(UUID.nameUUIDFromBytes("mmcr-ae2-terminal".getBytes(StandardCharsets.UTF_8)),
                         "mmcr-ae2-terminal"),
                 ClientInformation.createDefault()) {
             @Override
             public void sendSystemMessage(Component message) {
-                // The isolated GameTest player has no packet connection.
+                messages.add(message);
             }
         };
     }
