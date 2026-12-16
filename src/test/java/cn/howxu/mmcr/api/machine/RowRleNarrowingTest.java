@@ -1,10 +1,11 @@
 package cn.howxu.mmcr.api.machine;
 
+import cn.howxu.mmcr.test.TestBootstrap;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import cn.howxu.mmcr.test.TestBootstrap;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -17,6 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * RowRlePositions stores run starts as short[] and palette indexes as byte[] when they fit,
  * and must transparently keep the int[] layout otherwise. These tests pin both branches of the
  * narrowed fields and the lookup order they rely on.
+ *
+ * @author LEN1433223
+ * @author HowXu {@literal <dev@howxu.cn>}
  */
 class RowRleNarrowingTest {
     @BeforeAll
@@ -35,7 +39,7 @@ class RowRleNarrowingTest {
 
         assertThat(array.pattern().size()).isEqualTo(expected.size());
         for (BlockPos pos : expected) {
-            assertThat(array.get(pos)).isNotNull();
+            assertThat(array.get(pos)).isSameAs(cells.get(pos));
         }
         assertThat(array.get(new BlockPos(-39, 3, -7))).isNull();
         assertThat(array.get(new BlockPos(0, 4, -7))).isNull();
@@ -52,32 +56,31 @@ class RowRleNarrowingTest {
         cells.put(far, new BlockPredicate.Any());
         BlockArray array = new BlockArray(cells);
 
-        assertThat(array.get(BlockPos.ZERO)).isNotNull();
-        assertThat(array.get(far)).isNotNull();
+        assertThat(array.get(BlockPos.ZERO)).isSameAs(cells.get(BlockPos.ZERO));
+        assertThat(array.get(far)).isSameAs(cells.get(far));
         assertThat(array.get(new BlockPos(20000, 0, 0))).isNull();
         List<Integer> lengths = new ArrayList<>();
         array.forRuns((start, step, length, value) -> lengths.add(length));
         assertThat(lengths).containsExactly(1, 1);
     }
 
-    @Test
-    void palettes_larger_than_byte_range_fall_back_to_int_indexes() {
+    @ParameterizedTest
+    @ValueSource(ints = {256, 257})
+    void palette_lookup_and_traversal_preserve_identity_across_unsigned_byte_limit(int count) {
         Map<BlockPos, BlockPredicate> cells = new LinkedHashMap<>();
-        int count = 160;
         for (int i = 0; i < count; i++) {
             // Distinct instances keep distinct palette slots (predicates are indexed by identity).
             cells.put(new BlockPos(i, 0, 0), new BlockPredicate.Any());
         }
         BlockArray array = new BlockArray(cells);
 
-        assertThat(array.pattern().size()).isEqualTo(count);
-        for (int i = 0; i < count; i++) {
-            assertThat(array.get(new BlockPos(i, 0, 0))).as("cell %d", i).isNotNull();
-        }
         assertThat(array.get(new BlockPos(count, 0, 0))).isNull();
-        List<BlockPredicate> values = new ArrayList<>();
-        array.positions().visitPoints((pos, value) -> values.add(value));
-        assertThat(values).hasSize(count);
-        assertThat(values).containsExactlyElementsOf(cells.values());
+        cells.forEach((pos, expected) -> assertThat(array.get(pos)).as("lookup at %s", pos).isSameAs(expected));
+        List<BlockPos> visited = new ArrayList<>();
+        array.positions().visitPoints((pos, value) -> {
+            assertThat(value).as("visit at %s", pos).isSameAs(cells.get(pos));
+            visited.add(pos.immutable());
+        });
+        assertThat(visited).containsExactlyElementsOf(cells.keySet());
     }
 }

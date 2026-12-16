@@ -12,6 +12,7 @@ import cn.howxu.mmcr.api.registration.ApiRegistrationException;
 import cn.howxu.mmcr.api.registration.MachineDefinitionRegistration;
 import cn.howxu.mmcr.api.registration.MachineRecipeRegistration;
 import cn.howxu.mmcr.api.machine.definition.MachineDefinition;
+import cn.howxu.mmcr.api.machine.definition.PatternDefinition;
 import cn.howxu.mmcr.api.recipe.MachineRecipeDefinition;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.api.recipe.RecipeRegistry;
@@ -23,8 +24,8 @@ import cn.howxu.mmcr.internal.registration.MachineRecipeConverter;
 import cn.howxu.mmcr.internal.sync.RuntimeContentVersion;
 import net.minecraft.resources.ResourceLocation;
 
-import java.util.LinkedHashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -116,7 +117,7 @@ public final class ContentRegistrationCoordinator {
         Set<ResourceLocation> registeredIds = modifiers.modifiers().keySet();
         // 一次提交内的共享编译表：同一个结构图纸只编译成一份 BlockArray，
         // 机器注册与结构声明拿到的是同一个实例（以前是两份内容相同的副本，各自常驻）。
-        Map<cn.howxu.mmcr.api.machine.definition.PatternDefinition, BlockArray> compiledPatterns = new IdentityHashMap<>();
+        Map<PatternDefinition, BlockArray> compiledPatterns = new IdentityHashMap<>();
         Map<ResourceLocation, MachineRegistration> registrations = validateAndConvertMachines(registeredIds, compiledPatterns);
         Map<ResourceLocation, MachineStructureDefinition> structures =
                 validateAndConvertStructures(registrations, registeredIds, compiledPatterns);
@@ -201,7 +202,7 @@ public final class ContentRegistrationCoordinator {
     }
 
     private static Map<ResourceLocation, MachineRegistration> validateAndConvertMachines(Set<ResourceLocation> registeredIds,
-            Map<cn.howxu.mmcr.api.machine.definition.PatternDefinition, BlockArray> compiledPatterns) {
+            Map<PatternDefinition, BlockArray> compiledPatterns) {
         Map<ResourceLocation, MachineRegistration> registrations = new LinkedHashMap<>();
         startupDefinitions.definitions().forEach((id, definition) -> {
             for (ResourceLocation modifierId : definition.allowedModifierIds()) {
@@ -219,7 +220,7 @@ public final class ContentRegistrationCoordinator {
 
     private static Map<ResourceLocation, MachineStructureDefinition> validateAndConvertStructures(
             Map<ResourceLocation, MachineRegistration> registrations, Set<ResourceLocation> registeredIds,
-            Map<cn.howxu.mmcr.api.machine.definition.PatternDefinition, BlockArray> compiledPatterns) {
+            Map<PatternDefinition, BlockArray> compiledPatterns) {
         Map<ResourceLocation, MachineStructureDefinition> structures = new LinkedHashMap<>();
         STRUCTURES.forEach((id, structure) -> {
             if (!registrations.containsKey(id) && MachineDefinitions.getRegistration(id) == null) {

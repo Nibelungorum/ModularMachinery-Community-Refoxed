@@ -114,7 +114,8 @@ class ContentRegistrationCoordinatorTest {
         ContentRegistrationCoordinator.collectRecipes(recipes);
         ContentRegistrationCoordinator.commitStartup();
 
-        assertThat(MachineDefinitions.getRegistration(machineId)).isNotNull();
+        assertThat(MachineDefinitions.getRegistration(machineId).pattern())
+                .isSameAs(MachineStructureRegistry.startupSnapshot().get(machineId).pattern());
         assertThat(MachineRegistry.getMachine(machineId)).isNotNull();
         assertThat(RecipeRegistry.getRecipe(recipe.id())).isNotNull();
         assertThat(MachineLevelRegistry.getType(typeId)).isNotNull();

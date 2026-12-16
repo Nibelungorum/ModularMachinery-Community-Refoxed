@@ -21,6 +21,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * One registration pass compiles a structure's pattern once, not once for the machine registration
  * and again for the structure declaration. The rows themselves stay untouched and readable.
+ *
+ * @author LEN1433223
+ * @author HowXu {@literal <dev@howxu.cn>}
  */
 class StructureCompileSharingTest {
     @BeforeAll
