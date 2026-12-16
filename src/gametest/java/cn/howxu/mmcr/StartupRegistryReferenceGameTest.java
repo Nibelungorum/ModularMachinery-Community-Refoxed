@@ -14,6 +14,8 @@ import cn.howxu.mmcr.api.machine.definition.RecipeStartContext;
 import cn.howxu.mmcr.api.machine.definition.RecipeFinishContext;
 import cn.howxu.mmcr.api.machine.modifier.MachineModifier;
 import cn.howxu.mmcr.api.recipe.IntegrationTypeHelper;
+import cn.howxu.mmcr.api.recipe.MachineIngredient;
+import cn.howxu.mmcr.compat.kubejs.KubeJSApi;
 import cn.howxu.mmcr.api.recipe.MachineRecipe;
 import cn.howxu.mmcr.internal.runtime.ComponentRuntime;
 import cn.howxu.mmcr.internal.runtime.ControllerScreenTextState;
@@ -118,6 +120,18 @@ public final class StartupRegistryReferenceGameTest {
             var expected = weather == WeatherType.CLEAR ? Items.COARSE_DIRT : Items.MUD;
             helper.assertTrue(products.equals(List.of(expected)),
                     "Expected only " + expected + " at 10:00 in " + weather + ", got " + products);
+        }
+        helper.succeed();
+    }
+
+    public static void tagInputDefaultChance(GameTestHelper helper) {
+        var api = new KubeJSApi();
+        var tag = ResourceLocation.parse("minecraft:planks");
+        var expected = api.tagInput(tag, 2, 1F);
+        for (var input : List.of(api.tagInput(tag, 2), api.tagInput(tag.toString(), 2))) {
+            helper.assertTrue(input instanceof MachineIngredient.ItemIngredient item
+                            && item.item().test(new ItemStack(Items.OAK_PLANKS)) && input.equals(expected),
+                    "Omitting the consume chance preserves the bound plank tag and full consumption");
         }
         helper.succeed();
     }

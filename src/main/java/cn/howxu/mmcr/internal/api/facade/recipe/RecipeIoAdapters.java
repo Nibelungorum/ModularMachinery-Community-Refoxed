@@ -47,6 +47,7 @@ public final class RecipeIoAdapters {
     private static IllegalArgumentException foreign() { return new IllegalArgumentException("IO declaration must be library-produced"); }
     public static ItemInputSpec itemInput(Item item, int count) { return wrap(new ItemInput(item, count)); }
     public static ItemInputSpec itemInput(Ingredient item, int count) { return wrap(new ItemInput(item, count)); }
+    public static ItemInputSpec itemInput(Ingredient item, int count, ComponentConstraints components) { return wrap(new ItemInput(item, count, ComponentAdapters.unwrap(components))); }
     public static ItemInputSpec itemInput(Ingredient item, int count, ComponentConstraints components, float consumeChance) { return wrap(new ItemInput(item, count, ComponentAdapters.unwrap(components), consumeChance)); }
     public static ItemOutputSpec itemOutput(Item item, int count) { return wrap(new ItemOutput(item, count)); }
     public static ItemOutputSpec itemOutput(ItemStack stack) { return wrap(new ItemOutput(stack)); }

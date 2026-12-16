@@ -27,6 +27,8 @@ import net.minecraft.world.item.crafting.Ingredient;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
+import dev.latvian.mods.rhino.ContextFactory;
+import dev.latvian.mods.rhino.ScriptableObject;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -274,6 +276,70 @@ class ModuleRecipeBuilderJSTest {
                 .createObject()
                 .machineOutputs()).singleElement().isInstanceOfSatisfying(MachineOutput.FluidOutput.class,
                         output -> assertThat(output.stack().isEmpty()).isTrue());
+    }
+
+    @Test
+    void rhino_recipe_io_without_chances_matches_explicit_full_chances() {
+        var machineId = MMCR.id("module_machine");
+        MachineDefinitions.register(MachineRegistration.builder(machineId).build());
+        var api = new KubeJSApi();
+        var builder = new MachineRecipeBuilderJS("mmcr:default_chances").recipePool(machineId);
+        var components = JsonParser.parseString("{\"minecraft:repair_cost\":2}");
+        var stack = new ItemStack(Items.DIAMOND);
+        var context = new ContextFactory().enter();
+        var scope = context.initStandardObjects();
+        ScriptableObject.putProperty(scope, "api", api, context);
+        ScriptableObject.putProperty(scope, "builder", builder, context);
+        ScriptableObject.putProperty(scope, "components", components, context);
+        ScriptableObject.putProperty(scope, "stack", stack, context);
+
+        context.evaluateString(scope, """
+                builder.addInput(api.itemInput('minecraft:iron_ingot', 2))
+                    .tagInputWithComponents('minecraft:planks', 3, components)
+                    .addOutput(stack)
+                    .addRequirement(api.itemOutputRequirement('minecraft:emerald', 4))
+                    .addRequirement(api.itemOutputRequirementWithComponents('minecraft:iron_sword', 1, components))
+                    .addRequirement(api.fluidOutputRequirement('minecraft:water', 250));
+                """, "default-recipe-chances", 1, null);
+
+        var expected = new MachineRecipeBuilderJS("mmcr:explicit_chances").recipePool(machineId)
+                .addInput(api.itemInput("minecraft:iron_ingot", 2, 1F))
+                .tagInputWithComponents("minecraft:planks", 3, components, 1F)
+                .addOutput(stack, 1F)
+                .addRequirement(api.itemOutputRequirement("minecraft:emerald", 4, 1F))
+                .addRequirement(api.itemOutputRequirementWithComponents("minecraft:iron_sword", 1, components, 1F))
+                .addRequirement(api.fluidOutputRequirement("minecraft:water", 250, 1F)).createObject();
+        var ops = VanillaRegistries.createLookup().createSerializationContext(JsonOps.INSTANCE);
+        var codec = MachineRequirement.CODEC.listOf();
+        assertThat(codec.encodeStart(ops, builder.createObject().requirements()).getOrThrow())
+                .isEqualTo(codec.encodeStart(ops, expected.requirements()).getOrThrow());
+    }
+
+    @Test
+    void default_chance_overloads_preserve_identifiers_with_int_quantities() {
+        var api = new KubeJSApi();
+        var item = ResourceLocation.parse("minecraft:iron_sword");
+        var tag = ResourceLocation.parse("minecraft:planks");
+        var fluid = ResourceLocation.parse("minecraft:water");
+        var components = JsonParser.parseString("{\"minecraft:repair_cost\":2}");
+        var typed = new MachineRecipeBuilderJS("mmcr:typed_ids")
+                .addInput(api.itemInput(item, 2)).tagInputWithComponents(tag, 3, components)
+                .addRequirement(api.itemOutputRequirement(item, 4))
+                .addRequirement(api.itemOutputRequirementWithComponents(item, 1, components))
+                .addRequirement(api.fluidOutputRequirement(fluid, 250));
+        var strings = new MachineRecipeBuilderJS("mmcr:string_ids")
+                .addInput(api.itemInput(item.toString(), 2)).tagInputWithComponents(tag.toString(), 3, components)
+                .addRequirement(api.itemOutputRequirement(item.toString(), 4))
+                .addRequirement(api.itemOutputRequirementWithComponents(item.toString(), 1, components))
+                .addRequirement(api.fluidOutputRequirement(fluid.toString(), 250));
+
+        var ops = VanillaRegistries.createLookup().createSerializationContext(JsonOps.INSTANCE);
+        var inputs = MachineIngredient.CODEC.listOf();
+        var requirements = MachineRequirement.CODEC.listOf();
+        assertThat(inputs.encodeStart(ops, typed.inputs).getOrThrow())
+                .isEqualTo(inputs.encodeStart(ops, strings.inputs).getOrThrow());
+        assertThat(requirements.encodeStart(ops, typed.requirements).getOrThrow())
+                .isEqualTo(requirements.encodeStart(ops, strings.requirements).getOrThrow());
     }
 
     @Test

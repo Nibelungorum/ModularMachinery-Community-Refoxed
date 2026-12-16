@@ -25,6 +25,7 @@ public interface RecipeDraft {
     RecipeDraft cancelIfPerTickFails(boolean value); RecipeDraft parallelized(boolean value); RecipeDraft allowPartialOutputs(boolean value);
     RecipeDraft inputItem(Item item, int count); RecipeDraft inputItem(Ingredient item, int count);
     RecipeDraft inputItem(TagKey<Item> tag, int count); RecipeDraft inputItemTag(TagKey<Item> tag, int count);
+    RecipeDraft inputItem(Ingredient item, int count, ComponentConstraints components);
     RecipeDraft inputItem(Ingredient item, int count, ComponentConstraints components, float consumeChance);
     RecipeDraft inputFluid(Fluid fluid, int amount); RecipeDraft inputFluid(Fluid fluid, int amount, float consumeChance);
     RecipeDraft outputFluid(Fluid fluid, int amount);
@@ -64,6 +65,7 @@ public interface RecipeDraft {
     RecipeDraft requirement(RequirementSpec value); RecipeDraft smartInterface(SmartInterfaceRequirementSpec value); RecipeDraft custom(CustomIoSpec value);
     RecipeDraft inputChemical(ResourceLocation id, long amount); RecipeDraft inputChemical(ResourceLocation id, long amount, float consumeChance);
     RecipeDraft inputChemicalTag(ResourceLocation id, long amount); RecipeDraft inputChemicalTag(ResourceLocation id, long amount, float consumeChance);
+    RecipeDraft outputChemical(ResourceLocation id, long amount);
     RecipeDraft outputChemical(ResourceLocation id, long amount, float chance); RecipeDraft inputHeatTemperature(double temperature); RecipeDraft outputHeat(double heat);
     RecipeSpec build();
 }

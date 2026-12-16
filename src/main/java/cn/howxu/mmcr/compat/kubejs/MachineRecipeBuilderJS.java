@@ -123,8 +123,12 @@ public class MachineRecipeBuilderJS implements EnvironmentRecipeJS<MachineRecipe
         this.outputs.clear();
         outputChances.clear();
         componentOutputs.clear();
-        for (ItemStack output : outputs) addOutput(output, 1F);
+        for (ItemStack output : outputs) addOutput(output);
         return this;
+    }
+
+    public MachineRecipeBuilderJS addOutput(ItemStack output) {
+        return addOutput(output, 1F);
     }
 
     public MachineRecipeBuilderJS addOutput(ItemStack output, float chance) {
@@ -315,6 +319,22 @@ public class MachineRecipeBuilderJS implements EnvironmentRecipeJS<MachineRecipe
     public MachineRecipeBuilderJS itemInputWithComponents(String itemId, int count, JsonElement components,
                                                             float consumeChance) {
         return itemInputWithComponents(itemId, (long) count, components, consumeChance);
+    }
+
+    public MachineRecipeBuilderJS tagInputWithComponents(String tagId, long count, JsonElement components) {
+        return tagInputWithComponents(ResourceLocation.parse(tagId), count, components);
+    }
+
+    public MachineRecipeBuilderJS tagInputWithComponents(ResourceLocation tagId, long count, JsonElement components) {
+        return tagInputWithComponents(tagId, count, components, 1F);
+    }
+
+    public MachineRecipeBuilderJS tagInputWithComponents(String tagId, int count, JsonElement components) {
+        return tagInputWithComponents(tagId, (long) count, components);
+    }
+
+    public MachineRecipeBuilderJS tagInputWithComponents(ResourceLocation tagId, int count, JsonElement components) {
+        return tagInputWithComponents(tagId, (long) count, components);
     }
 
     public MachineRecipeBuilderJS tagInputWithComponents(String tagId, long count, JsonElement components, float consumeChance) {
@@ -558,6 +578,14 @@ public class MachineRecipeBuilderJS implements EnvironmentRecipeJS<MachineRecipe
     public MachineRecipeBuilderJS chemicalTagInput(ResourceLocation tagId, long amount, double consumeChance) {
         return custom(MekanismPortFamilies.CHEMICAL.toString(), IOType.INPUT,
                 MachineRecipeBuilder.chemicalInputPayload(ChemicalIngredient.tag(tagId, amount), (float) consumeChance));
+    }
+
+    public MachineRecipeBuilderJS chemicalOutput(String chemicalId, long amount) {
+        return chemicalOutput(requireChemicalId(chemicalId, "chemicalId"), amount);
+    }
+
+    public MachineRecipeBuilderJS chemicalOutput(ResourceLocation chemicalId, long amount) {
+        return chemicalOutput(chemicalId, amount, 1D);
     }
 
     /**

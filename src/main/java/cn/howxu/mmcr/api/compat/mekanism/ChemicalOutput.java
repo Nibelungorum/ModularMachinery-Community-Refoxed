@@ -21,6 +21,10 @@ public record ChemicalOutput(ResourceLocation id, long amount, float chance) {
         }
     }
 
+    public static ChemicalOutput of(ResourceLocation id, long amount) {
+        return of(id, amount, 1F);
+    }
+
     public static ChemicalOutput of(ResourceLocation id, long amount, float chance) {
         return new ChemicalOutput(id, amount, chance);
     }
