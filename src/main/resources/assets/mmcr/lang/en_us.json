@@ -760,6 +760,7 @@
   "message.mmcr.port_tier.vacuum": "vacuum",
   "message.mmcr.terminal.controller_bound": "Machine controller selected",
   "message.mmcr.terminal.container_bound": "Container selected",
+  "message.mmcr.terminal.bind_in_access_point": "Switch to ME Network mode and link the terminal in the ME Access Point interface.",
   "message.mmcr.terminal.cleared": "Terminal data cleared",
   "message.mmcr.terminal.build.missing": "Missing required structure blocks",
   "message.mmcr.terminal.build.missing.detail": "Missing required structure blocks: %1$s x%2$s",
