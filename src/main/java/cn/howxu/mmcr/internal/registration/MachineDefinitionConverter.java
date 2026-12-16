@@ -37,6 +37,7 @@ import net.minecraft.resources.ResourceLocation;
 
 import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 
 /**
@@ -60,6 +61,20 @@ public final class MachineDefinitionConverter {
             if (symbol != ' ' && rows.hasSymbol(symbol)) symbols.put(symbol, toBlockPredicate(predicate));
         });
         return BlockArray.fromRows(rows, symbols, pattern.controllerSymbol());
+    }
+
+    /**
+     * 同一轮注册里，同一个 {@link PatternDefinition} 只编译一次：机器注册需要首阶段的 BlockArray，
+     * 结构声明随后又要一遍首阶段 —— 以前这两次各编译一份内容相同的副本并各自常驻。
+     * 传入的 {@code compiled} 是 {@link IdentityHashMap}（按定义实例取键，不做昂贵的逐格 equals），
+     * 由调用方（一次注册提交）持有，提交结束即丢弃，不留静态状态。
+     */
+    static BlockArray toBlockArray(PatternDefinition pattern, Map<PatternDefinition, BlockArray> compiled) {
+        BlockArray cached = compiled.get(pattern);
+        if (cached != null) return cached;
+        BlockArray built = toBlockArray(pattern);
+        compiled.put(pattern, built);
+        return built;
     }
 
     public static DynamicMachine toDynamicMachine(MachineDefinition definition, cn.howxu.mmcr.api.machine.definition.MachineStructureDefinition structure) {
@@ -98,6 +113,12 @@ public final class MachineDefinitionConverter {
 
     public static MachineRegistration toStartupRegistration(MachineDefinition definition,
             cn.howxu.mmcr.api.machine.definition.MachineStructureDefinition structure) {
+        return toStartupRegistration(definition, structure, new IdentityHashMap<>());
+    }
+
+    static MachineRegistration toStartupRegistration(MachineDefinition definition,
+            cn.howxu.mmcr.api.machine.definition.MachineStructureDefinition structure,
+            Map<PatternDefinition, BlockArray> compiled) {
         if (structure != null) validateDefinitionStructureIds(definition, structure);
         MachineRegistration.Builder builder = MachineRegistration.builder(definition.id())
                 .recipePoolIds(definition.recipePoolIds())
@@ -118,7 +139,7 @@ public final class MachineDefinitionConverter {
         definition.smartInterfaceModifiers().forEach(builder::smartInterfaceModifier);
         builder.runningSound(definition.runningSoundId()).finishSound(definition.finishSoundId());
         if (structure != null) {
-            builder.pattern(toBlockArray(structure.stages().getFirst().pattern()));
+            builder.pattern(toBlockArray(structure.stages().getFirst().pattern(), compiled));
             if (structure.stages().size() > 1) builder.expandableStructure();
         } else {
             builder.pattern(definition.pattern());
@@ -132,16 +153,24 @@ public final class MachineDefinitionConverter {
     }
 
     public static MachineStructureDefinition toStructureDefinition(cn.howxu.mmcr.api.machine.definition.MachineStructureDefinition structure) {
+        return toStructureDefinition(structure, new IdentityHashMap<>());
+    }
+
+    static MachineStructureDefinition toStructureDefinition(
+            cn.howxu.mmcr.api.machine.definition.MachineStructureDefinition structure,
+            Map<PatternDefinition, BlockArray> compiled) {
         return new MachineStructureDefinition(structure.machineId(), structure.stages().stream()
-                .map(stage -> toDeclaration(stage, structure.stateSensitive())).toList());
+                .map(stage -> toDeclaration(stage, structure.stateSensitive(), compiled)).toList());
     }
 
     public static MachineStructureDefinition.Declaration toDeclaration(StructureStage stage) {
-        return toDeclaration(stage, false);
+        return toDeclaration(stage, false, new IdentityHashMap<>());
     }
 
-    private static MachineStructureDefinition.Declaration toDeclaration(StructureStage stage, boolean stateSensitive) {
-        return new MachineStructureDefinition.Declaration(toDeclarationKind(stage.kind()), toBlockArray(stage.pattern()),
+    private static MachineStructureDefinition.Declaration toDeclaration(StructureStage stage, boolean stateSensitive,
+            Map<PatternDefinition, BlockArray> compiled) {
+        return new MachineStructureDefinition.Declaration(toDeclarationKind(stage.kind()),
+                toBlockArray(stage.pattern(), compiled),
                 toPortRequirementSpec(stage.portRequirements()), toPortTierRequirementSpec(stage.portTiers()),
                 List.of(), toStructureRequirements(stage.requirements()), stateSensitive);
     }

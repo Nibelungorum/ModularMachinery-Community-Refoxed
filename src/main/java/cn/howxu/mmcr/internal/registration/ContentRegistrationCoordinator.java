@@ -1,6 +1,7 @@
 package cn.howxu.mmcr.internal.registration;
 
 import cn.howxu.mmcr.api.registration.StructureRegistration;
+import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.MachineDefinitions;
 import cn.howxu.mmcr.api.machine.MachineRegistry;
 import cn.howxu.mmcr.api.machine.MachineRegistration;
@@ -23,6 +24,7 @@ import cn.howxu.mmcr.internal.sync.RuntimeContentVersion;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.LinkedHashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -112,8 +114,12 @@ public final class ContentRegistrationCoordinator {
 
         var modifiers = startupDefinitions.modifierSnapshot();
         Set<ResourceLocation> registeredIds = modifiers.modifiers().keySet();
-        Map<ResourceLocation, MachineRegistration> registrations = validateAndConvertMachines(registeredIds);
-        Map<ResourceLocation, MachineStructureDefinition> structures = validateAndConvertStructures(registrations, registeredIds);
+        // 一次提交内的共享编译表：同一个结构图纸只编译成一份 BlockArray，
+        // 机器注册与结构声明拿到的是同一个实例（以前是两份内容相同的副本，各自常驻）。
+        Map<cn.howxu.mmcr.api.machine.definition.PatternDefinition, BlockArray> compiledPatterns = new IdentityHashMap<>();
+        Map<ResourceLocation, MachineRegistration> registrations = validateAndConvertMachines(registeredIds, compiledPatterns);
+        Map<ResourceLocation, MachineStructureDefinition> structures =
+                validateAndConvertStructures(registrations, registeredIds, compiledPatterns);
         MachineLevelRegistry.installSnapshot(STRUCTURE_SNAPSHOT.levelTypes().values(),
                 STRUCTURE_SNAPSHOT.levels().values());
         startupDefinitions.freeze();
@@ -194,14 +200,15 @@ public final class ContentRegistrationCoordinator {
         RecipeRegistry.clearForTesting();
     }
 
-    private static Map<ResourceLocation, MachineRegistration> validateAndConvertMachines(Set<ResourceLocation> registeredIds) {
+    private static Map<ResourceLocation, MachineRegistration> validateAndConvertMachines(Set<ResourceLocation> registeredIds,
+            Map<cn.howxu.mmcr.api.machine.definition.PatternDefinition, BlockArray> compiledPatterns) {
         Map<ResourceLocation, MachineRegistration> registrations = new LinkedHashMap<>();
         startupDefinitions.definitions().forEach((id, definition) -> {
             for (ResourceLocation modifierId : definition.allowedModifierIds()) {
                 if (!registeredIds.contains(modifierId)) throw new ApiRegistrationException(
                         "Machine " + id + " allows unknown machine modifier " + modifierId);
             }
-            registrations.put(id, MachineDefinitionConverter.toStartupRegistration(definition, STRUCTURES.get(id)));
+            registrations.put(id, MachineDefinitionConverter.toStartupRegistration(definition, STRUCTURES.get(id), compiledPatterns));
         });
         Map<ResourceLocation, MachineRegistration> all = new LinkedHashMap<>();
         MachineDefinitions.allRegistrations().forEach(registration -> all.put(registration.id(), registration));
@@ -211,7 +218,8 @@ public final class ContentRegistrationCoordinator {
     }
 
     private static Map<ResourceLocation, MachineStructureDefinition> validateAndConvertStructures(
-            Map<ResourceLocation, MachineRegistration> registrations, Set<ResourceLocation> registeredIds) {
+            Map<ResourceLocation, MachineRegistration> registrations, Set<ResourceLocation> registeredIds,
+            Map<cn.howxu.mmcr.api.machine.definition.PatternDefinition, BlockArray> compiledPatterns) {
         Map<ResourceLocation, MachineStructureDefinition> structures = new LinkedHashMap<>();
         STRUCTURES.forEach((id, structure) -> {
             if (!registrations.containsKey(id) && MachineDefinitions.getRegistration(id) == null) {
@@ -219,7 +227,7 @@ public final class ContentRegistrationCoordinator {
             }
             MachineRegistration registration = registrations.get(id);
             if (registration == null) registration = MachineDefinitions.getRegistration(id);
-            MachineStructureDefinition converted = MachineDefinitionConverter.toStructureDefinition(structure);
+            MachineStructureDefinition converted = MachineDefinitionConverter.toStructureDefinition(structure, compiledPatterns);
             converted.validateModifiers(registration.allowedModifierIds(), registeredIds);
             MachineStructureRegistry.toRuntimeMachine(registration, converted);
             structures.put(id, converted);

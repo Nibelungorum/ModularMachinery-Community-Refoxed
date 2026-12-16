@@ -27,21 +27,50 @@ import java.util.function.Predicate;
 final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements PositionTable<V> {
     private final long[] rows;
     private final int[] firstRun;
-    private final int[] startX;
+    private final short[] startXShort;
+    private final int[] startXInt;
     private final int[] firstCell;
-    private final int[] valueIndex;
+    private final byte[] valueByte;
+    private final int[] valueInt;
     private final List<V> palette;
     private final BitSet packedAir;
 
     private RowRlePositions(Builder<V> builder) {
         rows = builder.rows.toLongArray();
         firstRun = builder.firstRun.toIntArray();
-        startX = builder.startX.toIntArray();
+        int[] xs = builder.startX.toIntArray();
+        boolean narrow = true;
+        for (int x : xs) {
+            if (x < Short.MIN_VALUE || x > Short.MAX_VALUE) { narrow = false; break; }
+        }
+        if (narrow) {
+            short[] packed = new short[xs.length];
+            for (int i = 0; i < xs.length; i++) packed[i] = (short) xs[i];
+            startXShort = packed;
+            startXInt = null;
+        } else {
+            startXShort = null;
+            startXInt = xs;
+        }
         firstCell = builder.firstCell.toIntArray();
-        valueIndex = builder.valueIndex.toIntArray();
+        int[] values = builder.valueIndex.toIntArray();
+        boolean byteValues = builder.palette.size() <= 128;
+        if (byteValues) {
+            byte[] packed = new byte[values.length];
+            for (int i = 0; i < values.length; i++) packed[i] = (byte) values[i];
+            valueByte = packed;
+            valueInt = null;
+        } else {
+            valueByte = null;
+            valueInt = values;
+        }
         palette = List.copyOf(builder.palette);
         packedAir = builder.packedAir;
     }
+
+    private int startX(int run) { return startXShort != null ? startXShort[run] : startXInt[run]; }
+    private int valueIndex(int run) { return valueByte != null ? valueByte[run] & 0xFF : valueInt[run]; }
+    private int runCount() { return firstCell.length - 1; }
 
     static <V> PositionTable<V> from(PackedAirPositions<V> source) {
         if (source.isEmpty()) return source;
@@ -115,19 +144,28 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
         return found >= 0 ? found : -found - 2;
     }
 
+    private int floorRunX(int from, int until, int key) {
+        int lo = from, hi = until - 1, found = from - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (startX(mid) <= key) { found = mid; lo = mid + 1; } else { hi = mid - 1; }
+        }
+        return found;
+    }
+
     private int runAt(BlockPos pos) {
         int row = Arrays.binarySearch(rows, rowKey(pos));
         if (row < 0) return -1;
-        int run = floor(startX, firstRun[row], firstRun[row + 1], pos.getX());
-        return run >= firstRun[row] && (long) pos.getX() - startX[run] < length(run) ? run : -1;
+        int run = floorRunX(firstRun[row], firstRun[row + 1], pos.getX());
+        return run >= firstRun[row] && (long) pos.getX() - startX(run) < length(run) ? run : -1;
     }
 
     private int length(int run) { return firstCell[run + 1] - firstCell[run]; }
-    private V value(int run) { return palette.get(valueIndex[run]); }
+    private V value(int run) { return palette.get(valueIndex(run)); }
     private static int y(long row) { return (int) (row >> 32); }
     private static int z(long row) { return (int) row ^ Integer.MIN_VALUE; }
     private int rowOf(int run) { return floor(firstRun, 0, rows.length, run); }
-    private int runOf(int cell) { return floor(firstCell, 0, startX.length, cell); }
+    private int runOf(int cell) { return floor(firstCell, 0, runCount(), cell); }
 
     @Override public V get(Object key) {
         int run = key instanceof BlockPos pos ? runAt(pos) : -1;
@@ -141,7 +179,7 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
         for (int row = 0; row < rows.length; row++) {
             int y = y(rows[row]), z = z(rows[row]);
             for (int run = firstRun[row]; run < firstRun[row + 1]; run++) {
-                visitor.accept(new BlockPos(startX[run], y, z), Direction.EAST, length(run), value(run), packedAir.get(run));
+                visitor.accept(new BlockPos(startX(run), y, z), Direction.EAST, length(run), value(run), packedAir.get(run));
             }
         }
     }
@@ -155,7 +193,7 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
         var extra = new IntArrayList(exceptions.size());
         for (BlockPos pos : exceptions) {
             int run = runAt(pos);
-            if (run >= 0 && packedAir.get(run)) extra.add(firstCell[run] + (pos.getX() - startX[run]));
+            if (run >= 0 && packedAir.get(run)) extra.add(firstCell[run] + (pos.getX() - startX(run)));
         }
         extra.sort(null);
         int next = 0;
@@ -166,10 +204,10 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
                 if (packedAir.get(run)) {
                     while (next < extra.size() && extra.getInt(next) < firstCell[run + 1]) {
                         int offset = extra.getInt(next++) - firstCell[run];
-                        consumer.accept(new BlockPos(startX[run] + offset, y, z), value);
+                        consumer.accept(new BlockPos(startX(run) + offset, y, z), value);
                     }
                 } else {
-                    for (int i = 0; i < length(run); i++) consumer.accept(new BlockPos(startX[run] + i, y, z), value);
+                    for (int i = 0; i < length(run); i++) consumer.accept(new BlockPos(startX(run) + i, y, z), value);
                 }
             }
         }
@@ -178,8 +216,8 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
     @Override public void visitBounds(Consumer<BlockPos> consumer) {
         for (int row = 0; row < rows.length; row++) {
             int y = y(rows[row]), z = z(rows[row]), last = firstRun[row + 1] - 1;
-            consumer.accept(new BlockPos(startX[firstRun[row]], y, z));
-            consumer.accept(new BlockPos(startX[last] + (length(last) - 1), y, z));
+            consumer.accept(new BlockPos(startX(firstRun[row]), y, z));
+            consumer.accept(new BlockPos(startX(last) + (length(last) - 1), y, z));
         }
     }
 
@@ -191,7 +229,7 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
 
     private BlockPos position(int run, int index) {
         long row = rows[rowOf(run)];
-        return new BlockPos(startX[run] + (index - firstCell[run]), y(row), z(row));
+        return new BlockPos(startX(run) + (index - firstCell[run]), y(row), z(row));
     }
 
     private <T> List<T> view(IntFunction<T> getter) {
@@ -229,7 +267,7 @@ final class RowRlePositions<V> extends AbstractMap<BlockPos, V> implements Posit
                     run = runOf(index);
                     row = rowOf(run);
                 }
-                scratch.set(startX[run] + (index - firstCell[run]), y(rows[row]), z(rows[row]));
+                scratch.set(startX(run) + (index - firstCell[run]), y(rows[row]), z(rows[row]));
             }
             @Override public int runEnd(int index) { return firstCell[run + 1]; }
             @Override public Direction step() { return Direction.EAST; }
