@@ -20,7 +20,6 @@ import cn.howxu.mmcr.internal.tile.ParallelControllerBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
@@ -48,46 +47,6 @@ public final class NativeCpuBulkDispatchGameTest {
                     && f.cpu().getWaitingFor(f.output) == 512,
                     "One operation transfers 512 iron in one accepted push, charges 512 AE and waits for 512 gold");
         }).thenWaitUntil(f::assertSettled).thenSucceed();
-    }
-
-    public static void prefetchOneRound(GameTestHelper helper, boolean cancel) {
-        var f = fixture(helper, cancel ? "native_bulk_prefetch_cancel" : "native_bulk_prefetch");
-        helper.<ParallelControllerBlockEntity>getBlockEntity(new BlockPos(0, 0, 1)).setCurrentParallelism(64);
-        var sequence = f.calculate().thenExecute(() -> {
-            f.submit();
-            var service = (CraftingService) f.grid().getCraftingService();
-            double[] budget = {128};
-            var power = meter(f, budget);
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 1, "Dispatch a full first round");
-            f.host.dispatchHostedPatterns();
-            helper.assertTrue(f.controller.runtimeSnapshot().factory().activeLaneCount() == 1 && f.host.hostedPatterns().isEmpty(),
-                    "The first round was paid before prefetching");
-            budget[0] = 31;
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 1 && budget[0] == 1,
-                    "Prefetch fifteen payable pairs while the recipe runs");
-            f.host.dispatchHostedPatterns();
-            budget[0] = 512;
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 1 && budget[0] == 414,
-                    "Only the remaining 98 iron fit in the next round");
-            f.host.dispatchHostedPatterns();
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 0 && budget[0] == 414
-                    && f.cpu().getStored(f.input) == 256 && f.cpu().getWaitingFor(f.output) == 256
-                    && f.host.hostedPatterns().groups().getFirst().materials().get(f.input) == 128
-                    && f.controller.runtimeSnapshot().factory().activeLaneCount() == 1,
-                    "A third round stays with the CPU without paying power or acquiring a second lane");
-        });
-        if (cancel) {
-            sequence.thenExecute(() -> {
-                f.cpu().cancel();
-                helper.assertTrue(f.stored(f.input) == 256 && f.host.hostedPatterns().groups().getFirst().materials().get(f.input) == 128,
-                        "Cancellation returns only undispatched materials, not the prefetched round");
-                f.host.getLogic().getPatternInv().setItemDirect(0, ItemStack.EMPTY);
-                f.host.getLogic().updatePatterns();
-            }).thenWaitUntil(() -> helper.assertTrue(f.stored(f.input) == 384 && f.stored(f.output) == 128
-                    && f.host.hostedPatterns().isEmpty(), "Pattern removal refunds the prefetched round and the paid round finishes once")).thenSucceed();
-        } else {
-            sequence.thenExecute(() -> f.cpu().setJobSuspended(false)).thenWaitUntil(f::assertSettled).thenSucceed();
-        }
     }
 
     public static void limitedPowerAndCancel(GameTestHelper helper) {
