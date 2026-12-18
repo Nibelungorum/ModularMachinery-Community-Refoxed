@@ -79,8 +79,8 @@ public final class CompatPatternCpuFixture {
         this(helper, name, portId, tier, requirements, outputs, ordinaryInput ? "item_input_bus" : null);
     }
 
-    CompatPatternCpuFixture(GameTestHelper helper, String name, String portId, ParallelTier tier,
-                            List<MachineRequirement> requirements, List<MachineOutput> outputs, String ordinaryInputId) {
+    public CompatPatternCpuFixture(GameTestHelper helper, String name, String portId, ParallelTier tier,
+                                   List<MachineRequirement> requirements, List<MachineOutput> outputs, String ordinaryInputId) {
         this.helper = helper;
         ResourceLocation machineId = MMCR.id(name);
         recipeId = MMCR.id(name + "_recipe");

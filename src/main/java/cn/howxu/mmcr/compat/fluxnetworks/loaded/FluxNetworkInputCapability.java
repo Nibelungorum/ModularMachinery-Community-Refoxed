@@ -63,6 +63,13 @@ public final class FluxNetworkInputCapability implements FixedPlanningRoute, Mac
     }
 
     @Override
+    public long previewPrefetch(long requested, long alreadyPlanned) {
+        if (requested <= 0L || alreadyPlanned < 0L) return 0L;
+        long remaining = handler.patternPrefetchCapacity() - alreadyPlanned;
+        return Math.min(requested, Math.max(0L, remaining));
+    }
+
+    @Override
     public Optional<PrefetchPlan> planPrefetch(long amount) {
         reservationKey();
         if (amount <= 0L) return Optional.empty();

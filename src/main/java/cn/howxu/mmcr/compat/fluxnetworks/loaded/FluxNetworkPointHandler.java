@@ -71,6 +71,11 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
     public long reserved() { return reserved; }
     public long availableForPrefetch() { return mBuffer - reserved - tentative; }
 
+    /** A connected Point can fill over multiple cycles, but only a real delivery may trigger warmup. */
+    long patternPrefetchCapacity() {
+        return getLimit() > 0L && active.getAsBoolean() ? Long.MAX_VALUE - reserved - tentative : availableForPrefetch();
+    }
+
     public void updateRecipeOwner(Object owner, long remaining, Runnable cancelOwner) {
         clearDemand();
         if (remaining > 0L) {

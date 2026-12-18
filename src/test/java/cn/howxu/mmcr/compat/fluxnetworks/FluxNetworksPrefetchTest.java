@@ -44,6 +44,48 @@ class FluxNetworksPrefetchTest {
     }
 
     @Test
+    void coldPointQuotesAcrossCyclesWithoutRequestingOrReservingEnergy() {
+        var handler = handler(10L);
+        var point = capability(handler);
+        assertThat(point.previewPrefetch(30L, 0L)).isEqualTo(30L);
+        assertThat(point.previewPrefetch(30L, 0L)).isEqualTo(30L);
+        handler.onCycleStart();
+        assertThat(handler.getRequest()).isZero();
+        assertThat(handler.reserved()).isZero();
+
+        assertThat(point.planPrefetch(30L)).isEmpty();
+        handler.onCycleStart();
+        assertThat(handler.getRequest()).isEqualTo(10L);
+        handler.addToBuffer(handler.getRequest());
+        assertThat(point.planPrefetch(30L).orElseThrow().amount()).isEqualTo(10L);
+        assertThat(point.previewPrefetch(Long.MAX_VALUE, 5L)).isEqualTo(Long.MAX_VALUE - 15L);
+        point.restoreReservation(10L);
+        assertThat(handler.availableForPrefetch()).isEqualTo(10L);
+    }
+
+    @Test
+    void unavailablePointQuotesOnlyUnclaimedBufferAfterEarlierRequirements() {
+        var active = new AtomicBoolean(true);
+        var handler = new FluxNetworkPointHandler(active::get, () -> 1L, () -> {});
+        var point = capability(handler);
+        handler.setLimit(100L);
+        handler.requestWarmup(100L);
+        handler.onCycleStart();
+        handler.addToBuffer(100L);
+        assertThat(point.planPrefetch(30L).orElseThrow().operation().commit().success()).isTrue();
+        assertThat(point.planPrefetch(20L)).isPresent();
+
+        active.set(false);
+        assertThat(point.previewPrefetch(80L, 10L)).isEqualTo(40L);
+        assertThat(point.previewPrefetch(1L, 50L)).isZero();
+        handler.setLimit(0L);
+        active.set(true);
+        assertThat(point.previewPrefetch(80L, 10L)).isEqualTo(40L);
+        assertThat(handler.reserved()).isEqualTo(30L);
+        assertThat(handler.availableForPrefetch()).isEqualTo(50L);
+    }
+
+    @Test
     void repeatedSearchHintsAndMultipleProvidersShareOneCycleLimit() {
         AtomicLong time = new AtomicLong(1L);
         FluxNetworkPointHandler handler = new FluxNetworkPointHandler(() -> true, time::get, () -> {});

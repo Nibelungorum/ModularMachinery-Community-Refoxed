@@ -14,6 +14,7 @@ import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksBridge;
 import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksIds;
 import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksDeviceGameTest;
 import cn.howxu.mmcr.compat.fluxnetworks.FluxNetworksRecipeGameTest;
+import cn.howxu.mmcr.compat.fluxnetworks.FluxPatternGameTest;
 import cn.howxu.mmcr.compat.extendedae.PatternInterfaceRenameGameTest;
 import cn.howxu.mmcr.compat.extendedae_plus.MirrorPatternInterfaceGameTest;
 import cn.howxu.mmcr.compat.extendedae_plus.ChannelCardMenuGameTest;
@@ -134,6 +135,9 @@ public final class GameTestRegistry {
             register(event, "native_cpu_bulk_dispatch", 600, NativeCpuBulkDispatchGameTest::oneDispatch);
             register(event, "native_cpu_bulk_limited_power", 600, NativeCpuBulkDispatchGameTest::limitedPowerAndCancel);
             register(event, "native_cpu_bulk_fallback", 600, NativeCpuBulkDispatchGameTest::rejectedBatchFallsBack);
+            if (FluxNetworksBridge.get().available()) {
+                register(event, "hosted_pattern_flux_cold_start", 600, FluxPatternGameTest::coldStart);
+            }
             register(event, "hosted_pattern_bulk_quote", 600, HostedPatternBulkQuoteGameTest::quoteAndDeliver);
             register(event, "hosted_pattern_bulk_open_refund", 600, HostedPatternBulkQuoteGameTest::openEscrowAndRefund);
             register(event, "hosted_pattern_bulk_fluid", 600, HostedPatternBulkQuoteGameTest::compressedFluidQuote);
