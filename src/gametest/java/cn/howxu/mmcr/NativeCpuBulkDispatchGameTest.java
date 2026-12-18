@@ -51,35 +51,6 @@ public final class NativeCpuBulkDispatchGameTest {
         }).thenWaitUntil(f::assertSettled).thenSucceed();
     }
 
-    public static void prefetchOneRound(GameTestHelper helper) {
-        var f = fixture(helper, "native_bulk_prefetch");
-        helper.getBlockEntity(new BlockPos(0, 0, 1), ParallelControllerBlockEntity.class).setCurrentParallelism(64);
-        f.calculate().thenExecute(() -> {
-            f.submit();
-            var service = (CraftingService) f.grid().getCraftingService();
-            double[] budget = {128};
-            var power = meter(f, budget);
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 1, "Dispatch a full first round");
-            f.host.dispatchHostedPatterns();
-            helper.assertTrue(f.controller.runtimeSnapshot().factory().activeLaneCount() == 1 && f.host.hostedPatterns().isEmpty(),
-                    "The first round was paid before prefetching");
-            budget[0] = 31;
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 1 && budget[0] == 1,
-                    "Prefetch fifteen payable pairs while the recipe runs");
-            f.host.dispatchHostedPatterns();
-            budget[0] = 512;
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 1 && budget[0] == 414,
-                    "Only the remaining 98 iron fit in the next round");
-            f.host.dispatchHostedPatterns();
-            helper.assertTrue(f.cpu().executeCrafting(1, service, power, helper.getLevel()) == 0 && budget[0] == 414
-                    && f.cpu().getStored(f.input) == 256 && f.cpu().getWaitingFor(f.output) == 256
-                    && f.host.hostedPatterns().groups().getFirst().materials().get(f.input) == 128
-                    && f.controller.runtimeSnapshot().factory().activeLaneCount() == 1,
-                    "A third round stays with the CPU without paying power or acquiring a second lane");
-            f.cpu().setJobSuspended(false);
-        }).thenWaitUntil(f::assertSettled).thenSucceed();
-    }
-
     public static void limitedPowerAndCancel(GameTestHelper helper) {
         var f = fixture(helper, "native_bulk_power");
         f.calculate().thenWaitUntil(() -> assertLaneReady(helper, f)).thenExecute(() -> {

@@ -81,29 +81,6 @@ class PatternInterfaceCraftingMachineTest {
     }
 
     @Test
-    void prefetchRejectsSurplusOfEitherKeyWithoutChangingTheOriginalDelivery() {
-        var iron = AEItemKey.of(Items.IRON_INGOT);
-        var water = AEFluidKey.of(FluidResource.of(Fluids.WATER));
-        var mixed = counter(Items.IRON_INGOT, 2);
-        mixed.add(water, 201);
-        var sizing = PatternBulkSizing.from(new KeyCounter[]{mixed}, Map.of(), 1);
-        assertThat(sizing.suggest(2, false, slots -> Math.min(slots[0].get(iron), slots[0].get(water) / 100))).isZero();
-        assertThat(mixed.get(iron)).isEqualTo(2);
-        assertThat(mixed.get(water)).isEqualTo(201);
-        var exact = new PatternBulkSizing(Map.of(iron, 2L, water, 200L), Map.of(), 1);
-        assertThat(exact.suggest(2, false, slots -> Math.min(slots[0].get(iron), slots[0].get(water) / 100))).isOne();
-    }
-
-    @Test
-    void scaledPrefetchOnlyOffersAnIndivisiblePrefixThatFitsAndPays() {
-        var iron = AEItemKey.of(Items.IRON_INGOT);
-        var sizing = new PatternBulkSizing(Map.of(iron, 2L), Map.of(), 2);
-        assertThat(sizing.suggest(3, false, slots -> Math.min(3, slots[0].get(iron)))).isOne();
-        assertThat(sizing.suggest(1, false, slots -> slots[0].get(iron) / 3)).isZero();
-        assertThat(sizing.suggest(3, true, slots -> Math.min(3, slots[0].get(iron)))).isEqualTo(2);
-    }
-
-    @Test
     void longOutputAmountDoesNotChangeIdentity() {
         var key = AEItemKey.of(Items.GOLD_INGOT);
         var hints = PatternInterfaceCraftingMachine.outputs(List.of(new GenericStack(key, Long.MAX_VALUE)));

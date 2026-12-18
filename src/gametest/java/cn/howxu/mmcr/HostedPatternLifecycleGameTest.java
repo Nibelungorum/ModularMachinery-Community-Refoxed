@@ -121,11 +121,9 @@ public final class HostedPatternLifecycleGameTest {
                     "One running lane has paid for two units; remaining inputs still belong to the interface");
         }).thenExecute(() -> {
             var input = new KeyCounter();
-            input.add(f.input, 2);
-            var pattern = f.host.getLogic().getAvailablePatterns().getFirst();
-            helper.assertTrue(!f.host.getLogic().pushPattern(pattern, new KeyCounter[]{input})
-                    && input.get(f.input) == 2 && f.host.hostedPatterns().group(pattern.getDefinition()).materials().get(f.input) == amount - 2,
-                    "An oversized top-up cannot exceed the next round or partially debit the sender");
+            input.add(f.input, 1);
+            helper.assertTrue(!f.host.getLogic().pushPattern(f.host.getLogic().getAvailablePatterns().getFirst(), new KeyCounter[]{input})
+                    && input.get(f.input) == 1, "The occupied recipe ID cannot acquire a second slot");
         });
     }
 }

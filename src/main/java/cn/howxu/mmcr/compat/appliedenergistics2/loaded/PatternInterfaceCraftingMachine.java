@@ -38,19 +38,11 @@ public final class PatternInterfaceCraftingMachine implements ICraftingMachine {
         try {
             if (!validInputs(pattern, inputs, host.getLevel())) return false;
             var hints = outputs(pattern.getOutputs());
-            if (hints.isEmpty()) return false;
+            if (hints.isEmpty() || !host.hostedDispatcher().hasLane(pattern.getDefinition(), hints)) return false;
             var inventory = host.hostedPatterns();
-            var definition = pattern.getDefinition();
-            boolean prefetch = !host.hostedDispatcher().hasLane(definition, hints);
-            if (prefetch) {
-                // A quote is not a reservation. Recheck the entire actual delivery, including non-bulk senders.
-                var group = inventory.group(definition);
-                var sizing = PatternBulkSizing.from(inputs, group == null ? Map.of() : group.materials(), 1);
-                if (host.hostedDispatcher().suggestPatternCopies(definition, hints, sizing) == 0) return false;
-            }
             long revision = inventory.revision();
             try (var tx = Transaction.openRoot()) {
-                if (!inventory.accept(pattern, inputs, host.getLevel().getGameTime(), prefetch, tx)) return false;
+                if (!inventory.accept(pattern, inputs, host.getLevel().getGameTime(), tx)) return false;
                 tx.commit();
                 return true;
             } catch (RuntimeException failure) {

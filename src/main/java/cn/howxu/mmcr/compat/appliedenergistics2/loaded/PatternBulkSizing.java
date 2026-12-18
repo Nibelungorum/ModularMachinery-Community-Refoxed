@@ -6,7 +6,6 @@ import appeng.api.stacks.KeyCounter;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.LongUnaryOperator;
-import java.util.function.ToLongFunction;
 
 /** Private projections for one query; no reference to a mutable CPU or interface inventory.
  * @author HowXu {@literal <dev@howxu.cn>}
@@ -28,26 +27,6 @@ record PatternBulkSizing(Map<AEKey, Long> unit, Map<AEKey, Long> hosted, long ma
         hosted.forEach(projected::add);
         if (copies > 0) unit.forEach((key, amount) -> projected.add(key, amount * copies));
         return new KeyCounter[]{projected};
-    }
-
-    long suggest(long best, boolean laneAvailable, ToLongFunction<KeyCounter[]> preview) {
-        long copies = copiesForBest(maxCopies, n -> n == maxCopies ? best : preview.applyAsLong(projected(n)));
-        if (copies == 0 || laneAvailable || (unit.size() == 1 && unit.containsValue(1L))) return copies;
-        if (fitsRound(copies, best, preview)) return copies;
-        // An indivisible final copy can straddle two rounds. Only offer a prefix that is itself payable.
-        if (copies == 1) return 0;
-        long prefix = preview.applyAsLong(projected(copies - 1));
-        return prefix > 0 && fitsRound(copies - 1, prefix, preview) ? copies - 1 : 0;
-    }
-
-    private boolean fitsRound(long copies, long payable, ToLongFunction<KeyCounter[]> preview) {
-        // A compressed delivery must not hide surplus of one key behind a shortage of another.
-        for (var key : unit.keySet()) {
-            var smaller = projected(copies);
-            smaller[0].remove(key, 1);
-            if (preview.applyAsLong(smaller) >= payable) return false;
-        }
-        return true;
     }
 
     static long copiesForBest(long cap, LongUnaryOperator payableAt) {

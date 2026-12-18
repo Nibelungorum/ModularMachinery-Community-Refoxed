@@ -433,27 +433,35 @@ public class AE2PatternInterfaceGameTest {
                                  && grid.getStorageService().getInventory().extract(AEItemKey.of(Items.GOLD_INGOT), 1L,
                                  Actionable.SIMULATE, new BaseActionSource()) == 0L,
                          "Native CPU registers waiting output before any lane starts");
-                patternPort.dispatchHostedPatterns();
-                availablePower[0] = singlePower;
-                helper.assertTrue(cpu.executeCrafting(1, (CraftingService) grid.getCraftingService(),
-                                limitedEnergy, helper.getLevel()) == 1
-                                && cpu.getStored(AEItemKey.of(Items.IRON_INGOT)) == 0L
-                                && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 2L
-                                && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 0L
-                                && Math.abs(spentPower[0] - 2 * singlePower) < 0.0001D,
-                        "The CPU pays for the next request before the first output returns");
-                patternPort.dispatchHostedPatterns();
-                helper.assertTrue(controller.runtimeSnapshot().factory().activeLaneCount() == 1
-                                && patternPort.hostedPatterns().group(pattern.getDefinition()).materials()
-                                .get(AEItemKey.of(Items.IRON_INGOT)) == 1L,
-                        "The second request stays in escrow, not a second running lane");
-                if (cancel) {
-                    cpu.cancel();
-                    helper.assertTrue(!cpu.hasJob() && !patternPort.hostedPatterns().isEmpty(),
-                            "CPU cancellation cannot reclaim inputs already delivered to the interface");
+                 patternPort.dispatchHostedPatterns();
+                 if (cancel) {
+                     availablePower[0] = singlePower;
+                     helper.assertTrue(cpu.executeCrafting(1, (CraftingService) grid.getCraftingService(),
+                                     limitedEnergy, helper.getLevel()) == 0
+                                     && cpu.getStored(AEItemKey.of(Items.IRON_INGOT)) == 1L
+                                     && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 1L
+                                     && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 1L
+                                     && patternPort.hostedPatterns().isEmpty(),
+                             "Busy recipe rejects the second batch: its task and material remain owned by the real CPU");
+                     cpu.cancel();
+                     helper.assertTrue(!cpu.hasJob() && patternPort.hostedPatterns().isEmpty()
+                                     && controller.runtimeSnapshot().factory().activeLaneCount() == 1,
+                             "Cancellation leaves only the already paid lane running, with no privately queued materials");
                     patternPort.getLogic().getPatternInv().setItemDirect(0, ItemStack.EMPTY);
                     patternPort.getLogic().updatePatterns();
+                } else {
+                    availablePower[0] = singlePower;
+                    helper.assertTrue(cpu.executeCrafting(1, (CraftingService) grid.getCraftingService(),
+                                    limitedEnergy, helper.getLevel()) == 0
+                                    && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 1L
+                                    && cpu.getStored(AEItemKey.of(Items.IRON_INGOT)) == 1L
+                                    && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 1L
+                                    && Math.abs(spentPower[0] - singlePower) < 0.0001D,
+                            "A busy recipe does not charge power or steal the CPU's second request");
                 }
+                helper.assertTrue(controller.runtimeSnapshot().factory().activeLaneCount() == 1
+                                && patternPort.hostedPatterns().isEmpty(),
+                        "Only the first dispatch owns a paid lane; the CPU can dispatch again after completion");
         }).thenWaitUntil(() -> {
             long expected = cancel ? 1L : 2L;
              helper.assertTrue(meChest.getInventory().extract(AEItemKey.of(Items.GOLD_INGOT), expected + 1L,
@@ -461,7 +469,7 @@ public class AE2PatternInterfaceGameTest {
                     "The pushed pattern's output returns through the AE2 pattern interface into ME storage");
             helper.assertTrue(meChest.getInventory().extract(AEItemKey.of(Items.IRON_INGOT), 2L,
                             Actionable.SIMULATE, appeng.api.networking.security.IActionSource.empty()) == (cancel ? 1L : 0L),
-                    "Removing the pattern refunds only the prefetched input; the paid lane finishes once");
+                    "Only the unaccepted input returns on cancellation; accepted input executes exactly once");
             CraftingCpuLogic cpu = helper.getBlockEntity(cpuPos, CraftingBlockEntity.class).getCluster().craftingLogic;
              helper.assertTrue(!cpu.hasJob(), "Native CPU job is settled or cancelled independently of paid execution");
             if (cancel) {
