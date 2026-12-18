@@ -433,7 +433,7 @@ public class AE2PatternInterfaceGameTest {
                                      && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 1L
                                      && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 1L
                                      && patternPort.hostedPatterns().isEmpty(),
-                             "Busy recipe rejects the second batch: its task and material remain owned by the real CPU");
+                             "LOCK_UNTIL_RESULT keeps the second request with the CPU even when prefetch would fit");
                      cpu.cancel();
                      helper.assertTrue(!cpu.hasJob() && patternPort.hostedPatterns().isEmpty()
                                      && controller.runtimeSnapshot().factory().activeLaneCount() == 1,
@@ -443,16 +443,18 @@ public class AE2PatternInterfaceGameTest {
                 } else {
                     availablePower[0] = singlePower;
                     helper.assertTrue(cpu.executeCrafting(1, (CraftingService) grid.getCraftingService(),
-                                    limitedEnergy, helper.getLevel()) == 0
-                                    && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 1L
-                                    && cpu.getStored(AEItemKey.of(Items.IRON_INGOT)) == 1L
-                                    && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 1L
-                                    && Math.abs(spentPower[0] - singlePower) < 0.0001D,
-                            "A busy recipe does not charge power or steal the CPU's second request");
+                                    limitedEnergy, helper.getLevel()) == 1
+                                    && cpu.getStored(AEItemKey.of(Items.IRON_INGOT)) == 0L
+                                    && cpu.getWaitingFor(AEItemKey.of(Items.GOLD_INGOT)) == 2L
+                                    && cpu.getPendingOutputs(AEItemKey.of(Items.GOLD_INGOT)) == 0L
+                                    && Math.abs(spentPower[0] - 2 * singlePower) < 0.0001D,
+                            "The CPU pays for the next request before the first output returns");
+                    patternPort.dispatchHostedPatterns();
+                    helper.assertTrue(controller.runtimeSnapshot().factory().activeLaneCount() == 1
+                                    && patternPort.hostedPatterns().group(pattern.getDefinition()).materials()
+                                    .get(AEItemKey.of(Items.IRON_INGOT)) == 1L,
+                            "The second request stays in escrow, not a second running lane");
                 }
-                helper.assertTrue(controller.runtimeSnapshot().factory().activeLaneCount() == 1
-                                && patternPort.hostedPatterns().isEmpty(),
-                        "Only the first dispatch owns a paid lane; the CPU can dispatch again after completion");
         }).thenWaitUntil(() -> {
             long expected = cancel ? 1L : 2L;
             helper.assertTrue(meChest.getInventory().extract(AEItemKey.of(Items.GOLD_INGOT), expected,

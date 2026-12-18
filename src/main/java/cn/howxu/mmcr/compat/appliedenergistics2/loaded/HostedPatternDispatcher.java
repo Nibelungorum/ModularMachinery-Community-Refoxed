@@ -74,9 +74,8 @@ public final class HostedPatternDispatcher {
             MachineControllerBlockEntity.PatternProbe candidate;
             while ((candidate = controller.previewHostedPattern(host.getBlockPos(), hints, maximum.capabilities, skip, null)) != null) {
                 var offer = candidate;
-                long copies = PatternBulkSizing.copiesForBest(cap, n -> {
-                    if (n == cap) return offer.payable();
-                    var request = new Request(host, sizing.projected(n));
+                long copies = sizing.suggest(offer.payable(), offer.laneAvailable(), inputs -> {
+                    var request = new Request(host, inputs);
                     var probe = controller.previewHostedPattern(host.getBlockPos(), hints, request.capabilities, skip, offer.recipeId());
                     return probe == null ? 0 : probe.payable();
                 });

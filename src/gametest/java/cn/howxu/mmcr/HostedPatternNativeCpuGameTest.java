@@ -176,8 +176,14 @@ public final class HostedPatternNativeCpuGameTest {
                     f.host.dispatchHostedPatterns();
                     helper.assertTrue(f.host.hostedPatterns().isEmpty() && f.controller.runtimeSnapshot().factory().activeLaneCount() == 1
                             && id.equals(second.runtimeSnapshot().crafting().recipeId()), "One lane paid 40 and the other paid 24");
-                }).thenWaitUntil(() -> helper.assertTrue(f.stored(f.output) == 41 && f.stored(AEItemKey.of(Items.DIAMOND)) == 1
-                        && f.stored(f.input) == f.total, "Both actual recipes settle, including the unadvertised byproduct")).thenSucceed();
+                    helper.assertTrue(f.host.getLogic().pushPattern(pattern, new KeyCounter[]{counter(f, 24)}),
+                            "The busy ordinary controller can prefetch its next 24 iron; the factory requires 40");
+                    f.host.dispatchHostedPatterns();
+                    helper.assertTrue(f.host.hostedPatterns().group(pattern.getDefinition()).materials().get(f.input) == 24,
+                            "Neither active controller can spend the next delivery yet");
+                }).thenWaitUntil(() -> helper.assertTrue(f.stored(f.output) == 42 && f.stored(AEItemKey.of(Items.DIAMOND)) == 2
+                        && f.stored(f.input) == f.total && f.host.hostedPatterns().isEmpty(),
+                        "The ordinary controller consumes its prefetched batch exactly once, including the byproduct")).thenSucceed();
     }
 
     public static void cancelledStartWaitsForInputChange(GameTestHelper helper) {
