@@ -33,7 +33,7 @@ import cn.howxu.mmcr.api.machine.MachineStructureDefinition.Declaration;
  *
  * @author howxu <dev@howxu.cn>
  */
-public class MachineStructureBuilderJS extends BuilderBase<MachineStructureDefinition> {
+public class MachineStructureBuilderJS extends BuilderBase<MachineStructureDefinition> implements PortSelectorsJS {
     public transient BlockArray pattern = new BlockArray(Map.of());
     public transient PortRequirementSpec portRequirements = PortRequirementSpec.none();
     public transient PortTierRequirementSpec portTierRequirements = PortTierRequirementSpec.none();
@@ -264,31 +264,8 @@ public class MachineStructureBuilderJS extends BuilderBase<MachineStructureDefin
         return this;
     }
 
-    public BlockPredicate anyOfItemInput() { return KubeJSInterfaceHelpers.anyOfItemInput(); }
-    public BlockPredicate anyOfItemOutput() { return KubeJSInterfaceHelpers.anyOfItemOutput(); }
-    public BlockPredicate anyOfFluidInput() { return KubeJSInterfaceHelpers.anyOfFluidInput(); }
-    public BlockPredicate anyOfFluidOutput() { return KubeJSInterfaceHelpers.anyOfFluidOutput(); }
-    public BlockPredicate anyOfEnergyInput() { return KubeJSInterfaceHelpers.anyOfEnergyInput(); }
-    public BlockPredicate anyOfEnergyOutput() { return KubeJSInterfaceHelpers.anyOfEnergyOutput(); }
-    public BlockPredicate anyOfItemPorts() { return KubeJSInterfaceHelpers.anyOfItemPorts(); }
-    public BlockPredicate anyOfFluidPorts() { return KubeJSInterfaceHelpers.anyOfFluidPorts(); }
-    public BlockPredicate anyOfEnergyPorts() { return KubeJSInterfaceHelpers.anyOfEnergyPorts(); }
-    public BlockPredicate anyOfChemicalPorts() { return KubeJSInterfaceHelpers.anyOfChemicalPorts(); }
-    public BlockPredicate anyOfRadioactiveChemicalPorts() {
-        return KubeJSInterfaceHelpers.anyOfRadioactiveChemicalPorts();
-    }
-    public BlockPredicate anyOfHeatPorts() { return KubeJSInterfaceHelpers.anyOfHeatPorts(); }
-    public BlockPredicate anyOfUpgradeBus() { return KubeJSInterfaceHelpers.anyOfUpgradeBus(); }
-    public BlockPredicate anyOfPort(String... ids) { return KubeJSInterfaceHelpers.anyOfPort(ids); }
-    @HideFromJS
-    public BlockPredicate anyOfPort(Identifier... ids) { return KubeJSInterfaceHelpers.anyOfPort(ids); }
-    public BlockPredicate anyOfPort(cn.howxu.mmcr.api.machine.definition.BlockPredicate... predicates) {
-        return KubeJSInterfaceHelpers.anyOfPort(predicates);
-    }
+    @Override
     public BlockPredicate factoryController() { return anyOfPort("factory_controller"); }
-    public BlockPredicate parallelControllers() { return KubeJSInterfaceHelpers.parallelControllers(); }
-    public BlockPredicate smartInterface() { return KubeJSInterfaceHelpers.smartInterface(); }
-    public BlockPredicate dataStorage() { return KubeJSInterfaceHelpers.dataStorage(); }
 
     @Override
     public MachineStructureDefinition createObject() {

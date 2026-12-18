@@ -75,7 +75,7 @@ import java.math.BigInteger;
  *
  * @author howxu <dev@howxu.cn>
  */
-public final class KubeJSApi {
+public final class KubeJSApi implements PortSelectorsJS {
     private final ScreenScopeValues screenScope = new ScreenScopeValues();
     private final RecipeIoValues recipeIO = new RecipeIoValues();
     private final OutputPolicyValues outputPolicy = new OutputPolicyValues();
@@ -192,28 +192,6 @@ public final class KubeJSApi {
     public BlockPredicate air() { return new BlockPredicate.Air(); }
     public BlockPredicate any() { return new BlockPredicate.Any(); }
     public BlockPredicate coupler() { return BlockPredicate.machineCoupler(); }
-    public BlockPredicate anyOfItemInput() { return KubeJSInterfaceHelpers.anyOfItemInput(); }
-    public BlockPredicate anyOfItemOutput() { return KubeJSInterfaceHelpers.anyOfItemOutput(); }
-    public BlockPredicate anyOfFluidInput() { return KubeJSInterfaceHelpers.anyOfFluidInput(); }
-    public BlockPredicate anyOfFluidOutput() { return KubeJSInterfaceHelpers.anyOfFluidOutput(); }
-    public BlockPredicate anyOfEnergyInput() { return KubeJSInterfaceHelpers.anyOfEnergyInput(); }
-    public BlockPredicate anyOfEnergyOutput() { return KubeJSInterfaceHelpers.anyOfEnergyOutput(); }
-    public BlockPredicate anyOfItemPorts() { return KubeJSInterfaceHelpers.anyOfItemPorts(); }
-    public BlockPredicate anyOfFluidPorts() { return KubeJSInterfaceHelpers.anyOfFluidPorts(); }
-    public BlockPredicate anyOfEnergyPorts() { return KubeJSInterfaceHelpers.anyOfEnergyPorts(); }
-    public BlockPredicate anyOfChemicalPorts() { return KubeJSInterfaceHelpers.anyOfChemicalPorts(); }
-    public BlockPredicate anyOfRadioactiveChemicalPorts() {
-        return KubeJSInterfaceHelpers.anyOfRadioactiveChemicalPorts();
-    }
-    public BlockPredicate anyOfHeatPorts() { return KubeJSInterfaceHelpers.anyOfHeatPorts(); }
-    public BlockPredicate anyOfUpgradeBus() { return KubeJSInterfaceHelpers.anyOfUpgradeBus(); }
-    public BlockPredicate parallelControllers() { return KubeJSInterfaceHelpers.parallelControllers(); }
-    public BlockPredicate smartInterface() { return KubeJSInterfaceHelpers.smartInterface(); }
-    public BlockPredicate dataStorage() { return KubeJSInterfaceHelpers.dataStorage(); }
-    public BlockPredicate factoryController() { return KubeJSInterfaceHelpers.factoryController(); }
-    public BlockPredicate networkInterface() { return KubeJSInterfaceHelpers.networkInterface(); }
-
-    public BlockPredicate ports() { return KubeJSInterfaceHelpers.ports(); }
 
     public BlockPredicate block(String blockId) {
         return block(Identifier.parse(blockId));
@@ -281,6 +259,12 @@ public final class KubeJSApi {
         return requirements.isEmpty() ? PortTierRequirementSpec.none() : new PortTierRequirementSpec(requirements);
     }
 
+    public PortTierRequirementSpec itemInputTier(String id) { return KubeJSInterfaceHelpers.itemInputTier(id); }
+    public PortTierRequirementSpec itemOutputTier(String id) { return KubeJSInterfaceHelpers.itemOutputTier(id); }
+    public PortTierRequirementSpec fluidInputTier(String id) { return KubeJSInterfaceHelpers.fluidInputTier(id); }
+    public PortTierRequirementSpec fluidOutputTier(String id) { return KubeJSInterfaceHelpers.fluidOutputTier(id); }
+    public PortTierRequirementSpec energyInputTier(String id) { return KubeJSInterfaceHelpers.energyInputTier(id); }
+    public PortTierRequirementSpec energyOutputTier(String id) { return KubeJSInterfaceHelpers.energyOutputTier(id); }
     public PortTierRequirementSpec chemicalInputTier(String id) { return KubeJSInterfaceHelpers.chemicalInputTier(id); }
     public PortTierRequirementSpec chemicalOutputTier(String id) { return KubeJSInterfaceHelpers.chemicalOutputTier(id); }
     public PortTierRequirementSpec radioactiveChemicalInputTier() { return KubeJSInterfaceHelpers.radioactiveChemicalInputTier(); }
@@ -562,6 +546,10 @@ public final class KubeJSApi {
 
     public LevelSlot levelSlot(Identifier typeId) {
         return new LevelSlot(typeId);
+    }
+
+    public SmartInterfaceRequirement smartInterfaceInput(String type, float value) {
+        return SmartInterfaceRequirement.input(type, value);
     }
 
     public SmartInterfaceRequirement smartInterfaceInput(String type, float min, float max) {
