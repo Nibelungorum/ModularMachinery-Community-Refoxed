@@ -2,10 +2,12 @@ package cn.howxu.mmcr.compat.kubejs;
 
 import cn.howxu.mmcr.api.machine.BlockPredicate;
 import cn.howxu.mmcr.api.machine.PortTierRequirementSpec;
+import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.SmartInterfaceRequirement;
 import cn.howxu.mmcr.api.machine.definition.InterfacePredicates;
 import cn.howxu.mmcr.api.machine.definition.InterfaceTiers;
+import cn.howxu.mmcr.util.IOType;
 import net.minecraft.resources.ResourceLocation;
 import dev.latvian.mods.rhino.util.HideFromJS;
 
@@ -66,6 +68,11 @@ public final class KubeJSInterfaceHelpers {
     public static BlockPredicate anyAirPorts() { return anyOfAirPorts(); }
     public static BlockPredicate anyOfUpgradeBus() { return convert(InterfacePredicates.anyOfUpgradeBus()); }
 
+    public static BlockPredicate anyOfPorts(String familyId, RecipeModifier.IOType direction) {
+        return convert(InterfacePredicates.anyOfPorts(ResourceLocation.parse(familyId),
+                direction.isInput() ? IOType.INPUT : IOType.OUTPUT));
+    }
+
     public static BlockPredicate anyOfPort(String... ids) {
         if (ids == null || ids.length == 0) throw new IllegalArgumentException("At least one port is required");
         return convert(InterfacePredicates.anyOfPort(ids));
@@ -89,6 +96,7 @@ public final class KubeJSInterfaceHelpers {
         return convert(InterfacePredicates.anyOfPort(ids));
     }
 
+    @HideFromJS
     public static BlockPredicate anyOfPort(cn.howxu.mmcr.api.machine.definition.BlockPredicate... predicates) {
         if (predicates == null || predicates.length == 0) throw new IllegalArgumentException("At least one port is required");
         return convert(InterfacePredicates.anyOfPort(predicates));
