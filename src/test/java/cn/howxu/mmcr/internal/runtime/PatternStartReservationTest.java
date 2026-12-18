@@ -380,6 +380,9 @@ class PatternStartReservationTest {
                     assertThat(order.parallelism()).isEqualTo(2);
                     assertThat(order.commit()).isTrue();
                     assertThat(escrow.amount(0)).isOne();
+                    assertThat(owner.probeHostedPattern(PATTERN_PORT, outputs, inputs, Set.of())).isNull();
+                    assertThat(owner.previewHostedPattern(PATTERN_PORT, outputs, inputs, Set.of(), recipe.id()).payable()).isOne();
+                    assertThat(escrow.amount(0)).isOne();
                     var lane = RuntimeTestFixtures.controllerRuntime(owner).factoryRuntime().activeRuntimes().getFirst();
                     RuntimeTestFixtures.runLevelTick(level);
                     RuntimeTestFixtures.runLevelTick(level);
