@@ -449,7 +449,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
     /** One controller's current offer, never a reservation or a promise to another controller.
      * @author HowXu {@literal <dev@howxu.cn>}
      */
-    public record PatternProbe(ResourceLocation recipeId, long laneLimit, long payable) {}
+    public record PatternProbe(ResourceLocation recipeId, long laneLimit, long payable, boolean laneAvailable) {}
 
     public @Nullable PatternProbe probeHostedPattern(BlockPos port, List<MachineOutput> hints,
             @Nullable List<MachineCapability> inputs, Set<ResourceLocation> excluded) {
@@ -474,10 +474,11 @@ public class MachineControllerBlockEntity extends BlockEntity {
                 || !snapshot.linkedPortPositions().contains(port)) return null;
         if (level instanceof ServerLevel server && !recipeExecutionEligible(server)) return null;
         boolean factory = hasFactoryController();
-        if (!factory && (runtime.craftingRuntime().active() || runtime.craftingRuntime().pendingPatternRecipeId() != null
-                || normalRecipeThread.isStartPending())) return null;
+        boolean normalBusy = !factory && runtime.craftingRuntime().active();
+        if (normalBusy && !preview) return null;
+        if (!factory && (runtime.craftingRuntime().pendingPatternRecipeId() != null || normalRecipeThread.isStartPending())) return null;
         if (factory && preview) {
-            if (runtime.factoryRuntime().laneLimit() != effectiveFactoryThreadLimit()
+            if (runtime.factoryRuntime().isPaused() || runtime.factoryRuntime().laneLimit() != effectiveFactoryThreadLimit()
                     || !runtime.factoryRuntime().hostedLanesCurrent(this, snapshot.structure().machine())) return null;
         } else if (factory) {
             factoryScheduler().setThreadLimit(effectiveFactoryThreadLimit());
@@ -485,14 +486,16 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
         for (MachineRecipe recipe : recipesForMachine()) {
             if (onlyRecipe != null && !onlyRecipe.equals(recipe.id()) || excluded.contains(recipe.id())
-                    || !snapshot.moduleConnectionStatus().canRunRecipe(recipe.requiredHostIds())
-                    || factory && !runtime.factoryRuntime().hasHostedPatternLane(recipe)) continue;
+                    || !snapshot.moduleConnectionStatus().canRunRecipe(recipe.requiredHostIds())) continue;
+            // A delivery may look one round ahead, but dispatch must still own an idle, eligible lane.
+            boolean available = factory ? runtime.factoryRuntime().hasHostedPatternLane(recipe) : !normalBusy;
+            if (factory && !available && (!preview || !runtime.factoryRuntime().supportsPatternRecipe(recipe))) continue;
             EffectiveRecipe effective = effectivePatternRecipe(recipe);
             if (effective == null || !patternOutputsMatch(effective.outputs(), hints)) continue;
             var crafting = runtime.craftingRuntime();
             long payable = inputs == null ? 0 : preview ? crafting.previewHostedPattern(effective, inputs, port)
                     : crafting.probeHostedPattern(effective, inputs, port);
-            if (inputs == null || payable > 0) return new PatternProbe(recipe.id(), effective.parallelismLimit(), payable);
+            if (inputs == null || payable > 0) return new PatternProbe(recipe.id(), effective.parallelismLimit(), payable, available);
         }
         return null;
     }

@@ -63,6 +63,10 @@ public final class HostedPatternInventory {
     }
 
     public boolean accept(IPatternDetails pattern, KeyCounter[] inputs, long now, Actionable mode) {
+        return accept(pattern, inputs, now, false, mode);
+    }
+
+    public boolean accept(IPatternDetails pattern, KeyCounter[] inputs, long now, boolean validated, Actionable mode) {
         rebaseClock(now);
         AEItemKey definition = pattern.getDefinition();
         if (!canAccept(definition)) return false;
@@ -80,7 +84,7 @@ public final class HostedPatternInventory {
         if (mode == Actionable.SIMULATE) return true;
         // Validate the whole delivery first; publish both owners before any listener can save or reenter.
         groups.put(definition, new Group(definition, old == null ? List.copyOf(pattern.getOutputs()) : old.outputs,
-                Map.copyOf(totals), old == null ? Gate.FIRST : old.gate, now,
+                Map.copyOf(totals), old == null && !validated ? Gate.FIRST : Gate.OPEN, now,
                 old == null ? STOPPED : old.eligibleSince, old == null ? 0 : old.ageCredit));
         for (KeyCounter input : inputs) input.clear();
         revision++;
