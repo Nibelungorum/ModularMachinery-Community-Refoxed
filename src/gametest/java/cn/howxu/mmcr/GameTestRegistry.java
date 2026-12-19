@@ -857,6 +857,8 @@ public final class GameTestRegistry {
             registerScenario(event, "botania_mana_recipe_stale_async_commit", 20, recipes::staleAsyncPlansRevalidateAfterNativeAndRecipeChanges);
         }
         if (FluxNetworksBridge.get().available()) {
+            register(event, "fluxnetworks_shared_native_ports", 100, "mmcr:empty",
+                    helper -> new FluxNetworksDeviceGameTest().sharedNativePorts(helper));
             register(event, "fluxnetworks_device_menu", 100,
                     helper -> new FluxNetworksDeviceGameTest().nativeMenuAndCapabilities(helper));
             registerScenario(event, "fluxnetworks_recipe_prefetch", 100,

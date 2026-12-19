@@ -91,6 +91,12 @@ public final class FluxNetworkInputCapability implements FixedPlanningRoute, Mac
     }
 
     @Override
+    public void restoreSavedReservation(Object owner, long amount) {
+        reservationKey();
+        handler.validateSavedReservation(owner, amount);
+    }
+
+    @Override
     public long releaseReservation(long amount) {
         reservationKey();
         return handler.releaseReserved(amount);
@@ -144,6 +150,12 @@ public final class FluxNetworkInputCapability implements FixedPlanningRoute, Mac
     public void onPatternPrefetchCancelled() {
         reservationKey();
         handler.clearPatternDemand();
+    }
+
+    @Override
+    public void onPatternPrefetchCancelled(Object owner) {
+        reservationKey();
+        handler.clearPatternDemand(owner);
     }
 
     @Override

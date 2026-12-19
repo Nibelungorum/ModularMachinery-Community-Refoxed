@@ -8,6 +8,7 @@ import cn.howxu.mmcr.compat.fluxnetworks.loaded.FluxNetworkInputBlockEntity;
 import cn.howxu.mmcr.compat.fluxnetworks.loaded.FluxNetworkInterfaceBlockEntity;
 import cn.howxu.mmcr.compat.kubejs.KubeJSInterfaceHelpers;
 import cn.howxu.mmcr.internal.api.facade.structure.StructureAdapters;
+import cn.howxu.mmcr.internal.multiblock.StructureClaimRegistry;
 import cn.howxu.mmcr.internal.tile.EnergyHatchBlockEntity;
 import cn.howxu.mmcr.publicapi.structure.BlockConditions;
 import cn.howxu.mmcr.registry.ModBlocks;
@@ -204,6 +205,63 @@ public final class FluxNetworksDeviceGameTest {
                     finally { if (other != null) closeNetwork(other); }
                 }
             }
+        }
+        helper.succeed();
+    }
+
+    public void sharedNativePorts(GameTestHelper helper) {
+        var center = new BlockPos(4, 1, 2);
+        var point = input(helper, center.west());
+        var plug = output(helper, center.east());
+        output(helper, center.west(3));
+        input(helper, center.east(3));
+        var middle = controller(helper, center, Direction.SOUTH);
+        var left = controller(helper, center.west(2), Direction.NORTH);
+        var right = controller(helper, center.east(2), Direction.NORTH);
+        var network = createNetwork(helper, player(helper));
+        try {
+            form(helper, middle);
+            form(helper, left);
+            form(helper, right);
+            var claims = StructureClaimRegistry.get(helper.getLevel());
+            helper.assertTrue(claims.ownersOf(point.getBlockPos()).equals(Set.of(middle.getBlockPos(), left.getBlockPos()))
+                            && claims.ownersOf(plug.getBlockPos()).equals(Set.of(middle.getBlockPos(), right.getBlockPos())),
+                    "Both physical ports belong to their two formed machines");
+            connectAndCycle(storage(helper, STORAGE, 500L), network);
+            connectAndCycle(point, network);
+            connectAndCycle(plug, network);
+            plug.getTransferHandler().setLimit(100L);
+            helper.assertTrue(plug.getTransferHandler().acceptRecipeEnergy(70L)
+                            && !plug.getTransferHandler().acceptRecipeEnergy(70L) && plug.getTransferBuffer() == 70L,
+                    "The shared Plug cannot spend the same output headroom twice");
+            point.getTransferHandler().requestWarmup(100L);
+            network.onEndServerTick();
+            helper.assertTrue(point.getTransferHandler().reserveCandidate(70L)
+                            && !point.getTransferHandler().reserveCandidate(70L),
+                    "Both users of the Point compete for the same delivered energy");
+            var handler = point.getTransferHandler();
+            helper.assertTrue(handler.commitCandidate(70L), "Commit both shares before one owner unloads");
+            handler.updateRecipeOwner(left, 30L, () -> {});
+            handler.updateRecipeOwner(middle, 40L, () -> {});
+            handler.updateRecipeOwner(middle, 0L, () -> {});
+            for (var owner : List.of(middle, left)) {
+                handler.beginSearch(owner);
+                handler.searchCandidate(owner, true);
+                handler.requestWarmup(owner == middle ? 200L : 120L);
+                handler.endSearch(owner, false, true);
+            }
+            middle.invalidateFormedStructure();
+            tickDevice(point);
+            tickDevice(plug);
+            helper.assertTrue(handler.reserved() == 30L, "Only the surviving controller's paid share remains");
+            helper.assertTrue(plug.getTransferHandler().acceptRecipeEnergy(20L), "Surviving machine can still export");
+            network.onEndServerTick();
+            helper.assertTrue(point.getTransferBuffer() == 150L, "Only the surviving machine warms up beyond its paid share");
+        } finally {
+            left.invalidateFormedStructure();
+            middle.invalidateFormedStructure();
+            right.invalidateFormedStructure();
+            closeNetwork(network);
         }
         helper.succeed();
     }

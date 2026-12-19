@@ -121,14 +121,18 @@ public final class FluxNetworksGameTestFixtures {
         FluxNetworkOutputBlockEntity output = output(helper, CONTROLLER.east());
         input.getTransferHandler().setLimit(100L);
         output.getTransferHandler().setLimit(100L);
-        helper.setBlock(CONTROLLER.above(), ModBlocks.BLOCKS.get("parallel_controller_normal").get().defaultBlockState());
-        ParallelControllerBlockEntity parallel = helper.getBlockEntity(CONTROLLER.above());
+        return new MachineRig(controller(helper, CONTROLLER, Direction.SOUTH), input, output);
+    }
+
+    static MachineControllerBlockEntity controller(GameTestHelper helper, BlockPos pos, Direction facing) {
+        helper.setBlock(pos.above(), ModBlocks.BLOCKS.get("parallel_controller_normal").get().defaultBlockState());
+        ParallelControllerBlockEntity parallel = helper.getBlockEntity(pos.above());
         parallel.setCurrentParallelism(2);
-        helper.setBlock(CONTROLLER, ModBlocks.controllerFor(FluxNetworksRecipeGameTest.MACHINE_ID).get()
-                .defaultBlockState().setValue(MachineControllerBlock.FACING, Direction.SOUTH));
-        MachineControllerBlockEntity controller = helper.getBlockEntity(CONTROLLER);
+        helper.setBlock(pos, ModBlocks.controllerFor(FluxNetworksRecipeGameTest.MACHINE_ID).get()
+                .defaultBlockState().setValue(MachineControllerBlock.FACING, facing));
+        MachineControllerBlockEntity controller = helper.getBlockEntity(pos);
         controller.setMachine(MachineRegistry.getMachine(FluxNetworksRecipeGameTest.MACHINE_ID));
-        return new MachineRig(controller, input, output);
+        return controller;
     }
 
     public static void form(GameTestHelper helper, MachineControllerBlockEntity controller) {

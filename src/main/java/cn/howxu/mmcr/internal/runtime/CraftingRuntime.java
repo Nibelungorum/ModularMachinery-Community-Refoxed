@@ -650,7 +650,7 @@ public final class CraftingRuntime {
             }
             if (startContext.cancelled()) {
                 stopEnergyPrefetch();
-                for (RecipeEnergyPrefetchFacet facet : prefetchFacets(requestCapabilities)) facet.onPatternPrefetchCancelled();
+                for (RecipeEnergyPrefetchFacet facet : prefetchFacets(requestCapabilities)) facet.onPatternPrefetchCancelled(controller);
                 return null;
             }
             effective = startContext.snapshot();
@@ -714,8 +714,8 @@ public final class CraftingRuntime {
                 return null;
             }
             for (RecipeEnergyPrefetchFacet facet : facets) {
-                facet.onRecipeSearchStarted(this);
-                facet.onRecipeSearchCandidate(this, true);
+                facet.onRecipeSearchStarted(controller);
+                facet.onRecipeSearchCandidate(controller, true);
             }
             List<PreparedPrefetch> prefetches = null;
             boolean published = false;
@@ -724,7 +724,7 @@ public final class CraftingRuntime {
                     prefetches = planPrefetches(requirements, effective.duration(), plan.parallelism(), facets);
                 } finally {
                     for (RecipeEnergyPrefetchFacet facet : facets) {
-                        facet.onRecipeSearchFinished(this, prefetches != null, true);
+                        facet.onRecipeSearchFinished(controller, prefetches != null, true);
                     }
                 }
                 if (prefetches == null) {
@@ -2601,6 +2601,17 @@ public final class CraftingRuntime {
         }
     }
 
+    /** Forget transient callbacks on controller unload, without refunding its saved allocation. */
+    public void detachPrefetchOwner() {
+        stopEnergyPrefetch();
+        for (RecipeEnergyPrefetchFacet facet : prefetchFacets(List.of())) {
+            facet.onPatternPrefetchCancelled(controller);
+        }
+        for (ActivePrefetch prefetch : activePrefetches) {
+            prefetch.facet().onRecipeReservationChanged(this, 0L, () -> {});
+        }
+    }
+
     /** Called after a complete candidate search, not after a last-recipe retry alone. */
     public void stopEnergyPrefetch() {
         Set<RecipeEnergyPrefetchFacet> facets = new LinkedHashSet<>(prefetchFacets(List.of()));
@@ -2697,8 +2708,8 @@ public final class CraftingRuntime {
                 }
                 ActivePrefetch restoredPrefetch = new ActivePrefetch(allocation.reservationKey(), facet,
                         allocation.amount(), batchAmount, allocation.uncertainAmount());
+                if (allocation.amount() > 0L) facet.restoreSavedReservation(this, allocation.amount());
                 restoredPrefetches.add(restoredPrefetch);
-                if (allocation.amount() > 0L) facet.restoreReservation(allocation.amount());
             }
         } catch (RuntimeException exception) {
             rollbackRestoredPrefetches(restoredPrefetches);

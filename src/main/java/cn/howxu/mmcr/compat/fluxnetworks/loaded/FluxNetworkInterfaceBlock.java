@@ -97,7 +97,7 @@ public final class FluxNetworkInterfaceBlock extends IOPortBlock {
     @Override
     public BlockState getAppearance(BlockState state, BlockAndTintGetter level, BlockPos pos, Direction side,
                                     BlockState sourceState, BlockPos sourcePos) {
-        if (!(level.getBlockEntity(pos) instanceof FluxNetworkInterfaceBlockEntity port) || port.controllerPos == null) {
+        if (!(level.getBlockEntity(pos) instanceof FluxNetworkInterfaceBlockEntity port) || port.controllers().isEmpty()) {
             return state;
         }
         MachineAppearanceSpec.TextureSource source = port.appearanceSource();

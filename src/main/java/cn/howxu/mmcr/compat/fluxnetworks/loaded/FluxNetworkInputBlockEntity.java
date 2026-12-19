@@ -15,7 +15,9 @@ import sonar.fluxnetworks.api.FluxDataComponents;
 import sonar.fluxnetworks.api.device.FluxDeviceType;
 import sonar.fluxnetworks.api.device.IFluxPoint;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 /** @author howxu <dev@howxu.cn> */
 public final class FluxNetworkInputBlockEntity extends FluxNetworkInterfaceBlockEntity implements IFluxPoint {
@@ -28,7 +30,9 @@ public final class FluxNetworkInputBlockEntity extends FluxNetworkInterfaceBlock
         return FluxNetworksIds.INPUT + ":" + getGlobalPos().dimension().location() + ":" + getBlockPos().asLong();
     });
     private final CapabilitySnapshot snapshot = new CapabilitySnapshot(List.of(capability));
-    private BlockPos reservationControllerPos;
+    // A Point can tick and lose its appearance links before the saved controllers have restored their lanes.
+    private List<BlockPos> pendingReservationOwners = List.of();
+    private boolean reservationsNeedRestore;
 
     public FluxNetworkInputBlockEntity(BlockPos pos, BlockState state) {
         super(pos, state, FluxNetworkInterfaceKind.INPUT);
@@ -39,29 +43,41 @@ public final class FluxNetworkInputBlockEntity extends FluxNetworkInterfaceBlock
     @Override public CapabilitySnapshot capabilitySnapshot() { return snapshot; }
 
     @Override
-    public void onMachineFormed(BlockPos pos) {
-        super.onMachineFormed(pos);
-        reservationControllerPos = pos.immutable();
-    }
-
-    @Override
     public void onMachineUnformed(BlockPos pos) {
+        // A controller may have unloaded and discarded its saved recipe while this Point stayed loaded.
+        var previous = controllers();
         super.onMachineUnformed(pos);
-        if (controllerPos == null) handler.stopPrefetch();
+        if (!previous.contains(pos)) return;
+        if (handler.reserved() > 0L) {
+            pendingReservationOwners = Stream.concat(pendingReservationOwners.stream(), previous.stream()).distinct().toList();
+            reservationsNeedRestore = true;
+        }
+        if (controllers().isEmpty()) {
+            handler.stopPrefetch();
+        } else if (level != null && level.hasChunkAt(pos)
+                && level.getBlockEntity(pos) instanceof MachineControllerBlockEntity controller) {
+            handler.clearPatternDemand(controller);
+        }
     }
 
     @Override
     public void readCustomTag(CompoundTag tag, byte type) {
         super.readCustomTag(tag, type);
-        if (type == FluxConstants.NBT_SAVE_ALL) reservationControllerPos = controllerPos;
+        if (type == FluxConstants.NBT_SAVE_ALL) {
+            reservationsNeedRestore = handler.reserved() > 0L;
+            CompoundTag port = tag.getCompound("mmcr_port");
+            pendingReservationOwners = port.contains("pending_owners")
+                    ? Arrays.stream(port.getLongArray("pending_owners")).mapToObj(BlockPos::of).toList() : controllers();
+            if (!reservationsNeedRestore) pendingReservationOwners = List.of();
+        }
     }
 
     @Override
     public void writeCustomTag(CompoundTag tag, byte type) {
         super.writeCustomTag(tag, type);
-        if (type == FluxConstants.NBT_SAVE_ALL && handler.reserved() > 0L && reservationControllerPos != null) {
-            // Appearance may unlink before the saved controller has published its structure.
-            tag.getCompound("mmcr_port").putLong("controller", reservationControllerPos.asLong());
+        if (type == FluxConstants.NBT_SAVE_ALL && reservationsNeedRestore && handler.reserved() > 0L) {
+            tag.getCompound("mmcr_port").putLongArray("pending_owners", Stream.concat(
+                    pendingReservationOwners.stream(), controllers().stream()).distinct().mapToLong(BlockPos::asLong).toArray());
         }
     }
 
@@ -107,20 +123,18 @@ public final class FluxNetworkInputBlockEntity extends FluxNetworkInterfaceBlock
 
     private void reconcileLoadedReservations() {
         checkServerThread();
-        if (level == null || level.isClientSide() || isRemoved() || handler.reserved() == 0L) return;
-        BlockPos owner = reservationControllerPos == null ? controllerPos : reservationControllerPos;
-        if (owner != null) {
+        if (!reservationsNeedRestore || level == null || level.isClientSide() || isRemoved()) return;
+        for (BlockPos owner : pendingReservationOwners) {
             if (!level.hasChunkAt(owner)) return;
             if (level.getBlockEntity(owner) instanceof MachineControllerBlockEntity controller) {
                 // Binding a machine is not discovery. Keep saved budgets until every lane has
                 // either restored its owner or explicitly rejected its saved recipe.
+                if (!controller.currentStructureSnapshot().formed() && !controller.awaitingSavedRuntime()) continue;
                 if (!controller.runtimeRestorationComplete()) return;
-                handler.reconcileRecipeOwners();
-                return;
             }
         }
-        handler.cancelRecipeOwners();
+        reservationsNeedRestore = false;
+        pendingReservationOwners = List.of();
         handler.reconcileRecipeOwners();
-        reservationControllerPos = null;
     }
 }

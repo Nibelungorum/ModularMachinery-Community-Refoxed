@@ -50,6 +50,9 @@ public interface RecipeEnergyPrefetchFacet extends CapabilityFacet {
      */
     void restoreReservation(long amount);
 
+    /** Reattach a saved allocation without rolling back another machine's pending start. */
+    default void restoreSavedReservation(Object owner, long amount) { restoreReservation(amount); }
+
     /**
      * Releases a consumed prefetch reservation after the recipe input is applied.
      *
@@ -90,6 +93,8 @@ public interface RecipeEnergyPrefetchFacet extends CapabilityFacet {
     }
 
     default void onPatternPrefetchCancelled() { }
+
+    default void onPatternPrefetchCancelled(Object owner) { onPatternPrefetchCancelled(); }
 
     /**
      * A positive prefetched amount and its native operation. The optional ownership observation

@@ -340,6 +340,42 @@ class FluxNetworksPrefetchTest {
     }
 
     @Test
+    void restoringPaidEnergyDoesNotRollBackAnotherControllersTentativePlan() {
+        var handler = handler(100L);
+        handler.requestWarmup(100L);
+        handler.onCycleStart();
+        handler.addToBuffer(100L);
+        var point = capability(handler);
+        assertThat(point.planPrefetch(40L).orElseThrow().operation().commit().success()).isTrue();
+        var second = point.planPrefetch(60L).orElseThrow();
+
+        var first = new Object();
+        point.restoreSavedReservation(first, 40L);
+        point.onRecipeReservationChanged(first, 40L, () -> {});
+        point.restoreSavedReservation(first, 40L);
+        assertThatThrownBy(() -> point.restoreSavedReservation(new Object(), 1L)).isInstanceOf(IllegalStateException.class);
+        assertThat(second.operation().commit().success()).isTrue();
+        assertThat(handler.availableForPrefetch()).isZero();
+    }
+
+    @Test
+    void cancellingOneControllersPatternWarmupKeepsTheOtherControllersRequest() {
+        var handler = handler(100L);
+        var point = capability(handler);
+        var first = new Object();
+        var second = new Object();
+        for (Object owner : List.of(first, second)) {
+            point.onRecipeSearchStarted(owner);
+            point.onRecipeSearchCandidate(owner, true);
+            handler.requestWarmup(owner == first ? 30L : 50L);
+            point.onRecipeSearchFinished(owner, false, true);
+        }
+        point.onPatternPrefetchCancelled(second);
+        handler.onCycleStart();
+        assertThat(handler.getRequest()).isEqualTo(30L);
+    }
+
+    @Test
     void savedRestoreValidatesExistingReservationsWithoutReservingAgain() {
         FluxNetworkPointHandler handler = handler(100L);
         handler.requestWarmup(80L);

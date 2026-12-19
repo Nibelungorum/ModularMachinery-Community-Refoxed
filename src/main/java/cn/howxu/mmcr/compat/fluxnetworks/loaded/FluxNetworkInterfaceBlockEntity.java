@@ -8,6 +8,7 @@ import cn.howxu.mmcr.api.recipe.MachineComponentTile;
 import cn.howxu.mmcr.client.model.MachineModelDataKeys;
 import cn.howxu.mmcr.config.ServerConfig;
 import cn.howxu.mmcr.internal.capability.BuiltinCapabilityDefinitions;
+import cn.howxu.mmcr.internal.multiblock.ComponentClaimPolicy;
 import cn.howxu.mmcr.internal.port.IOPortKind;
 import cn.howxu.mmcr.internal.port.MachinePort;
 import cn.howxu.mmcr.internal.runtime.ResourceAvailabilityNotifier;
@@ -28,14 +29,21 @@ import sonar.fluxnetworks.common.connection.FluxNetworkData;
 import sonar.fluxnetworks.common.connection.ServerFluxNetwork;
 import sonar.fluxnetworks.common.device.TileFluxDevice;
 
-/** A native network device with one exclusive MMCR controller association.
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Stream;
+
+/** One native network device shared by its formed MMCR controllers.
  * @author howxu <dev@howxu.cn>
  */
 public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
         implements MachineComponentTile, CapabilityHost, MachinePort {
     private final IOPortKind kind;
     private final MachineComponent component;
-    protected BlockPos controllerPos;
+    private List<BlockPos> controllers = List.of();
+
+    protected List<BlockPos> controllers() { return controllers; }
+    @Override public ComponentClaimPolicy claimPolicy() { return ComponentClaimPolicy.SHARED_SERIALIZED; }
     private MachineAppearanceSpec.TextureSource appearanceSource = MachineAppearanceSpec.defaults().formedPortTextureSource();
     private int appearanceCheck;
     private boolean appearanceRefreshPending = true;
@@ -54,8 +62,8 @@ public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
     @Override
     public void onMachineFormed(BlockPos pos) {
         checkServerThread();
-        if (pos.equals(controllerPos)) return;
-        controllerPos = pos.immutable();
+        if (controllers.contains(pos)) return;
+        controllers = Stream.concat(controllers.stream(), Stream.of(pos.immutable())).sorted().toList();
         // The forming controller publishes its new structure after this callback.
         appearanceRefreshPending = true;
         associationChanged();
@@ -64,9 +72,10 @@ public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
     @Override
     public void onMachineUnformed(BlockPos pos) {
         checkServerThread();
-        if (!pos.equals(controllerPos)) return;
-        controllerPos = null;
-        appearanceSource = MachineAppearanceSpec.defaults().formedPortTextureSource();
+        if (!controllers.contains(pos)) return;
+        controllers = controllers.stream().filter(owner -> !owner.equals(pos)).toList();
+        appearanceRefreshPending = true;
+        if (controllers.isEmpty()) appearanceSource = MachineAppearanceSpec.defaults().formedPortTextureSource();
         associationChanged();
     }
 
@@ -77,11 +86,13 @@ public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
 
     protected boolean acceptsNetworkEnergy() {
         checkServerThread();
-        return level != null && !level.isClientSide() && !isRemoved() && linkedController() != null && getNetwork().isValid();
+        if (level == null || level.isClientSide() || isRemoved() || !getNetwork().isValid()) return false;
+        for (BlockPos pos : controllers) if (linkedController(pos) != null) return true;
+        return false;
     }
 
-    private MachineControllerBlockEntity linkedController() {
-        if (controllerPos == null || level == null || !level.hasChunkAt(controllerPos)) return null;
+    private MachineControllerBlockEntity linkedController(BlockPos controllerPos) {
+        if (!level.hasChunkAt(controllerPos)) return null;
         return level.getBlockEntity(controllerPos) instanceof MachineControllerBlockEntity controller
                 && controller.currentStructureSnapshot().formed()
                 && controller.runtimeSnapshot().linkedPortPositions().contains(worldPosition) ? controller : null;
@@ -97,8 +108,9 @@ public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
         checkServerThread();
         if (level == null || level.isClientSide() || isRemoved()) return;
         markEnergyChanged();
-        MachineControllerBlockEntity controller = linkedController();
-        if (controller != null) {
+        for (BlockPos pos : controllers) {
+            MachineControllerBlockEntity controller = linkedController(pos);
+            if (controller == null) continue;
             controller.componentRuntime().markCapabilityPresentationChanged(worldPosition);
             controller.resourceAvailabilityNotifier().notifyAvailability(kind.ioType() == IOType.INPUT
                     ? ResourceAvailabilityNotifier.Reason.ENERGY_AVAILABLE : ResourceAvailabilityNotifier.Reason.OUTPUT_CAPACITY,
@@ -137,7 +149,7 @@ public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
         super.writeCustomTag(tag, type);
         if (type == FluxConstants.NBT_SAVE_ALL || type == FluxConstants.NBT_TILE_UPDATE) {
             CompoundTag metadata = new CompoundTag();
-            if (controllerPos != null) metadata.putLong("controller", controllerPos.asLong());
+            metadata.putLongArray("controllers", controllers.stream().mapToLong(BlockPos::asLong).toArray());
             metadata.putString("source_block", appearanceSource.blockId().toString());
             if (appearanceSource.overrideTexture() != null) metadata.putString("texture", appearanceSource.overrideTexture().toString());
             tag.put("mmcr_port", metadata);
@@ -149,7 +161,8 @@ public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
         super.readCustomTag(tag, type);
         if (type == FluxConstants.NBT_SAVE_ALL || type == FluxConstants.NBT_TILE_UPDATE) {
             CompoundTag metadata = tag.getCompound("mmcr_port");
-            controllerPos = metadata.contains("controller") ? BlockPos.of(metadata.getLong("controller")) : null;
+            controllers = metadata.contains("controller") ? List.of(BlockPos.of(metadata.getLong("controller")))
+                    : Arrays.stream(metadata.getLongArray("controllers")).distinct().mapToObj(BlockPos::of).sorted().toList();
             String block = metadata.getString("source_block");
             String texture = metadata.getString("texture");
             appearanceSource = block.isBlank() ? MachineAppearanceSpec.defaults().formedPortTextureSource()
@@ -167,19 +180,21 @@ public abstract class FluxNetworkInterfaceBlockEntity extends TileFluxDevice
         return ModelData.builder()
                 .with(MachineModelDataKeys.PORT_BASE_TEXTURE, appearanceSource.overrideTexture())
                 .with(MachineModelDataKeys.PORT_TEXTURE_SOURCE, appearanceSource)
-                .with(MachineModelDataKeys.PORT_LINKED, controllerPos != null).build();
+                .with(MachineModelDataKeys.PORT_LINKED, !controllers.isEmpty()).build();
     }
 
     private void refreshControllerAppearance() {
-        if (controllerPos != null && !level.hasChunkAt(controllerPos)) return;
+        for (BlockPos pos : controllers) {
+            if (!level.hasChunkAt(pos) || linkedController(pos) != null) continue;
+            if (level.getBlockEntity(pos) instanceof MachineControllerBlockEntity owner && owner.awaitingSavedRuntime()) continue;
+            onMachineUnformed(pos);
+        }
         MachineAppearanceSpec.TextureSource next = MachineAppearanceSpec.defaults().formedPortTextureSource();
-        if (controllerPos != null) {
-            MachineControllerBlockEntity controller = linkedController();
-            if (controller == null || controller.currentStructureSnapshot().machine() == null) {
-                onMachineUnformed(controllerPos);
-                return;
-            }
-            next = controller.currentStructureSnapshot().machine().appearance().formedPortTextureSource();
+        if (!controllers.isEmpty()) {
+            // Match ordinary shared IO ports: the lowest controller position supplies the appearance.
+            var primary = linkedController(controllers.getFirst());
+            if (primary == null || primary.currentStructureSnapshot().machine() == null) return;
+            next = primary.currentStructureSnapshot().machine().appearance().formedPortTextureSource();
         }
         if (!next.equals(appearanceSource)) {
             appearanceSource = next;

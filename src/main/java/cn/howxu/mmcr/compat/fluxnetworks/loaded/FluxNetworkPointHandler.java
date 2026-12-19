@@ -46,8 +46,8 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
     private boolean searchCandidateEligible;
     private long searchWarmup;
     private long searchBaselineTentative;
-    private long patternTarget;
-    private long patternExpiresAt;
+    private record PatternDemand(long target, long expiresAt) { }
+    private final Map<Object, PatternDemand> patternDemands = new IdentityHashMap<>();
     // Pattern providers can retry without an admitted lane; retain one coalesced batch for their retry window.
     private static final long PATTERN_RETRY_WINDOW = 100L;
 
@@ -119,23 +119,31 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
         searchCandidateEligible = false;
         searchWarmup = 0L;
         if (patternRequest) {
-            if (found) clearPatternDemand();
+            if (found) clearPatternDemand(owner);
             else if (waiting > 0L) {
-                patternTarget = Math.max(patternTarget, waiting);
-                patternExpiresAt = gameTime.getAsLong() + PATTERN_RETRY_WINDOW;
+                var previous = patternDemands.get(owner);
+                patternDemands.put(owner, new PatternDemand(previous == null ? waiting : Math.max(previous.target(), waiting),
+                        gameTime.getAsLong() + PATTERN_RETRY_WINDOW));
                 idleConfirmed = false;
             }
         } else if (!found) updateContinuation(owner, waiting);
     }
 
     public void clearPatternDemand() {
-        patternTarget = 0L;
-        patternExpiresAt = 0L;
+        patternDemands.clear();
         if (continuations.isEmpty() && recipeOwners.isEmpty()) idleConfirmed = true;
     }
 
+    public void clearPatternDemand(Object owner) {
+        patternDemands.remove(owner);
+        if (patternDemands.isEmpty() && continuations.isEmpty() && recipeOwners.isEmpty()) idleConfirmed = true;
+    }
+
     private void expirePatternDemand() {
-        if (patternTarget > 0L && gameTime.getAsLong() >= patternExpiresAt) clearPatternDemand();
+        if (patternDemands.isEmpty()) return;
+        long now = gameTime.getAsLong();
+        if (patternDemands.values().removeIf(demand -> now >= demand.expiresAt())
+                && patternDemands.isEmpty() && continuations.isEmpty() && recipeOwners.isEmpty()) idleConfirmed = true;
     }
 
     public void stopPrefetch() {
@@ -152,7 +160,7 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
         long now = gameTime.getAsLong();
         boolean returningToSource = networkId != null && sourceNetwork != networkId.getAsInt();
         boolean idle = idleConfirmed && continuations.isEmpty() && recipeOwners.isEmpty()
-                && patternTarget == 0L && requestTick != now;
+                && patternDemands.isEmpty() && requestTick != now;
         return sourceNetwork >= 0 && (returningToSource || idle)
                 ? Math.min(bufferSources.getOrDefault(sourceNetwork, 0L), availableForPrefetch()) : 0L;
     }
@@ -193,6 +201,8 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
             long staged = Math.max(0L, tentative - searchBaselineTentative);
             searchWarmup = Math.max(searchWarmup,
                     amount > Long.MAX_VALUE - staged ? Long.MAX_VALUE : staged + amount);
+            // endSearch publishes this demand by owner. A second, anonymous request would survive cancellation.
+            return;
         }
         long now = gameTime.getAsLong();
         if (requestTick != now) {
@@ -220,9 +230,10 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
             for (long amount : continuations.values()) {
                 rolling = amount > Long.MAX_VALUE - rolling ? Long.MAX_VALUE : rolling + amount;
             }
-            long pattern = patternTarget > Long.MAX_VALUE - reserved - tentative
-                    ? Long.MAX_VALUE : reserved + tentative + patternTarget;
-            wanted = Math.max(wanted, Math.max(rolling, pattern));
+            for (PatternDemand demand : patternDemands.values()) {
+                rolling = demand.target() > Long.MAX_VALUE - rolling ? Long.MAX_VALUE : rolling + demand.target();
+            }
+            wanted = Math.max(wanted, rolling);
         } else {
             wanted = 0L;
         }
@@ -244,7 +255,7 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
     @Override
     public long getRequest() {
         long now = gameTime.getAsLong();
-        return active.getAsBoolean() && (requestTick == now || !continuations.isEmpty() || patternTarget > 0L) && cycleTick == now
+        return active.getAsBoolean() && (requestTick == now || !continuations.isEmpty() || !patternDemands.isEmpty()) && cycleTick == now
                 ? Math.min(cycleRemaining, Long.MAX_VALUE - mBuffer) : 0L;
     }
 
@@ -293,9 +304,15 @@ public final class FluxNetworkPointHandler extends FluxPointHandler {
         if (tentative > 0L) {
             if (amount > tentative) throw new IllegalStateException("Missing tentative Flux reservation");
             tentative -= amount;
-        } else if (amount > reserved) {
-            throw new IllegalStateException("Missing saved Flux reservation");
+        } else if (amount > reserved) throw new IllegalStateException("Missing saved Flux reservation");
+    }
+
+    void validateSavedReservation(Object owner, long amount) {
+        long unclaimed = reserved;
+        for (var entry : recipeOwners.entrySet()) {
+            if (entry.getKey() != owner) unclaimed -= entry.getValue().remaining();
         }
+        if (amount > unclaimed) throw new IllegalStateException("Missing saved Flux reservation");
     }
 
     public long releaseReserved(long amount) {

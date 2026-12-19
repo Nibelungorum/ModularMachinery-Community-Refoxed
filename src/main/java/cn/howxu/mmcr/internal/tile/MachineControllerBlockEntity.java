@@ -823,6 +823,11 @@ public class MachineControllerBlockEntity extends BlockEntity {
         }
     }
 
+    /** Saved lane allocations may still be attached to ports after this controller discovers its structure. */
+    public boolean awaitingSavedRuntime() {
+        return chunkUnloaded || loadingRuntime || restoringFactoryRuntime || pendingRuntimeRegistries != null;
+    }
+
     /** True only after discovery and both normal/factory restoration decisions have completed. */
     public boolean runtimeRestorationComplete() {
         ensureFactoryRuntimeLoaded();
@@ -4438,6 +4443,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
         clientStateBaseline = false;
         if (level != null && level.isClientSide()) clientRemovedListener.accept(this);
         chunkUnloaded = true;
+        if (level instanceof ServerLevel) {
+            runtime.craftingRuntime().detachPrefetchOwner();
+            for (CraftingRuntime lane : runtime.factoryRuntime().activeRuntimes()) lane.detachPrefetchOwner();
+        }
         pendingStructureChanges.clear();
         if (structureWorkSnapshot().scan() != null || formationCandidates != null) {
             invalidateStructureScan(StructureMatcher.InvalidationReason.UNLOADED);
