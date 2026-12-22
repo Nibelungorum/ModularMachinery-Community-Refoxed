@@ -28,6 +28,8 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler.ResourceWakeup;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.ChemicalRequirementSpec;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
@@ -136,6 +138,11 @@ public record LoadedChemicalRequirement(RecipeModifier.IOType io, ChemicalIngred
     public static LoadedChemicalRequirement output(ResourceLocation id, long amount, float chance) {
         return new LoadedChemicalRequirement(RecipeModifier.IOType.OUTPUT,
                 ChemicalIngredient.chemical(id, amount), chance, List.of(), 1F);
+    }
+
+    @Override
+    public ChemicalRequirementSpec publicView() {
+        return RequirementAdapters.view(this, ingredient, chance, consumeChance);
     }
 
     @Override

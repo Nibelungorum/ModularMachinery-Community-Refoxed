@@ -93,6 +93,7 @@ public final class MachineAdapters {
         private Draft(MachineBuilder delegate) { this.delegate = delegate; }
         @Override public MachineDraft displayNameKey(String key) { delegate.displayNameKey(key); return this; }
         @Override public MachineDraft recipePool(ResourceLocation... ids) { delegate.recipePool(ids); return this; }
+        @Override public MachineDraft expandableStructure(boolean enabled) { delegate.expandableStructure(enabled); return this; }
         @Override public MachineDraft controller(Consumer<ControllerOptions> configure) {
             Objects.requireNonNull(configure, "configure");
             delegate.controller(builder -> { configure.accept(new OptionAdapters.Controller(builder)); return builder; });
@@ -175,6 +176,7 @@ public final class MachineAdapters {
         @Override public NetworkSettings networkInterface() { return NetworkAdapters.settings(delegate.networkInterface()); }
         @Override public long maxParallelism() { return delegate.maxParallelism(); }
         @Override public int maxParallelAmount() { return delegate.maxParallelAmount(); }
+        @Override public boolean expandableStructure() { return delegate.expandableStructure(); }
         @Override public boolean parallelizable() { return delegate.parallelizable(); }
         @Override public Set<ResourceLocation> allowedModifierIds() { return delegate.allowedModifierIds(); }
         @Override public boolean allowMultithreading() { return delegate.allowMultithreading(); }

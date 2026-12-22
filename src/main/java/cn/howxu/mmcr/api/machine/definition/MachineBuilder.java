@@ -46,6 +46,7 @@ public final class MachineBuilder {
     private boolean parallelizable;
     private RecipeFailureActions failureAction = RecipeFailureActions.getDefaultAction();
     private final Set<ResourceLocation> allowedModifierIds = new LinkedHashSet<>();
+    private boolean expandableStructure;
     private boolean allowMultithreading;
     private int maxParallelAmount = 1;
     private final Map<String, SmartInterfaceType> smartInterfaceTypes = new LinkedHashMap<>();
@@ -175,6 +176,11 @@ public final class MachineBuilder {
         return this;
     }
 
+    public MachineBuilder expandableStructure(boolean enabled) {
+        expandableStructure = enabled;
+        return this;
+    }
+
     public MachineBuilder allowMultithreading() { return allowMultithreading(true); }
 
     public MachineBuilder allowMultithreading(boolean allow) {
@@ -281,7 +287,7 @@ public final class MachineBuilder {
         }
         return new MachineDefinition(id, recipePoolIds, displayNameKey, controller, appearance, factory, role,
                 acceptedModuleIds, networkInterface, maxParallelism, parallelizable, failureAction, allowedModifierIds,
-                allowMultithreading, maxParallelAmount, false, smartInterfaceTypes,
+                allowMultithreading, maxParallelAmount, expandableStructure, smartInterfaceTypes,
                 shareSmartInterfaces, smartInterfaceModifiers, runningSoundId, finishSoundId, null, resolvedBehavior,
                 requestProcessors, requestFailures);
     }

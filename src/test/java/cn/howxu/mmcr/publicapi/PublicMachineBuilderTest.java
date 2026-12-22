@@ -18,6 +18,7 @@ import cn.howxu.mmcr.api.machine.definition.ModifierUse;
 import cn.howxu.mmcr.api.machine.definition.PatternBuilder;
 import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
 import cn.howxu.mmcr.api.machine.definition.StructureStage;
+import cn.howxu.mmcr.internal.api.facade.machine.MachineAdapters;
 import cn.howxu.mmcr.internal.registration.MachineDefinitionConverter;
 import cn.howxu.mmcr.api.registration.MachineDefinitionRegistration;
 import cn.howxu.mmcr.api.registration.StructureRegistration;
@@ -81,8 +82,27 @@ class PublicMachineBuilderTest {
         assertThat(definition.behavior().kind()).isEqualTo(MachineBehavior.Kind.RECIPE);
         assertThat(definition.recipePoolIds()).containsExactly(MMCR.id("base_machine"));
         assertThat(MachineBuilder.class.getDeclaredMethods()).noneMatch(method ->
-                method.getName().equals("pattern") || method.getName().equals("stage")
-                        || method.getName().equals("expandableStructure"));
+                method.getName().equals("pattern") || method.getName().equals("stage"));
+        assertThat(definition.expandableStructure()).isFalse();
+    }
+
+    @Test
+    void explicit_expansion_is_independent_of_startup_stage_detection() {
+        var id = MMCR.id("expansion_flag");
+        var declared = Machines.machine(id).expandableStructure().build();
+        var disabled = Machines.machine(id).expandableStructure().expandableStructure(false).build();
+        assertThat(declared.expandableStructure()).isTrue();
+        assertThat(disabled.expandableStructure()).isFalse();
+        assertThat(MachineDefinitionConverter.toStartupRegistration(MachineAdapters.unwrap(disabled))
+                .expandableStructure()).isFalse();
+
+        var structure = MachineStructureBuilder.structure()
+                .fullStructure(s -> s.pattern(p -> p.layer("C").controller('C')));
+        assertThat(MachineDefinitionConverter.toStartupRegistration(MachineAdapters.unwrap(declared),
+                structure.build(id)).expandableStructure()).isTrue();
+        var expanded = structure.expandStructure(s -> s.pattern(p -> p.layer("C").controller('C'))).build(id);
+        assertThat(MachineDefinitionConverter.toStartupRegistration(MachineAdapters.unwrap(disabled), expanded)
+                .expandableStructure()).isTrue();
     }
 
     @Test
