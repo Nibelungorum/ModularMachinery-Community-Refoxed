@@ -140,10 +140,11 @@ public final class MachineDefinitionConverter {
         builder.runningSound(definition.runningSoundId()).finishSound(definition.finishSoundId());
         if (structure != null) {
             builder.pattern(toBlockArray(structure.stages().getFirst().pattern(), compiled));
-            if (structure.stages().size() > 1) builder.expandableStructure();
         } else {
             builder.pattern(definition.pattern());
-            if (definition.expandableStructure()) builder.expandableStructure();
+        }
+        if (definition.expandableStructure() || (structure != null && structure.stages().size() > 1)) {
+            builder.expandableStructure();
         }
         if (definition.role() == MachineRole.MODULE) builder.module();
         if (definition.role() == MachineRole.HOST) {

@@ -17,6 +17,14 @@ import org.jetbrains.annotations.ApiStatus;
 public interface MachineDraft {
     MachineDraft displayNameKey(String key);
     MachineDraft recipePool(Identifier... ids);
+    /** Equivalent to {@code expandableStructure(true)}. */
+    default MachineDraft expandableStructure() { return expandableStructure(true); }
+    /**
+     * Allows multiple structure stages even when the structure is registered later, e.g. by KubeJS.
+     * Defaults to false. Disabling this declaration does not override automatic detection of
+     * multiple stages in a structure supplied at startup.
+     */
+    MachineDraft expandableStructure(boolean enabled);
     MachineDraft controller(Consumer<ControllerOptions> configure);
     MachineDraft appearance(Consumer<AppearanceOptions> configure);
     MachineDraft factory(Consumer<FactoryOptions> configure);

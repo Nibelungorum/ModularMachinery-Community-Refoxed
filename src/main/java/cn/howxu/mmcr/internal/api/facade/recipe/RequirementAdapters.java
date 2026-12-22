@@ -1,5 +1,7 @@
 package cn.howxu.mmcr.internal.api.facade.recipe;
 
+import cn.howxu.mmcr.api.compat.mekanism.ChemicalIngredient;
+import cn.howxu.mmcr.api.compat.mekanism.HeatRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.ItemRequirement;
 import cn.howxu.mmcr.api.recipe.requirement.FluidRequirement;
@@ -43,6 +45,13 @@ public final class RequirementAdapters {
     public static WeatherRequirementSpec view(WeatherRequirement value) { return new WeatherView(value); }
     public static TimeRequirementSpec view(TimeRequirement value) { return new TimeView(value); }
     public static SmartInterfaceRequirementSpec view(SmartInterfaceRequirement value) { return new SmartView(value); }
+    public static HeatRequirementSpec view(MachineRequirement value, HeatRequirement heat) {
+        return new HeatView(value, heat);
+    }
+    public static ChemicalRequirementSpec view(MachineRequirement value, ChemicalIngredient ingredient,
+                                                float chance, float consumeChance) {
+        return new ChemicalView(value, ingredient, chance, consumeChance);
+    }
     public static MachineRequirement unwrap(RequirementSpec value) {
         if (value instanceof View view) return view.delegate;
         throw new IllegalArgumentException("Requirement must be library-produced");
@@ -79,6 +88,32 @@ public final class RequirementAdapters {
         public FluidStack stack() { return value.stack(); }
         public float chance() { return value.chance(); }
         public float consumeChance() { return value.consumeChance(); }
+    }
+    private static final class HeatView extends View implements HeatRequirementSpec {
+        private final HeatRequirement heat;
+        HeatView(MachineRequirement value, HeatRequirement heat) { super(value); this.heat = heat; }
+        public double value() { return heat.value(); }
+        public boolean minimumTemperature() { return heat.kind() == HeatRequirement.Kind.MINIMUM_TEMPERATURE; }
+    }
+    private static final class ChemicalView extends View implements ChemicalRequirementSpec {
+        private final ChemicalIngredient ingredient;
+        private final float chance;
+        private final float consumeChance;
+        ChemicalView(MachineRequirement value, ChemicalIngredient ingredient, float chance, float consumeChance) {
+            super(value);
+            this.ingredient = ingredient;
+            this.chance = chance;
+            this.consumeChance = consumeChance;
+        }
+        public Optional<Identifier> chemicalId() {
+            return ingredient.kind() == ChemicalIngredient.Kind.CHEMICAL ? Optional.of(ingredient.id()) : Optional.empty();
+        }
+        public Optional<Identifier> chemicalTagId() {
+            return ingredient.kind() == ChemicalIngredient.Kind.TAG ? Optional.of(ingredient.id()) : Optional.empty();
+        }
+        public long amount() { return ingredient.amount(); }
+        public float chance() { return chance; }
+        public float consumeChance() { return consumeChance; }
     }
     private static final class EnergyView extends View implements EnergyRequirementSpec {
         EnergyView(EnergyRequirement value) { super(value); }

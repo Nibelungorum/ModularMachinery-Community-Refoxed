@@ -49,7 +49,13 @@ class PublicApiArtifactTest {
         for (String entry : requiredProperty("mmcr.apiExternalClasspath").split(File.pathSeparator)) {
             urls.add(Path.of(entry).toUri().toURL());
         }
-        return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+        return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith("mekanism.")) throw new ClassNotFoundException(name);
+                return super.loadClass(name, resolve);
+            }
+        };
     }
 
     @Test
@@ -60,6 +66,8 @@ class PublicApiArtifactTest {
                     .map(entry -> entry.getName()).toList();
             assertTrue(entries.contains("cn/howxu/mmcr/publicapi/Machines.class"));
             assertTrue(entries.contains("cn/howxu/mmcr/publicapi/recipe/requirement/RequirementExtension.class"));
+            assertTrue(entries.contains("cn/howxu/mmcr/publicapi/recipe/requirement/HeatRequirementSpec.class"));
+            assertTrue(entries.contains("cn/howxu/mmcr/publicapi/recipe/requirement/ChemicalRequirementSpec.class"));
             for (String entry : entries) {
                 if (entry.equals("META-INF/MANIFEST.MF")) continue;
                 assertTrue(entry.startsWith("cn/howxu/mmcr/publicapi/") && entry.endsWith(".class"), entry);
@@ -74,11 +82,17 @@ class PublicApiArtifactTest {
                 import cn.howxu.mmcr.publicapi.Machines;
                 import cn.howxu.mmcr.publicapi.machine.MachineDraft;
                 import cn.howxu.mmcr.publicapi.machine.MachineSpec;
+                import cn.howxu.mmcr.publicapi.recipe.requirement.*;
                 import net.minecraft.resources.Identifier;
                 public class Positive {
                     public MachineSpec declare(Identifier id) {
                         MachineDraft draft = Machines.machine(id);
-                        return draft.recipePool(id).build();
+                        return draft.recipePool(id).expandableStructure().build();
+                    }
+                    public double value(RequirementSpec spec) {
+                        if (spec instanceof HeatRequirementSpec h && h.minimumTemperature()) return h.value();
+                        if (spec instanceof ChemicalRequirementSpec c && c.chemicalId().isPresent()) return c.amount();
+                        return 0;
                     }
                 }
                 """;

@@ -20,6 +20,8 @@ public interface MachineSpec {
     List<Identifier> recipePoolIds();
     Identifier recipePoolId();
     String displayNameKey();
+    /** Explicit declaration only, before automatic detection of startup structure stages. */
+    boolean expandableStructure();
     ControllerOptions.View controller();
     AppearanceOptions.View appearance();
     FactoryOptions.View factory();

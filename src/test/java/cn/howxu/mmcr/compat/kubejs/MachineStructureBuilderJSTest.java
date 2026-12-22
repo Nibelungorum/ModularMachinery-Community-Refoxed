@@ -4,7 +4,12 @@ import cn.howxu.mmcr.MMCR;
 import cn.howxu.mmcr.api.machine.BlockPredicate;
 import cn.howxu.mmcr.api.machine.BlockArray;
 import cn.howxu.mmcr.api.machine.DynamicPatternSpec;
+import cn.howxu.mmcr.api.machine.MachineStructureRegistry;
 import cn.howxu.mmcr.api.machine.MachineStructureRequirements;
+import cn.howxu.mmcr.internal.api.facade.machine.MachineAdapters;
+import cn.howxu.mmcr.internal.registration.MachineDefinitionConverter;
+import cn.howxu.mmcr.publicapi.Machines;
+import cn.howxu.mmcr.publicapi.event.RegisterMachineDefinitionsEvent;
 import cn.howxu.mmcr.api.machine.MachineStructureDefinition.Declaration;
 import cn.howxu.mmcr.api.machine.PortRequirementSpec;
 import cn.howxu.mmcr.api.machine.PortTierRequirementSpec;
@@ -384,6 +389,12 @@ class MachineStructureBuilderJSTest {
 
     @Test
     void rhino_callback_resolves_expand_structure_levels() {
+        var id = MMCR.id("rhino_expand_callback");
+        var startup = new RegisterMachineDefinitionsEvent();
+        startup.registerMachine(id, machine -> machine.expandableStructure(true));
+        var registration = MachineDefinitionConverter.toStartupRegistration(
+                MachineAdapters.unwrap(startup.definitions().get(id)));
+        var ordinary = MachineDefinitionConverter.toStartupRegistration(MachineAdapters.unwrap(Machines.machine(id).build()));
         var event = new MMCRServerEventJS();
         var context = new ContextFactory().enter();
         var scope = context.initStandardObjects();
@@ -407,8 +418,12 @@ class MachineStructureBuilderJSTest {
 
         var builder = (MachineStructureBuilderJS) context.jsToJava(
                 ScriptableObject.getProperty(scope, "structure", context), TypeInfo.of(MachineStructureBuilderJS.class));
-        assertThat(builder.createObject().declarations()).extracting("kind")
+        var structure = builder.createObject();
+        assertThat(structure.declarations()).extracting("kind")
                 .containsExactly(Declaration.Kind.FULL, Declaration.Kind.FULL, Declaration.Kind.FULL);
+        assertThat(MachineStructureRegistry.toRuntimeMachine(registration, structure).structureStages()).hasSize(3);
+        assertThatThrownBy(() -> MachineStructureRegistry.toRuntimeMachine(ordinary, structure))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("expandableStructure");
     }
 
     @Test

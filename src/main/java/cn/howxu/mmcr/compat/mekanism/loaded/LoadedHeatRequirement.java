@@ -20,6 +20,8 @@ import cn.howxu.mmcr.api.recipe.requirement.RequirementHandler.ResourceWakeup;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementHandlerSupport;
 import cn.howxu.mmcr.api.recipe.requirement.RequirementType;
 import cn.howxu.mmcr.compat.mekanism.MekanismRecipeTypes;
+import cn.howxu.mmcr.internal.api.facade.recipe.RequirementAdapters;
+import cn.howxu.mmcr.publicapi.recipe.requirement.HeatRequirementSpec;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
@@ -111,6 +113,11 @@ public record LoadedHeatRequirement(RecipeModifier.IOType io, HeatRequirement he
     public static LoadedHeatRequirement outputHeat(double heat) {
         return new LoadedHeatRequirement(RecipeModifier.IOType.OUTPUT,
                 HeatRequirement.outputHeat(heat), List.of());
+    }
+
+    @Override
+    public HeatRequirementSpec publicView() {
+        return RequirementAdapters.view(this, heat);
     }
 
     @Override

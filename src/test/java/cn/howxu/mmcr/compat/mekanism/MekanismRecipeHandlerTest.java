@@ -72,6 +72,11 @@ import cn.howxu.mmcr.api.capability.transfer.TransferPolicy;
 import cn.howxu.mmcr.api.capability.transfer.TransferResult;
 import cn.howxu.mmcr.api.capability.transfer.TransferStrategyRegistry;
 import cn.howxu.mmcr.internal.recipe.RequirementPlanner;
+import cn.howxu.mmcr.internal.api.facade.behavior.BehaviorAdapters;
+import cn.howxu.mmcr.publicapi.recipe.IoDirection;
+import cn.howxu.mmcr.publicapi.recipe.requirement.ChemicalRequirementSpec;
+import cn.howxu.mmcr.publicapi.recipe.requirement.HeatRequirementSpec;
+import cn.howxu.mmcr.test.RecipeTestSupport;
 import cn.howxu.mmcr.test.TestBootstrap;
 import cn.howxu.mmcr.util.IOType;
 import mekanism.api.AutomationType;
@@ -138,6 +143,53 @@ class MekanismRecipeHandlerTest {
     }
 
     @Test
+    void public_start_view_distinguishes_modified_requirements_from_recipe_declarations() {
+        MekanismBridgeBootstrap.installForTesting(MekanismBridgeBootstrap.selectForTesting(true));
+        MekanismRecipeTypes.register();
+        var id = Identifier.parse("test:distillation");
+        var tag = Identifier.parse("test:coolants");
+        var coolant = new LoadedChemicalRequirement(RecipeModifier.IOType.INPUT,
+                ChemicalIngredient.tag(tag, 500L), 1F, List.of("cold"), 0.25F);
+        var recipe = RecipeTestSupport.create(id, id, 20,
+                List.of(LoadedHeatRequirement.minimumTemperature(1200D), coolant), List.of(),
+                List.of(new RecipeModifier("heat", RecipeModifier.IOType.INPUT, 2F, RecipeModifier.Operation.MULTIPLY, false),
+                        new RecipeModifier("chemical", RecipeModifier.IOType.INPUT, 0.5F, RecipeModifier.Operation.MULTIPLY, false)),
+                0, 1);
+        var start = BehaviorAdapters.wrap(new cn.howxu.mmcr.api.machine.definition.RecipeStartContext(recipe, 4, 3));
+        var declared = start.recipe().requirements();
+        var runtime = start.requirements();
+        assertThat(((HeatRequirementSpec) declared.getFirst()).value()).isEqualTo(1200D);
+        assertThat(((ChemicalRequirementSpec) declared.get(1)).amount()).isEqualTo(500L);
+        var heat = (HeatRequirementSpec) runtime.getFirst().copy();
+        assertThat(heat.kindId()).isEqualTo(MekanismRecipeTypes.HEAT_TEMPERATURE);
+        assertThat(heat.io()).isEqualTo(IoDirection.INPUT);
+        assertThat(heat.minimumTemperature()).isTrue();
+        assertThat(heat.value()).isEqualTo(2400D);
+        var chemical = (ChemicalRequirementSpec) runtime.get(1).copy();
+        assertThat(chemical.chemicalId()).isEmpty();
+        assertThat(chemical.chemicalTagId()).contains(tag);
+        assertThat(chemical.tags()).containsExactly("cold");
+        assertThat(chemical.io()).isEqualTo(IoDirection.INPUT);
+        assertThat(chemical.amount()).isEqualTo(250L);
+        assertThat(chemical.consumeChance()).isEqualTo(0.25F);
+    }
+
+    @Test
+    void public_views_distinguish_exact_chemical_input_and_heat_output() {
+        MekanismBridgeBootstrap.installForTesting(MekanismBridgeBootstrap.selectForTesting(true));
+        MekanismRecipeTypes.register();
+        var id = Identifier.parse("mekanism:oxygen");
+        var input = (ChemicalRequirementSpec) LoadedChemicalRequirement.input(ChemicalIngredient.chemical(id, 80L)).publicView().copy();
+        assertThat(input.io()).isEqualTo(IoDirection.INPUT);
+        assertThat(input.chemicalId()).contains(id);
+        assertThat(input.chemicalTagId()).isEmpty();
+        var heat = (HeatRequirementSpec) LoadedHeatRequirement.outputHeat(5.5D).publicView().copy();
+        assertThat(heat.io()).isEqualTo(IoDirection.OUTPUT);
+        assertThat(heat.minimumTemperature()).isFalse();
+        assertThat(heat.value()).isEqualTo(5.5D);
+    }
+
+    @Test
     void chemical_probability_scales_expected_output_and_reuses_samples_through_commit() {
         MekanismBridgeBootstrap.installForTesting(MekanismBridgeBootstrap.selectForTesting(true));
         MekanismRecipeTypes.register();
@@ -154,6 +206,12 @@ class MekanismRecipeHandlerTest {
         long parallelism = result.plan().parallelism();
         assertThat(parallelism).isGreaterThan(25L).isLessThan(100L);
         assertThat(expectation.amount(2L, parallelism + 1L)).isGreaterThan(50L);
+        var view = (ChemicalRequirementSpec) output.publicView().copy();
+        assertThat(view.io()).isEqualTo(IoDirection.OUTPUT);
+        assertThat(view.chemicalId()).contains(chemical.key().identifier());
+        assertThat(view.chemicalTagId()).isEmpty();
+        assertThat(view.amount()).isEqualTo(2L);
+        assertThat(view.chance()).isEqualTo(0.7F);
         assertThat(result.plan().commit()).isTrue();
         assertThat(tank.amount()).isEqualTo(expectation.amount(2L, parallelism));
     }
