@@ -12,6 +12,7 @@ import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.tile.CombinedPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
 import cn.howxu.mmcr.internal.storage.LongFluidStorage;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.authlib.GameProfile;
@@ -127,6 +128,10 @@ public class CombinedPortGameTest {
         controller.setMachine(machine);
         helper.runAtTickTime(20, () -> {
             helper.assertTrue(controller.structureSnapshot().formed(), "Combined port controller forms");
+            var ports = MachineRuntime.queryPorts(helper.getLevel(), controller.getBlockPos()).orElseThrow();
+            helper.assertTrue(ports.stream().anyMatch(p -> p.unit().equals("item") && !p.storages().isEmpty())
+                    && ports.stream().anyMatch(p -> p.unit().equals("mB") && p.storages().getFirst().amount() == 0),
+                    "Combined ports retain both empty item and fluid storage");
             helper.assertTrue(controller.runtimeSnapshot().linkedPortPositions().contains(port.getBlockPos()),
                     "Formed controller links the combined port");
             helper.assertTrue(port.appearanceBaseTexture().equals(texture),

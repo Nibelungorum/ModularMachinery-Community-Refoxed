@@ -16,6 +16,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerContainerEvent;
 import cn.howxu.mmcr.internal.runtime.ControllerScreenTextSnapshot;
 import cn.howxu.mmcr.internal.tile.FactorySchedulerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.authlib.GameProfile;
@@ -71,6 +72,10 @@ public class MultiFactoryControllerGameTest {
         controller.serverTick();
 
         helper.assertTrue(controller.structureSnapshot().formed(), "two factory controllers should form");
+        var level = helper.getLevel();
+        var far = new BlockPos(29000000, 64, 29000000);
+        helper.assertTrue(!level.hasChunkAt(far) && MachineRuntime.query(level, far).isEmpty()
+                && !level.hasChunkAt(far), "Inspection must not load chunks");
         helper.assertTrue(factoryComponentCount(controller) == 2, "both factory capacities should be aggregated");
         helper.assertTrue(controller.factorySchedulerThreadCount() == 2, "both factory capacities should contribute threads");
 
@@ -79,6 +84,9 @@ public class MultiFactoryControllerGameTest {
         for (int tick = 0; tick < 25; tick++) controller.serverTick();
         helper.assertTrue(!controller.structureSnapshot().formed(), "breaking a factory controller should release the structure");
         helper.assertTrue(factoryComponentCount(controller) == 0, "released structure should have no stale capacities");
+        var released = MachineRuntime.query(level, controller.getBlockPos()).orElseThrow();
+        helper.assertTrue(MachineRuntime.queryPorts(level, controller.getBlockPos()).orElseThrow().isEmpty(), "Released ports disappear");
+        helper.assertTrue(!released.formed() && released.lanes().isEmpty(), "Released controller retains no stale lanes");
 
         placeFactory(helper, secondPos);
         controller.onStructureBlockChanged(helper.absolutePos(secondPos));

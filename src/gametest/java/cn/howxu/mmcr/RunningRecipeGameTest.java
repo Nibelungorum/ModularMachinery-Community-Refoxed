@@ -55,6 +55,7 @@ import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
@@ -158,6 +159,9 @@ public final class RunningRecipeGameTest {
         });
         sequence.after(1, () -> {
             var marker = store.get("finish_marker").map(value -> value.stringValue()).orElse("absent");
+            var blocked = MachineRuntime.query(helper.getLevel(), controller.getBlockPos()).orElseThrow().lanes().getFirst();
+            helper.assertTrue(blocked.failure() != null && BuiltinFailureReasons.MISSING_OUTPUT.id().equals(blocked.failure().reasonId()),
+                    "Inspection reports blocked delivery on the correct lane");
             helper.assertTrue(runtime.finishPending() && runtime.failure() != null && runtime.failure().reason().equals(BuiltinFailureReasons.MISSING_OUTPUT)
                     && marker.equals("once"), "Blocked script delivery: finish_marker=" + marker + ", pending=" + runtime.finishPending() + ", failure=" + runtime.failure());
             var saved = new CompoundTag();
@@ -205,6 +209,9 @@ public final class RunningRecipeGameTest {
             sequence.after(1, () -> {
                 String observed = energyObservation(helper, runtime, energy);
                 post(helper);
+                var lane = MachineRuntime.query(helper.getLevel(), controller.getBlockPos()).orElseThrow().lanes().getFirst();
+                helper.assertTrue(lane.tick() == expectedTick && lane.totalTick() == 10 && recipe.id().equals(lane.recipeId()),
+                        "Inspection tracks actual progress without a viewer");
                 helper.assertTrue(energy.energyStorage().getAmountAsLong() == 100L - expectedTick * 10L,
                         "The actual hatch pays exactly once per recipe tick: T=" + admission + ", after=" + observed);
             });

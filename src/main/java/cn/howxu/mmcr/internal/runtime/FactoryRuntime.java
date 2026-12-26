@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongFunction;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -272,6 +273,11 @@ public final class FactoryRuntime {
         List<MachineRecipe> machineCandidates = candidatesForPool(nonNullCandidates(candidates),
                 controller.currentRecipePoolId());
         return filterAvailableCandidates(machineCandidates, activeRecipeCounts());
+    }
+
+    /** Reads actual lanes without building recipe presentations or refreshing controller state. */
+    public void inspectLanes(BiConsumer<String, CraftingStateSnapshot> reader) {
+        for (var lane : lanes) reader.accept(lane.laneId(), lane.runtime().snapshot());
     }
 
     public List<ThreadSnapshot> threadSnapshots() {

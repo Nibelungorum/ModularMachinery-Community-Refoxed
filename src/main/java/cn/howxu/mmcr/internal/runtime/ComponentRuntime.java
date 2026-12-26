@@ -214,6 +214,11 @@ public final class ComponentRuntime {
         return components;
     }
 
+    /** Source paired with the same index in capabilities(), without refreshing presentation data. */
+    public BlockPos capabilityPosition(int index) {
+        return capabilityPresentationSegments.get(index).sourcePos;
+    }
+
     public List<MachineCapability> capabilities() {
         return capabilities;
     }
