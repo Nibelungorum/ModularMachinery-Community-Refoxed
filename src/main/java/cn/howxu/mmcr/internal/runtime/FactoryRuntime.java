@@ -267,6 +267,11 @@ public final class FactoryRuntime {
         return filterAvailableCandidates(machineCandidates, activeRecipeCounts());
     }
 
+    /** Reads actual lanes without building recipe presentations or refreshing controller state. */
+    public void inspectLanes(java.util.function.BiConsumer<String, CraftingStateSnapshot> reader) {
+        for (var lane : lanes) reader.accept(lane.laneId(), lane.runtime().snapshot());
+    }
+
     public List<ThreadSnapshot> threadSnapshots() {
         List<ThreadSnapshot> snapshots = new ArrayList<>(laneLimit);
         for (int index = 0; index < lanes.size(); index++) {

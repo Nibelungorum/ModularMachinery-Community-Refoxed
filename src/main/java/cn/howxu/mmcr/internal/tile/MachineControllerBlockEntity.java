@@ -1476,6 +1476,10 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     public boolean isRedstonePaused() { return redstonePaused; }
 
+    cn.howxu.mmcr.publicapi.runtime.MachineRuntimeSnapshot inspectRuntime() {
+        return MachineInspection.snapshot(this, runtime, lastFailure);
+    }
+
     public void applyClientState(String recipeName, boolean formed, boolean active, List<String> foundLevelIds,
                                  @Nullable Identifier machineId, int controllerRole, int installedModuleCount, boolean moduleConnected,
                                   @Nullable Identifier connectedHostId, CraftingStatus craftingStatus,

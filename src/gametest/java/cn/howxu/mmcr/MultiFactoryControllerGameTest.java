@@ -72,6 +72,10 @@ public class MultiFactoryControllerGameTest {
         StructureGameTestFixture.dispatch(controller);
 
         helper.assertTrue(controller.structureSnapshot().formed(), "two factory controllers should form");
+        var level = helper.getLevel();
+        var far = new BlockPos(29000000, 64, 29000000);
+        helper.assertTrue(!level.hasChunkAt(far) && cn.howxu.mmcr.publicapi.runtime.MachineRuntime.query(level, far).isEmpty()
+                && !level.hasChunkAt(far), "Inspection must not load chunks");
         helper.assertTrue(factoryComponentCount(controller) == 2, "both factory capacities should be aggregated");
         helper.assertTrue(controller.factorySchedulerThreadCount() == 2, "both factory capacities should contribute threads");
 
@@ -81,6 +85,8 @@ public class MultiFactoryControllerGameTest {
                 "Controller observes the released structure")).thenExecute(() -> {
         helper.assertTrue(!controller.structureSnapshot().formed(), "breaking a factory controller should release the structure");
         helper.assertTrue(factoryComponentCount(controller) == 0, "released structure should have no stale capacities");
+        var released = cn.howxu.mmcr.publicapi.runtime.MachineRuntime.query(level, controller.getBlockPos()).orElseThrow();
+        helper.assertTrue(!released.formed() && released.lanes().isEmpty(), "Released controller retains no stale lanes");
 
         placeFactory(helper, secondPos);
         controller.onStructureBlockChanged(helper.absolutePos(secondPos));
