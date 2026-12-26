@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -268,7 +269,7 @@ public final class FactoryRuntime {
     }
 
     /** Reads actual lanes without building recipe presentations or refreshing controller state. */
-    public void inspectLanes(java.util.function.BiConsumer<String, CraftingStateSnapshot> reader) {
+    public void inspectLanes(BiConsumer<String, CraftingStateSnapshot> reader) {
         for (var lane : lanes) reader.accept(lane.laneId(), lane.runtime().snapshot());
     }
 

@@ -4,9 +4,12 @@ import cn.howxu.mmcr.api.capability.status.ExecutionStatus;
 import cn.howxu.mmcr.api.machine.definition.RecipeBehavior;
 import cn.howxu.mmcr.internal.api.facade.runtime.IoAdapters;
 import cn.howxu.mmcr.internal.runtime.CraftingStateSnapshot;
+import cn.howxu.mmcr.publicapi.runtime.MachineIoSnapshot;
 import cn.howxu.mmcr.publicapi.runtime.MachineLaneSnapshot;
+import cn.howxu.mmcr.publicapi.runtime.MachinePortSnapshot;
 import cn.howxu.mmcr.publicapi.runtime.MachineRuntimeSnapshot;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -27,6 +30,14 @@ public final class MachineInspection {
 
     public static Optional<MachineRuntimeSnapshot> query(ServerLevel level, BlockPos pos) {
         return controller(level, pos).map(MachineControllerBlockEntity::inspectRuntime);
+    }
+
+    public static Optional<List<MachinePortSnapshot>> queryPorts(ServerLevel level, BlockPos pos) {
+        return controller(level, pos).map(value -> PortInspection.read(level, value));
+    }
+
+    public static Optional<MachineIoSnapshot> queryIo(ServerLevel level, BlockPos pos) {
+        return queryPorts(level, pos).map(PortInspection::summarize);
     }
 
     static MachineRuntimeSnapshot snapshot(MachineControllerBlockEntity controller, MachineControllerRuntime runtime,

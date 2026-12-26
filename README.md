@@ -75,6 +75,21 @@ The API usage and some examples are available on the [MMCR Wiki](https://mmcr-wi
 
 ### Java API Development
 
+On the server thread, Java add-ons can inspect a loaded controller without opening a GUI:
+
+```java
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
+
+// Inside a server callback with ServerLevel level and BlockPos controllerPos:
+var state = MachineRuntime.query(level, controllerPos);
+var io = MachineRuntime.queryIo(level, controllerPos);
+var ports = MachineRuntime.queryPorts(level, controllerPos);
+```
+
+An empty Optional means no loaded controller. An unformed controller still has state but no bound ports. `query` reads actual lane progress in O(lanes) without enumerating IO. The other calls independently capture current storage in O(ports + slots), including same-tick changes. Retain a result to reuse it; queries do not subscribe or cache per tick.
+
+Ports are in binding order, not structure layer order. Use positions and tags for routing. Totals group by direction, capability and registry ID (not stack components); empty slots have no ID and contribute their own capacity. Capacity is physical, not simulated acceptance. Null capacity is unknown. Unavailable or unsupported ports have `readable() == false` and make `complete()` false. Heat is per port, with temperature in kelvin.
+
 The API is published to [HowXu's Maven repository](https://maven.howxu.cn/#/cn/howxu/ModularMachinery-Community-Refoxed) as part of release builds.
 
 The API usage and some examples are available on the [MMCR Wiki](https://mmcr-wiki.howxu.cn/).

@@ -13,6 +13,7 @@ import cn.howxu.mmcr.internal.event.ControllerUiEvents;
 import cn.howxu.mmcr.internal.menu.ControllerMenuOpenData;
 import cn.howxu.mmcr.internal.menu.ControllerUiMenu;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.network.ui.PktControllerUiSnapshotPayload;
 import cn.howxu.mmcr.internal.network.ui.ControllerUiPayloadCodec;
@@ -1171,6 +1172,12 @@ public final class ControllerUiGameTest {
         menu.broadcastChanges();
         int firstCount = packets(player, PktControllerUiSnapshotPayload.class).size();
         var before = packets(player, PktControllerUiSnapshotPayload.class).getLast().snapshotData();
+        var inspected = MachineRuntime.query(helper.getLevel(), fixture.owner.getBlockPos()).orElseThrow().lanes();
+        helper.assertTrue(inspected.size() == 2, "Inspection includes both actual factory lanes");
+        for (int i = 0; i < recipes.size(); i++) {
+            helper.assertTrue(inspected.get(i).laneId().equals(laneIds.get(i)) && recipes.get(i).id().equals(inspected.get(i).recipeId()),
+                    "Inspection preserves the recipe bound to each lane");
+        }
         helper.assertTrue(before.activeThreadCount() == 2 && before.laneData().size() == 2
                         && !laneIds.getFirst().equals(laneIds.getLast()),
                 "The real factory runs two recipes in separate execution lanes before lowering capacity");

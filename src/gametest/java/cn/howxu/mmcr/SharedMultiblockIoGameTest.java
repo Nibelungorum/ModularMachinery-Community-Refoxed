@@ -28,6 +28,7 @@ import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
 import cn.howxu.mmcr.internal.tile.IOPortBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
 import cn.howxu.mmcr.registry.ModBlocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -60,6 +61,15 @@ public class SharedMultiblockIoGameTest {
             second.serverTick();
             helper.assertTrue(first.structureSnapshot().formed(), "first controller should form");
             helper.assertTrue(second.structureSnapshot().formed(), "second controller should form through shared energy port");
+            var level = helper.getLevel();
+            var before = MachineRuntime.queryPorts(level, first.getBlockPos()).orElseThrow();
+            var energy = helper.getBlockEntity(sharedEnergy, EnergyInputHatchBlockEntity.class);
+            energy.energyStorage().forceInsert(15, false);
+            var after = MachineRuntime.queryIo(level, second.getBlockPos()).orElseThrow();
+            helper.assertTrue(before.size() == 1 && before.getFirst().position().equals(energy.getBlockPos())
+                    && before.getFirst().storages().getFirst().amount() == 0, "Shared port snapshot stays detached");
+            helper.assertTrue(after.complete() && after.totals().size() == 1 && after.totals().getFirst().amount() == 15,
+                    "Same-tick IO sees the new value exactly once");
             helper.destroyBlock(first.getBlockPos());
         });
         helper.runAtTickTime(8, () -> {

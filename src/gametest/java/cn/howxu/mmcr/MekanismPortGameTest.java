@@ -24,6 +24,7 @@ import cn.howxu.mmcr.api.recipe.requirement.MachineRequirement;
 import cn.howxu.mmcr.internal.registration.MachineRecipeConverter;
 import cn.howxu.mmcr.internal.block.MachineControllerBlock;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
 import com.mojang.serialization.JsonOps;
 import cn.howxu.mmcr.api.recipe.modifier.RecipeModifier.IOType;
 import cn.howxu.mmcr.client.model.MachineModelDataKeys;
@@ -155,6 +156,9 @@ public class MekanismPortGameTest {
                 "Single-tier failure reports the port family without a fabricated grade");
         helper.setBlock(heatPos, ModBlocks.BLOCKS.get("heat_output_hatch").get().defaultBlockState());
         helper.assertTrue(formPortStructure(controller, machine), "Matching radioactive and heat directions form the structure");
+        var io = MachineRuntime.queryIo(helper.getLevel(), controller.getBlockPos()).orElseThrow();
+        helper.assertTrue(io.complete() && io.heatPorts().size() == 1 && io.heatPorts().getFirst().heat().temperature() > 0
+                && io.totals().stream().anyMatch(t -> t.unit().equals("mB")), "Chemical and heat snapshots are independent");
         controller.invalidateFormedStructure();
         helper.succeed();
     }

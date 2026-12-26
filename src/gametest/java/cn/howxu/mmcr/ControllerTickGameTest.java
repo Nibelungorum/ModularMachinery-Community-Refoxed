@@ -33,6 +33,7 @@ import cn.howxu.mmcr.internal.tile.EnergyInputHatchBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemInputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.ItemOutputBusBlockEntity;
 import cn.howxu.mmcr.internal.tile.MachineControllerBlockEntity;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntime;
 import cn.howxu.mmcr.internal.tile.MachineControllerRuntime;
 import cn.howxu.mmcr.registry.ModBlocks;
 import com.mojang.authlib.GameProfile;
@@ -264,6 +265,8 @@ public class ControllerTickGameTest {
                 helper.setBlock(controllerBlockPos.below(), Blocks.REDSTONE_TORCH.defaultBlockState());
                 controller.refreshDirectSignal();
                 helper.assertTrue(controller.isRedstonePaused(), "redstone signal pauses the recipe machine");
+                var paused = MachineRuntime.query(level, controllerPos).orElseThrow();
+                helper.assertTrue(paused.redstonePaused() && !paused.active(), "Inspection distinguishes pause from activity");
                 helper.assertTrue(preCalls.get() == 1 && postCalls.get() == 1
                                 && screenTextPackets(observer) == pausedPackets,
                         "redstone pause skips hooks and does not resend unchanged text");

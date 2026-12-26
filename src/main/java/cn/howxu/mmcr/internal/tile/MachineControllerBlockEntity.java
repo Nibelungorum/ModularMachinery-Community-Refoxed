@@ -109,6 +109,7 @@ import cn.howxu.mmcr.api.recipe.helper.CraftingStatus;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import net.minecraft.ChatFormatting;
+import cn.howxu.mmcr.publicapi.runtime.MachineRuntimeSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
@@ -1476,7 +1477,7 @@ public class MachineControllerBlockEntity extends BlockEntity {
 
     public boolean isRedstonePaused() { return redstonePaused; }
 
-    cn.howxu.mmcr.publicapi.runtime.MachineRuntimeSnapshot inspectRuntime() {
+    MachineRuntimeSnapshot inspectRuntime() {
         return MachineInspection.snapshot(this, runtime, lastFailure);
     }
 
